@@ -1,0 +1,107 @@
+#include <stddef.h>
+#pragma pack(push, 1)
+#include "runtime-sdk.h"
+struct caller_packed { uint8_t tag; uint32_t value; };
+#pragma pack(pop)
+#include "runtime-sdk-c.h"
+#include "envelope.h"
+
+/* 同时验证 C/C++03、包含方 pack 隔离和进程内 ABI 的跨位数布局 */
+struct u64_align_probe { uint8_t tag; uint64_t value; };
+#define RUNTIME_TEST_U64_ALIGN offsetof(struct u64_align_probe, value)
+
+typedef char check_caller_pack[offsetof(struct caller_packed, value) == 1 ? 1 : -1];
+typedef char check_envelope_type[offsetof(runtime_envelope_t, type) == 4 ? 1 : -1];
+typedef char check_envelope_ctrl[offsetof(runtime_envelope_t, ctrl) == 6 ? 1 : -1];
+typedef char check_envelope_id[offsetof(runtime_envelope_t, id) == 8 ? 1 : -1];
+typedef char check_envelope_seq[offsetof(runtime_envelope_t, seq) == 16 ? 1 : -1];
+typedef char check_envelope_flag[offsetof(runtime_envelope_t, flag) == 24 ? 1 : -1];
+typedef char check_envelope_length[offsetof(runtime_envelope_t, payloadLen) == 28 ? 1 : -1];
+typedef char check_envelope_payload[offsetof(runtime_envelope_t, payload) == 32 ? 1 : -1];
+typedef char check_envelope_size[sizeof(runtime_envelope_t) == (sizeof(void *) == 8 ? 40 : (RUNTIME_TEST_U64_ALIGN == 8 ? 40 : 36)) ? 1 : -1];
+
+typedef char check_task_client[offsetof(runtime_task_options_t, clientId) == 0 ? 1 : -1];
+typedef char check_task_flag[offsetof(runtime_task_options_t, flag) == 4 ? 1 : -1];
+typedef char check_task_length[offsetof(runtime_task_options_t, payloadLen) == 8 ? 1 : -1];
+typedef char check_task_payload[offsetof(runtime_task_options_t, payload) == (sizeof(void *) == 8 ? 16 : 12) ? 1 : -1];
+typedef char check_task_options_size[sizeof(runtime_task_options_t) == (sizeof(void *) == 8 ? 24 : 16) ? 1 : -1];
+
+typedef char check_stream_client[offsetof(runtime_stream_options_t, clientId) == 0 ? 1 : -1];
+typedef char check_stream_task[offsetof(runtime_stream_options_t, taskId) == RUNTIME_TEST_U64_ALIGN ? 1 : -1];
+typedef char check_stream_flag[offsetof(runtime_stream_options_t, flag) == RUNTIME_TEST_U64_ALIGN + 8 ? 1 : -1];
+typedef char check_stream_type[offsetof(runtime_stream_options_t, type) == RUNTIME_TEST_U64_ALIGN + 12 ? 1 : -1];
+typedef char check_stream_length[offsetof(runtime_stream_options_t, payloadLen) == RUNTIME_TEST_U64_ALIGN + 16 ? 1 : -1];
+typedef char check_stream_payload[offsetof(runtime_stream_options_t, payload) == (sizeof(void *) == 8 ? 32 : RUNTIME_TEST_U64_ALIGN + 20) ? 1 : -1];
+typedef char check_stream_options_size[sizeof(runtime_stream_options_t) == (sizeof(void *) == 8 ? 40 : (RUNTIME_TEST_U64_ALIGN == 8 ? 32 : 28)) ? 1 : -1];
+
+typedef char check_reply_client[offsetof(runtime_reply_options_t, clientId) == 0 ? 1 : -1];
+typedef char check_reply_task[offsetof(runtime_reply_options_t, taskId) == RUNTIME_TEST_U64_ALIGN ? 1 : -1];
+typedef char check_reply_seq[offsetof(runtime_reply_options_t, seq) == RUNTIME_TEST_U64_ALIGN + 8 ? 1 : -1];
+typedef char check_reply_length[offsetof(runtime_reply_options_t, payloadLen) == RUNTIME_TEST_U64_ALIGN + 16 ? 1 : -1];
+typedef char check_reply_payload[offsetof(runtime_reply_options_t, payload) == (sizeof(void *) == 8 ? 32 : RUNTIME_TEST_U64_ALIGN + 20) ? 1 : -1];
+typedef char check_reply_options_size[sizeof(runtime_reply_options_t) == (sizeof(void *) == 8 ? 40 : (RUNTIME_TEST_U64_ALIGN == 8 ? 32 : 28)) ? 1 : -1];
+
+typedef char check_cancel_client[offsetof(runtime_cancel_options_t, clientId) == 0 ? 1 : -1];
+typedef char check_cancel_task[offsetof(runtime_cancel_options_t, taskId) == RUNTIME_TEST_U64_ALIGN ? 1 : -1];
+typedef char check_cancel_length[offsetof(runtime_cancel_options_t, payloadLen) == RUNTIME_TEST_U64_ALIGN + 8 ? 1 : -1];
+typedef char check_cancel_payload[offsetof(runtime_cancel_options_t, payload) == (sizeof(void *) == 8 ? 24 : RUNTIME_TEST_U64_ALIGN + 12) ? 1 : -1];
+typedef char check_cancel_options_size[sizeof(runtime_cancel_options_t) == (sizeof(void *) == 8 ? 32 : (RUNTIME_TEST_U64_ALIGN == 8 ? 24 : 20)) ? 1 : -1];
+
+typedef char check_event_client[offsetof(runtime_event_options_t, clientId) == 0 ? 1 : -1];
+typedef char check_event_id[offsetof(runtime_event_options_t, eventId) == RUNTIME_TEST_U64_ALIGN ? 1 : -1];
+typedef char check_event_length[offsetof(runtime_event_options_t, payloadLen) == RUNTIME_TEST_U64_ALIGN + 8 ? 1 : -1];
+typedef char check_event_payload[offsetof(runtime_event_options_t, payload) == (sizeof(void *) == 8 ? 24 : RUNTIME_TEST_U64_ALIGN + 12) ? 1 : -1];
+typedef char check_event_options_size[sizeof(runtime_event_options_t) == (sizeof(void *) == 8 ? 32 : (RUNTIME_TEST_U64_ALIGN == 8 ? 24 : 20)) ? 1 : -1];
+
+typedef char check_event_item_client[offsetof(runtime_event_item_t, clientId) == 0 ? 1 : -1];
+typedef char check_event_item_envelope[offsetof(runtime_event_item_t, envelope) == RUNTIME_TEST_U64_ALIGN ? 1 : -1];
+typedef char check_event_item_size[sizeof(runtime_event_item_t) == RUNTIME_TEST_U64_ALIGN + sizeof(runtime_envelope_t) ? 1 : -1];
+
+typedef char check_init_options_size_field[offsetof(runtime_init_options_t, size) == 0 ? 1 : -1];
+typedef char check_init_options_mode[offsetof(runtime_init_options_t, dispatchMode) == 4 ? 1 : -1];
+typedef char check_init_options_host[offsetof(runtime_init_options_t, hostType) == 8 ? 1 : -1];
+typedef char check_init_options_wakeup[offsetof(runtime_init_options_t, onWakeup) == 8 + sizeof(void *) ? 1 : -1];
+typedef char check_init_options_wakeup_ud[offsetof(runtime_init_options_t, wakeupUserData) == 8 + sizeof(void *) * 2 ? 1 : -1];
+typedef char check_init_options_domain[offsetof(runtime_init_options_t, domain) == 8 + sizeof(void *) * 3 ? 1 : -1];
+typedef char check_init_options_host_data[offsetof(runtime_init_options_t, hostData) == 8 + sizeof(void *) * 4 ? 1 : -1];
+typedef char check_init_options_host_data_len[offsetof(runtime_init_options_t, hostDataLen) == 8 + sizeof(void *) * 5 ? 1 : -1];
+typedef char check_init_options_reserved[offsetof(runtime_init_options_t, reserved) == 12 + sizeof(void *) * 5 ? 1 : -1];
+typedef char check_init_options_size[sizeof(runtime_init_options_t) == 16 + sizeof(void *) * 5 ? 1 : -1];
+typedef char check_wakeup_callback_size[sizeof(runtime_wakeup_callback_t) == sizeof(void *) ? 1 : -1];
+
+typedef char check_host_info_port[offsetof(runtime_host_info_t, hostPort) == 0 ? 1 : -1];
+typedef char check_host_info_pid[offsetof(runtime_host_info_t, processId) == 4 ? 1 : -1];
+typedef char check_host_info_ver[offsetof(runtime_host_info_t, envelopeProtoVersion) == 8 ? 1 : -1];
+typedef char check_host_info_datalen[offsetof(runtime_host_info_t, hostDataLen) == 12 ? 1 : -1];
+typedef char check_host_info_type[offsetof(runtime_host_info_t, hostType) == 16 ? 1 : -1];
+typedef char check_host_info_domain[offsetof(runtime_host_info_t, domain) == 16 + sizeof(void *) ? 1 : -1];
+typedef char check_host_info_data[offsetof(runtime_host_info_t, hostData) == 16 + sizeof(void *) * 2 ? 1 : -1];
+typedef char check_host_info_size[sizeof(runtime_host_info_t) == 16 + sizeof(void *) * 3 ? 1 : -1];
+
+typedef char check_callbacks_size_field[offsetof(runtime_callbacks_t, size) == 0 ? 1 : -1];
+typedef char check_callbacks_user_data[offsetof(runtime_callbacks_t, userData) == sizeof(void *) ? 1 : -1];
+typedef char check_callbacks_on_dispose[offsetof(runtime_callbacks_t, onDispose) == sizeof(void *) * 9 ? 1 : -1];
+typedef char check_callbacks_size[sizeof(runtime_callbacks_t) == sizeof(void *) * 10 ? 1 : -1];
+typedef char check_task_callback_size[sizeof(runtime_task_callback_t) == sizeof(void *) ? 1 : -1];
+typedef char check_stream_callback_size[sizeof(runtime_stream_callback_t) == sizeof(void *) ? 1 : -1];
+typedef char check_event_callback_size[sizeof(runtime_event_callback_t) == sizeof(void *) ? 1 : -1];
+
+int runtime_sdk_header_check(void)
+{
+    runtime_init_options_t initOptions;
+    runtime_host_info_t hostInfo;
+    runtime_task_options_t options;
+    runtime_stream_options_t stream;
+    runtime_reply_options_t reply;
+    runtime_cancel_options_t cancel;
+    runtime_envelope_t envelope;
+    memset(&initOptions, 0, sizeof(initOptions));
+    memset(&hostInfo, 0, sizeof(hostInfo));
+    memset(&options, 0, sizeof(options));
+    memset(&stream, 0, sizeof(stream));
+    memset(&reply, 0, sizeof(reply));
+    memset(&cancel, 0, sizeof(cancel));
+    memset(&envelope, 0, sizeof(envelope));
+    (void)envelope_decode(NULL, 0, &envelope);
+    return (int)envelope.type;
+}

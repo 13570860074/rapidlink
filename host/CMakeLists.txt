@@ -1,0 +1,466 @@
+cmake_minimum_required(VERSION 3.14)
+
+project(RapidLinkHost LANGUAGES C CXX)
+
+set(RAPIDLINK_RUNTIME_VERSION "v1.0.0")
+
+set(RAPIDLINK_RUNTIME_PLATFORM "win")
+if(EMSCRIPTEN)
+    set(RAPIDLINK_RUNTIME_PLATFORM "wasm")
+elseif(WIN32)
+    set(RAPIDLINK_RUNTIME_PLATFORM "win")
+elseif(APPLE)
+    set(RAPIDLINK_RUNTIME_PLATFORM "macos")
+else()
+    set(RAPIDLINK_RUNTIME_PLATFORM "linux")
+endif()
+
+set(CMAKE_CXX_STANDARD 11)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(POLICY CMP0091)
+    cmake_policy(SET CMP0091 NEW)
+endif()
+
+set(RAPIDLINK_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>" CACHE STRING "MSVC runtime library for RapidLink libraries")
+
+if(EMSCRIPTEN)
+    set(RUNTIME_ARCH "wasm32")
+elseif(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+        set(RUNTIME_ARCH "arm64")
+    else()
+        set(RUNTIME_ARCH "x64")
+    endif()
+else()
+    set(RUNTIME_ARCH "x86")
+endif()
+
+if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+    if(CMAKE_OSX_ARCHITECTURES MATCHES ";")
+        set(RUNTIME_ARCH "universal")
+    elseif(CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+        set(RUNTIME_ARCH "arm64")
+    else()
+        set(RUNTIME_ARCH "x64")
+    endif()
+endif()
+
+get_filename_component(RAPIDLINK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+set(RAPIDLINK_ENVELOPE_DIR "${RAPIDLINK_ROOT}/envelope" CACHE PATH "Path to envelope directory")
+set(RAPIDLINK_3RDPARTY_DIR "${RAPIDLINK_ROOT}/3rdparty" CACHE PATH "Path to 3rdparty directory")
+set(RAPIDLINK_HOST_BIN_DIR "" CACHE PATH "Optional external output directory for host artifacts")
+set(ENGINE_RUNTIME_PREBUILDS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/typescript/prebuilds" CACHE PATH "Prebuilds directory for @rapidlink/host")
+
+if(EMSCRIPTEN)
+    set(_RUNTIME_DEFAULT_BUILD_SHARED OFF)
+    set(_RUNTIME_DEFAULT_BUILD_STATIC ON)
+else()
+    set(_RUNTIME_DEFAULT_BUILD_SHARED ON)
+    set(_RUNTIME_DEFAULT_BUILD_STATIC OFF)
+endif()
+option(RUNTIME_BUILD_SHARED "Build the RapidLink Host shared library" ${_RUNTIME_DEFAULT_BUILD_SHARED})
+option(RUNTIME_BUILD_STATIC "Build the RapidLink Host static library" ${_RUNTIME_DEFAULT_BUILD_STATIC})
+option(RUNTIME_BUILD_NODE "Build runtime_node N-API addon for @rapidlink/host" OFF)
+
+set(RUNTIME_PRIVATE_INCLUDE_DIRS
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/application
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/runtime-api
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/event-manager
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/host-manager
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/connect-manager
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/task-manager
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/system-manager
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${RAPIDLINK_ENVELOPE_DIR}/include
+    ${RAPIDLINK_3RDPARTY_DIR}
+    ${RAPIDLINK_3RDPARTY_DIR}/utils
+)
+if(NOT EMSCRIPTEN)
+    list(APPEND RUNTIME_PRIVATE_INCLUDE_DIRS
+        ${RAPIDLINK_3RDPARTY_DIR}/websocketpp
+        ${RAPIDLINK_3RDPARTY_DIR}/nanotime
+        ${RAPIDLINK_3RDPARTY_DIR}/asio/asio/include
+    )
+endif()
+
+set(RUNTIME_PUBLIC_INCLUDE_DIRS
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${RAPIDLINK_ENVELOPE_DIR}/include
+)
+
+set(RUNTIME_COMMON_DEFINITIONS
+    RUNTIME_BUILD
+    RUNTIME_SDK_BUILD
+    NOMINMAX
+)
+if(NOT EMSCRIPTEN)
+    list(APPEND RUNTIME_COMMON_DEFINITIONS
+        ASIO_STANDALONE
+        ASIO_DISABLE_VISIBILITY
+        _WEBSOCKETPP_CPP11_THREAD_
+        _WEBSOCKETPP_CPP11_FUNCTIONAL_
+        _WEBSOCKETPP_CPP11_SYSTEM_ERROR_
+        _WEBSOCKETPP_CPP11_RANDOM_DEVICE_
+        _WEBSOCKETPP_CPP11_MEMORY_
+        _WEBSOCKETPP_CPP11_CHRONO_
+        _WEBSOCKETPP_CPP11_TYPE_TRAITS_
+        _WEBSOCKETPP_CPP11_ALIGNED_STORAGE_
+    )
+endif()
+
+set(RUNTIME_CORE_SOURCES
+    src/application/application.cpp
+    src/runtime-api/runtime-api.cpp
+    src/event-manager/event-manager.cpp
+    src/task-manager/task-manager.cpp
+    src/task-manager/task-stream-service.cpp
+    src/task-manager/task-event-service.cpp
+    src/system-manager/system-manager.cpp
+    src/system-manager/thread-dispatch-service.cpp
+    src/host-manager/host-manager.cpp
+    src/host-manager/runtime-host-service.cpp
+    src/script-manager/script-manager.cpp
+    src/connect-manager/connect-manager.cpp
+    src/connect-manager/host-connect-service.cpp
+    src/connect-manager/shared-memory/shared-memory-transport.cpp
+)
+
+if(EMSCRIPTEN)
+    list(APPEND RUNTIME_CORE_SOURCES
+        src/connect-manager/shared-memory/wasm-shared-memory-server.cpp
+    )
+    set(RUNTIME_HOST_SOURCES ${RUNTIME_CORE_SOURCES})
+else()
+    list(APPEND RUNTIME_CORE_SOURCES
+        src/system-manager/timehub-service.cpp
+        src/connect-manager/host-fast-channel/host-fast-channel.cpp
+        src/connect-manager/shared-memory/windows-shared-memory-server.cpp
+        src/connect-manager/shared-memory/posix-shared-memory-server.cpp
+        src/connect-manager/websocket/websocket-server.cpp
+    )
+    set(RUNTIME_HOST_SOURCES
+        ${RUNTIME_CORE_SOURCES}
+        src/system-manager/thread-dispatch/windows-thread-dispatch.cpp
+        src/system-manager/thread-dispatch/mac-thread-dispatch.cpp
+    )
+endif()
+
+set(SOURCES
+    src/runtime-module.cpp
+    ${RUNTIME_HOST_SOURCES}
+)
+
+include(CTest)
+
+set(_RUNTIME_SAVED_BUILD_TESTING "${BUILD_TESTING}")
+set(BUILD_TESTING OFF)
+if(NOT TARGET RapidLink::EnvelopeStatic AND NOT TARGET OpenCax::EnvelopeStatic)
+    set(ENVELOPE_BUILD_SHARED OFF)
+    set(ENVELOPE_BUILD_STATIC ON)
+    add_subdirectory(
+        "${RAPIDLINK_ENVELOPE_DIR}"
+        "${CMAKE_CURRENT_BINARY_DIR}/envelope"
+    )
+endif()
+set(BUILD_TESTING "${_RUNTIME_SAVED_BUILD_TESTING}")
+
+function(runtime_configure_common_options target)
+    target_compile_features(${target} PRIVATE cxx_std_11)
+    set_target_properties(${target} PROPERTIES
+        C_VISIBILITY_PRESET hidden
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN YES
+    )
+    if(MSVC)
+        set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY "${RAPIDLINK_MSVC_RUNTIME_LIBRARY}")
+        target_compile_options(${target} PRIVATE /utf-8 /FS /wd4267)
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(${target} PRIVATE -finput-charset=UTF-8 -fexec-charset=UTF-8)
+    endif()
+endfunction()
+
+if(RUNTIME_BUILD_SHARED)
+    add_library(runtime SHARED ${SOURCES})
+    add_library(RapidLink::Host ALIAS runtime)
+    add_library(OpenCax::Runtime ALIAS runtime)
+    target_include_directories(runtime
+        PUBLIC ${RUNTIME_PUBLIC_INCLUDE_DIRS}
+        PRIVATE ${RUNTIME_PRIVATE_INCLUDE_DIRS}
+    )
+    target_link_libraries(runtime PRIVATE RapidLink::EnvelopeStatic)
+    target_compile_definitions(runtime PRIVATE ${RUNTIME_COMMON_DEFINITIONS})
+    runtime_configure_common_options(runtime)
+
+    if(APPLE)
+        add_executable(runtime-debug-host EXCLUDE_FROM_ALL src/runtime-module.cpp)
+        target_include_directories(runtime-debug-host PRIVATE ${RUNTIME_PUBLIC_INCLUDE_DIRS})
+        target_compile_definitions(runtime-debug-host PRIVATE RUNTIME_DEBUG_HOST)
+        target_link_libraries(runtime-debug-host PRIVATE runtime "-framework CoreFoundation")
+    endif()
+
+    set_target_properties(runtime PROPERTIES OUTPUT_NAME "runtime_${RAPIDLINK_RUNTIME_PLATFORM}_${RUNTIME_ARCH}_${RAPIDLINK_RUNTIME_VERSION}")
+    if(APPLE OR UNIX)
+        set_target_properties(runtime PROPERTIES PREFIX "")
+    endif()
+
+    if(NOT "${RAPIDLINK_HOST_BIN_DIR}" STREQUAL "")
+        add_custom_command(TARGET runtime POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${RAPIDLINK_HOST_BIN_DIR}"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:runtime>" "${RAPIDLINK_HOST_BIN_DIR}/$<TARGET_FILE_NAME:runtime>"
+            COMMENT "Copying runtime artifact to ${RAPIDLINK_HOST_BIN_DIR}"
+        )
+    endif()
+
+    if(WIN32)
+        target_link_libraries(runtime PRIVATE ws2_32 mswsock user32 bcrypt advapi32)
+    else()
+        find_package(Threads REQUIRED)
+        target_link_libraries(runtime PRIVATE Threads::Threads)
+        if(UNIX AND NOT APPLE)
+            target_link_libraries(runtime PRIVATE rt)
+        endif()
+    endif()
+endif()
+
+if(RUNTIME_BUILD_STATIC)
+    add_library(runtime_static STATIC ${RUNTIME_HOST_SOURCES})
+    add_library(RapidLink::HostStatic ALIAS runtime_static)
+    add_library(OpenCax::RuntimeStatic ALIAS runtime_static)
+    target_include_directories(runtime_static
+        PUBLIC ${RUNTIME_PUBLIC_INCLUDE_DIRS}
+        PRIVATE ${RUNTIME_PRIVATE_INCLUDE_DIRS}
+    )
+    target_compile_definitions(runtime_static
+        PUBLIC RUNTIME_SDK_STATIC
+        PRIVATE ${RUNTIME_COMMON_DEFINITIONS}
+    )
+    target_link_libraries(runtime_static PUBLIC RapidLink::EnvelopeStatic)
+    set_target_properties(runtime_static PROPERTIES
+        OUTPUT_NAME "runtime_static_${RAPIDLINK_RUNTIME_PLATFORM}_${RUNTIME_ARCH}_${RAPIDLINK_RUNTIME_VERSION}"
+        POSITION_INDEPENDENT_CODE ON
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN YES
+    )
+    runtime_configure_common_options(runtime_static)
+
+    if(EMSCRIPTEN)
+        # 单线程 WASM 无需链接 pthread 或 librt
+    elseif(WIN32)
+        target_link_libraries(runtime_static PUBLIC ws2_32 mswsock user32 bcrypt advapi32)
+    else()
+        find_package(Threads REQUIRED)
+        target_link_libraries(runtime_static PUBLIC Threads::Threads)
+        if(UNIX AND NOT APPLE)
+            target_link_libraries(runtime_static PUBLIC rt)
+        endif()
+    endif()
+endif()
+
+# -------------------------- 可选 Node.js 原生扩展（runtime_node） --------------------------
+if(RUNTIME_BUILD_NODE)
+    if(NOT DEFINED NODE_HEADER_ROOT OR "${NODE_HEADER_ROOT}" STREQUAL "")
+        if(NOT DEFINED NODE_RUNTIME_VERSION)
+            execute_process(
+                COMMAND node -p "process.version"
+                OUTPUT_VARIABLE NODE_RUNTIME_VERSION
+                OUTPUT_STRIP_TRAILING_WHITESPACE
+                COMMAND_ERROR_IS_FATAL ANY
+            )
+            string(REGEX REPLACE "^v" "" NODE_RUNTIME_VERSION "${NODE_RUNTIME_VERSION}")
+        endif()
+        set(_NODE_HEADER_CANDIDATES "")
+        if(WIN32)
+            list(APPEND _NODE_HEADER_CANDIDATES "$ENV{LOCALAPPDATA}/node-gyp/Cache/${NODE_RUNTIME_VERSION}")
+        elseif(APPLE)
+            list(APPEND _NODE_HEADER_CANDIDATES
+                "$ENV{HOME}/Library/Caches/node-gyp/${NODE_RUNTIME_VERSION}"
+                "$ENV{HOME}/.cache/node-gyp/${NODE_RUNTIME_VERSION}"
+            )
+        else()
+            list(APPEND _NODE_HEADER_CANDIDATES "$ENV{HOME}/.cache/node-gyp/${NODE_RUNTIME_VERSION}")
+        endif()
+        if(NOT WIN32)
+            execute_process(
+                COMMAND node -p "const fs=require('fs'),p=require('path');p.resolve(fs.realpathSync(process.execPath),'..','..')"
+                OUTPUT_VARIABLE _NODE_INSTALL_PREFIX
+                OUTPUT_STRIP_TRAILING_WHITESPACE
+                RESULT_VARIABLE _NODE_PREFIX_RESULT
+            )
+            if(_NODE_PREFIX_RESULT EQUAL 0 AND NOT "${_NODE_INSTALL_PREFIX}" STREQUAL "")
+                list(APPEND _NODE_HEADER_CANDIDATES "${_NODE_INSTALL_PREFIX}")
+            endif()
+        endif()
+        foreach(_CANDIDATE IN LISTS _NODE_HEADER_CANDIDATES)
+            if(EXISTS "${_CANDIDATE}/include/node/node_api.h")
+                set(NODE_HEADER_ROOT "${_CANDIDATE}")
+                break()
+            endif()
+        endforeach()
+    endif()
+    if(NOT EXISTS "${NODE_HEADER_ROOT}/include/node/node_api.h")
+        message(FATAL_ERROR "Node-API headers missing; set NODE_HEADER_ROOT to a Node headers installation")
+    endif()
+    find_path(NODE_UV_INCLUDE_DIR uv.h
+        PATHS
+            "${NODE_HEADER_ROOT}/include/node"
+            "${NODE_HEADER_ROOT}/include"
+            "$ENV{HOMEBREW_PREFIX}/include"
+            /opt/homebrew/include
+            /usr/local/include
+    )
+    if(NOT NODE_UV_INCLUDE_DIR)
+        message(FATAL_ERROR "libuv headers missing; set NODE_UV_INCLUDE_DIR to a directory containing uv.h")
+    endif()
+
+    set(RUNTIME_NODE_SOURCES
+        src/node-binding/runtime-node-addon.cpp
+        ${RUNTIME_HOST_SOURCES}
+    )
+
+    add_library(runtime_node MODULE ${RUNTIME_NODE_SOURCES})
+    target_link_libraries(runtime_node PRIVATE RapidLink::EnvelopeStatic)
+    target_include_directories(runtime_node PRIVATE
+        ${RUNTIME_PRIVATE_INCLUDE_DIRS}
+        "${NODE_HEADER_ROOT}/include/node"
+        "${NODE_UV_INCLUDE_DIR}"
+    )
+    target_compile_definitions(runtime_node PRIVATE
+        NAPI_VERSION=8
+        RUNTIME_SDK_STATIC
+        ${RUNTIME_COMMON_DEFINITIONS}
+    )
+    runtime_configure_common_options(runtime_node)
+    set_target_properties(runtime_node PROPERTIES
+        PREFIX ""
+        SUFFIX ".node"
+        OUTPUT_NAME "runtime_node_${RAPIDLINK_RUNTIME_PLATFORM}_${RUNTIME_ARCH}_${RAPIDLINK_RUNTIME_VERSION}"
+    )
+    add_custom_command(TARGET runtime_node POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${ENGINE_RUNTIME_PREBUILDS_DIR}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:runtime_node>" "${ENGINE_RUNTIME_PREBUILDS_DIR}/$<TARGET_FILE_NAME:runtime_node>"
+        COMMENT "Copying runtime_node artifact to ${ENGINE_RUNTIME_PREBUILDS_DIR}"
+    )
+    if(MSVC)
+        set_property(TARGET runtime_node PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        target_compile_options(runtime_node PRIVATE /FS /EHsc /wd4267)
+    endif()
+    if(WIN32)
+        if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+            set(NODE_LIBRARY_ARCH x64)
+        else()
+            set(NODE_LIBRARY_ARCH ia32)
+        endif()
+        target_link_libraries(runtime_node PRIVATE "${NODE_HEADER_ROOT}/${NODE_LIBRARY_ARCH}/node.lib" ws2_32 mswsock user32 bcrypt advapi32)
+    elseif(APPLE)
+        find_package(Threads REQUIRED)
+        target_link_options(runtime_node PRIVATE "-undefined" "dynamic_lookup")
+        set_target_properties(runtime_node PROPERTIES BUILD_RPATH "@loader_path" INSTALL_RPATH "@loader_path")
+        target_link_libraries(runtime_node PRIVATE Threads::Threads)
+    else()
+        find_package(Threads REQUIRED)
+        set_target_properties(runtime_node PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
+        target_link_libraries(runtime_node PRIVATE Threads::Threads dl rt)
+    endif()
+endif()
+
+# -------------------------- 单元测试（CTest） --------------------------
+if(BUILD_TESTING AND NOT EMSCRIPTEN AND TARGET runtime)
+    set(_RUNTIME_TEST_INCLUDE_DIRS
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/loader/c
+        ${CMAKE_CURRENT_SOURCE_DIR}/loader/cpp
+        ${RAPIDLINK_ENVELOPE_DIR}/include
+    )
+
+    add_executable(runtime-sdk-test tests/runtime-sdk-test.cpp)
+    set_target_properties(runtime-sdk-test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    target_include_directories(runtime-sdk-test PRIVATE ${_RUNTIME_TEST_INCLUDE_DIRS})
+    target_link_libraries(runtime-sdk-test PRIVATE RapidLink::EnvelopeStatic ${CMAKE_DL_LIBS})
+    if(MSVC)
+        target_compile_options(runtime-sdk-test PRIVATE /utf-8)
+    elseif(NOT WIN32)
+        find_package(Threads REQUIRED)
+        target_link_libraries(runtime-sdk-test PRIVATE Threads::Threads)
+    endif()
+
+    add_library(runtime-sdk-c-headers OBJECT tests/sdk-headers.c)
+    target_include_directories(runtime-sdk-c-headers PRIVATE ${_RUNTIME_TEST_INCLUDE_DIRS})
+    if(MSVC)
+        target_compile_options(runtime-sdk-c-headers PRIVATE /utf-8)
+    endif()
+
+    add_library(runtime-sdk-cxx03-headers OBJECT tests/sdk-headers.cpp)
+    set_target_properties(runtime-sdk-cxx03-headers PROPERTIES
+        CXX_STANDARD 98
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    target_include_directories(runtime-sdk-cxx03-headers PRIVATE ${_RUNTIME_TEST_INCLUDE_DIRS})
+    if(MSVC)
+        target_compile_options(runtime-sdk-cxx03-headers PRIVATE /utf-8)
+    endif()
+
+    add_library(runtime-sdk-missing SHARED tests/runtime-sdk-stub.cpp)
+    target_include_directories(runtime-sdk-missing PRIVATE ${RUNTIME_PUBLIC_INCLUDE_DIRS})
+    target_compile_definitions(runtime-sdk-missing PRIVATE RUNTIME_SDK_BUILD RUNTIME_TEST_MISSING_EXPORTS)
+    if(MSVC)
+        target_compile_options(runtime-sdk-missing PRIVATE /utf-8)
+    endif()
+
+    add_library(runtime-sdk-old-abi SHARED tests/runtime-sdk-stub.cpp)
+    target_include_directories(runtime-sdk-old-abi PRIVATE ${RUNTIME_PUBLIC_INCLUDE_DIRS})
+    target_compile_definitions(runtime-sdk-old-abi PRIVATE RUNTIME_SDK_BUILD)
+    if(MSVC)
+        target_compile_options(runtime-sdk-old-abi PRIVATE /utf-8)
+    endif()
+
+    add_test(NAME runtime.envelope COMMAND runtime-sdk-test)
+    add_test(NAME runtime.native COMMAND runtime-sdk-test
+        "$<TARGET_FILE:runtime>"
+        "$<TARGET_FILE:runtime-sdk-missing>"
+        "$<TARGET_FILE:runtime-sdk-old-abi>")
+    set_tests_properties(runtime.native PROPERTIES TIMEOUT 30)
+
+    option(RUNTIME_BUILD_BINDING_TESTS "Enable Python/C# ABI v1 binding integration tests" ON)
+
+    if(RUNTIME_BUILD_BINDING_TESTS)
+        find_package(Python3 COMPONENTS Interpreter QUIET)
+        if(Python3_Interpreter_FOUND)
+            execute_process(COMMAND ${Python3_EXECUTABLE} -c "import struct; print(struct.calcsize('P'))"
+                OUTPUT_VARIABLE _RUNTIME_PYTHON_POINTER_SIZE
+                OUTPUT_STRIP_TRAILING_WHITESPACE)
+        endif()
+        if(Python3_Interpreter_FOUND AND _RUNTIME_PYTHON_POINTER_SIZE STREQUAL "${CMAKE_SIZEOF_VOID_P}")
+            add_test(NAME runtime.python COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_sdk.py"
+                "$<TARGET_FILE:runtime>")
+            set_tests_properties(runtime.python PROPERTIES TIMEOUT 40)
+        endif()
+
+        if(WIN32)
+            find_program(RAPIDLINK_CSC csc PATHS "C:/Windows/Microsoft.NET/Framework64/v4.0.30319")
+            if(RAPIDLINK_CSC)
+                if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+                    set(_RUNTIME_CSHARP_PLATFORM x64)
+                else()
+                    set(_RUNTIME_CSHARP_PLATFORM x86)
+                endif()
+                set(_RUNTIME_CSHARP_TEST "${CMAKE_CURRENT_BINARY_DIR}/runtime-sdk-csharp-test.exe")
+                get_filename_component(_RUNTIME_CSHARP_LOADER "${CMAKE_CURRENT_SOURCE_DIR}/csharp/RuntimeSdk.cs" ABSOLUTE)
+                file(TO_NATIVE_PATH "${_RUNTIME_CSHARP_LOADER}" _RUNTIME_CSHARP_LOADER_NATIVE)
+                file(TO_NATIVE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/tests/runtime-sdk-csharp-test.cs" _RUNTIME_CSHARP_SOURCE_NATIVE)
+                file(TO_NATIVE_PATH "${_RUNTIME_CSHARP_TEST}" _RUNTIME_CSHARP_TEST_NATIVE)
+                add_custom_command(OUTPUT "${_RUNTIME_CSHARP_TEST}"
+                    COMMAND "${RAPIDLINK_CSC}" /nologo /utf8output /platform:${_RUNTIME_CSHARP_PLATFORM}
+                        "/out:${_RUNTIME_CSHARP_TEST_NATIVE}" "${_RUNTIME_CSHARP_LOADER_NATIVE}" "${_RUNTIME_CSHARP_SOURCE_NATIVE}"
+                    DEPENDS csharp/RuntimeSdk.cs tests/runtime-sdk-csharp-test.cs VERBATIM)
+                add_custom_target(runtime-sdk-csharp ALL DEPENDS "${_RUNTIME_CSHARP_TEST}")
+                add_test(NAME runtime.csharp COMMAND "${_RUNTIME_CSHARP_TEST}" "$<TARGET_FILE:runtime>")
+                set_tests_properties(runtime.csharp PROPERTIES TIMEOUT 30)
+            endif()
+        endif()
+    endif()
+endif()

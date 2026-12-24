@@ -1,0 +1,52 @@
+{
+  "name": "@opencax/runtime-script",
+  "private": false,
+  "version": "1.0.0",
+  "description": "RapidLink pure-envelope cross-platform client runtime (local file-locked host discovery, same-port HTTP discovery, Fast Track shared memory, WebSocket, and WASM SharedArrayBuffer).",
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "browser": "./dist/browser.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "browser": "./dist/browser.js",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "prebuilds",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "node build.mjs --watch",
+    "build": "tsc --noEmit && node build.mjs",
+    "native:win:x86": "cmake -S .. --preset release-node-x86 && cmake --build ../build/msvc-release-x86 --config Release --target node_native",
+    "native:win:x64": "cmake -S .. --preset release-node-x64 && cmake --build ../build/msvc-release-x64 --config Release --target node_native",
+    "native:macos:arm64": "cmake -S .. --preset release-node-macos-arm64 && cmake --build ../build/macos-release-arm64 --target node_native --parallel",
+    "native:macos:x64": "cmake -S .. --preset release-node-macos-x86_64 && cmake --build ../build/macos-release-x86_64 --target node_native --parallel",
+    "native:linux:x64": "cmake -S .. --preset release-node-linux && cmake --build ../build/linux-release-x64 --target node_native --parallel",
+    "test": "npm run build && node --test test/native-binding.test.mjs test/wasm-sab.test.mjs test/host-client-e2e.test.mjs",
+    "test:integration": "node --test test/shared-memory.test.mjs",
+    "pack:check": "npm pack --dry-run"
+  },
+  "dependencies": {
+    "@opencax/envelope": "file:../../envelope/typescript"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.18",
+    "esbuild": "^0.25.0",
+    "typescript": "~5.7.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

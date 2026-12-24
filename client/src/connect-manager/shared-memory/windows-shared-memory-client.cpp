@@ -1,0 +1,248 @@
+#include "windows-shared-memory-client.h"
+
+#ifdef _WIN32
+
+#include <cstring>
+
+namespace
+{
+	/** 单个双向传输槽位布局（128B 缓存行对齐 + 16B 数据对齐，与 runtime Windows 服务端严格一致） */
+	struct alignas(SharedMemoryClient::kCacheLineBytes) ChunkSlot
+	{
+		/** 0 = 槽位可写；1 = 数据已发布，读取方消费后清零 */
+		volatile LONG sequence;
+		/** 本次写入的有效字节数 */
+		uint32_t size;
+		/** 原始字节块缓冲区（16 字节对齐，与 runtime 侧 FChunkSlot::data 严格一致） */
+		alignas(16) uint8_t data[SharedMemoryClient::kChunkCapacity];
+	};
+
+	inline LONG loadSequence(volatile LONG &sequence)
+	{
+		return ::InterlockedCompareExchange(&sequence, 0, 0);
+	}
+
+	inline void storeSequence(volatile LONG &sequence, LONG value)
+	{
+		::InterlockedExchange(&sequence, value);
+	}
+}
+
+/** 双向共享内存总布局：须与 runtime 侧 FSharedMemory 字节级一致（各自独占 128B 缓存行防伪共享） */
+struct alignas(SharedMemoryClient::kCacheLineBytes) WindowsSharedMemoryClient::SharedMemory
+{
+	alignas(SharedMemoryClient::kCacheLineBytes) ChunkSlot request;
+	alignas(SharedMemoryClient::kCacheLineBytes) ChunkSlot reply;
+	/** 0 = 服务端活跃自旋（零系统调用），1 = 服务端休眠（按需 SetEvent 唤醒） */
+	alignas(SharedMemoryClient::kCacheLineBytes) volatile LONG requestWaiting;
+	/** 0 = 客户端活跃（服务端零系统调用），1 = 客户端休眠（服务端按需 SetEvent 唤醒） */
+	alignas(SharedMemoryClient::kCacheLineBytes) volatile LONG replyWaiting;
+};
+static_assert(offsetof(ChunkSlot, data) == 16U, "ChunkSlot::data must be 16-byte aligned");
+static_assert(sizeof(ChunkSlot) % SharedMemoryClient::kCacheLineBytes == 0U, "ChunkSlot size must align to cache line");
+
+WindowsSharedMemoryClient::WindowsSharedMemoryClient()
+	: m_mapping(nullptr), m_reqEvent(nullptr), m_replyEvent(nullptr), m_memory(nullptr)
+{
+}
+
+WindowsSharedMemoryClient::~WindowsSharedMemoryClient()
+{
+	this->close();
+}
+
+bool WindowsSharedMemoryClient::open(const std::string &channelName)
+{
+	if (this->m_memory.load(std::memory_order_acquire) != nullptr ||
+		channelName.empty() || channelName.find('\0') != std::string::npos)
+	{
+		return false;
+	}
+
+	const int count = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, channelName.c_str(), -1, nullptr, 0);
+	if (count <= 1)
+	{
+		return false;
+	}
+	std::vector<wchar_t> name(static_cast<size_t>(count));
+	if (::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, channelName.c_str(), -1, name.data(), count) == 0)
+	{
+		return false;
+	}
+
+	this->m_mapping = ::OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, name.data());
+	if (this->m_mapping == nullptr)
+	{
+		return false;
+	}
+	SharedMemory *memory = static_cast<SharedMemory *>(
+		::MapViewOfFile(this->m_mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(SharedMemory)));
+	if (memory == nullptr)
+	{
+		this->close();
+		return false;
+	}
+	if (static_cast<uint32_t>(loadSequence(memory->request.sequence)) > 1U ||
+		static_cast<uint32_t>(loadSequence(memory->reply.sequence)) > 1U)
+	{
+		::UnmapViewOfFile(memory);
+		this->close();
+		return false;
+	}
+
+	/** 打开服务端创建的跨进程请求/回复唤醒事件（<channelName>.r / .w） */
+	std::wstring reqEventName(name.data());
+	reqEventName += L".r";
+	this->m_reqEvent = ::OpenEventW(EVENT_MODIFY_STATE, FALSE, reqEventName.c_str());
+	std::wstring replyEventName(name.data());
+	replyEventName += L".w";
+	this->m_replyEvent = ::OpenEventW(SYNCHRONIZE | EVENT_MODIFY_STATE, FALSE, replyEventName.c_str());
+
+	this->m_faulted.store(false, std::memory_order_release);
+	this->m_memory.store(memory, std::memory_order_release);
+	return true;
+}
+
+void WindowsSharedMemoryClient::close()
+{
+	SharedMemory *memory = this->m_memory.exchange(nullptr, std::memory_order_acq_rel);
+	if (memory != nullptr)
+	{
+		::UnmapViewOfFile(memory);
+	}
+	if (this->m_reqEvent != nullptr)
+	{
+		::CloseHandle(this->m_reqEvent);
+		this->m_reqEvent = nullptr;
+	}
+	if (this->m_replyEvent != nullptr)
+	{
+		::SetEvent(this->m_replyEvent);
+		::CloseHandle(this->m_replyEvent);
+		this->m_replyEvent = nullptr;
+	}
+	if (this->m_mapping != nullptr)
+	{
+		::CloseHandle(this->m_mapping);
+		this->m_mapping = nullptr;
+	}
+}
+
+bool WindowsSharedMemoryClient::isOpen() const
+{
+	return !this->m_faulted.load(std::memory_order_acquire) &&
+		   this->m_memory.load(std::memory_order_acquire) != nullptr;
+}
+
+bool WindowsSharedMemoryClient::hasReadableData() const
+{
+	SharedMemory *memory = this->m_memory.load(std::memory_order_acquire);
+	return memory != nullptr && loadSequence(memory->reply.sequence) != 0;
+}
+
+void WindowsSharedMemoryClient::setReplyWaiting(bool waiting)
+{
+	SharedMemory *memory = this->m_memory.load(std::memory_order_acquire);
+	if (memory != nullptr)
+	{
+		storeSequence(memory->replyWaiting, waiting ? 1 : 0);
+	}
+}
+
+bool WindowsSharedMemoryClient::waitForReply()
+{
+	if (this->m_replyEvent == nullptr || !this->isOpen())
+	{
+		return false;
+	}
+	const DWORD result = ::WaitForSingleObject(this->m_replyEvent, INFINITE);
+	return result == WAIT_OBJECT_0 && this->isOpen();
+}
+
+void WindowsSharedMemoryClient::wakeReplyWaiter()
+{
+	if (this->m_replyEvent != nullptr)
+	{
+		::SetEvent(this->m_replyEvent);
+	}
+}
+
+bool WindowsSharedMemoryClient::sendBinaryMsg(const uint8_t *data, uint32_t len)
+{
+	SharedMemory *memory = this->m_memory.load(std::memory_order_acquire);
+	if (memory == nullptr || data == nullptr || len == 0U || len > kChunkCapacity)
+	{
+		return false;
+	}
+	ChunkSlot &slot = memory->request;
+	if (loadSequence(slot.sequence) != 0)
+	{
+		return false;
+	}
+
+	/** 先写长度与负载，全屏障后置位 sequence 发布数据 */
+	slot.size = len;
+	std::memcpy(slot.data, data, len);
+	MemoryBarrier();
+	storeSequence(slot.sequence, 1);
+
+	/** Futex 双态门控：仅在服务端休眠（requestWaiting != 0）时触发 SetEvent */
+	if (this->m_reqEvent != nullptr && loadSequence(memory->requestWaiting) != 0)
+	{
+		if (::InterlockedExchange(&memory->requestWaiting, 0) != 0)
+		{
+			::SetEvent(this->m_reqEvent);
+		}
+	}
+	return true;
+}
+
+bool WindowsSharedMemoryClient::peekReplySlot(const uint8_t *&data, uint32_t &len)
+{
+	data = nullptr;
+	len = 0U;
+	SharedMemory *memory = this->m_memory.load(std::memory_order_acquire);
+	if (memory == nullptr)
+	{
+		return false;
+	}
+	ChunkSlot &slot = memory->reply;
+	if (loadSequence(slot.sequence) == 0)
+	{
+		return false;
+	}
+	const uint32_t slotLen = slot.size;
+	if (slotLen == 0U || slotLen > kChunkCapacity)
+	{
+		storeSequence(slot.sequence, 0);
+		this->markFaulted();
+		return false;
+	}
+	data = slot.data;
+	len = slotLen;
+	return true;
+}
+
+void WindowsSharedMemoryClient::releaseReplySlot()
+{
+	SharedMemory *memory = this->m_memory.load(std::memory_order_acquire);
+	if (memory != nullptr)
+	{
+		storeSequence(memory->reply.sequence, 0);
+	}
+}
+
+bool WindowsSharedMemoryClient::pollOne(std::vector<uint8_t> &chunk)
+{
+	const uint8_t *data = nullptr;
+	uint32_t len = 0U;
+	if (!this->peekReplySlot(data, len))
+	{
+		return false;
+	}
+	chunk.assign(data, data + len);
+	this->releaseReplySlot();
+	return true;
+}
+
+#endif

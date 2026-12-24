@@ -1,0 +1,580 @@
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+// 使用独立测试目录验证本地文件锁宿主表，避免干扰系统真实环境
+const TEST_RUNTIME_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "rapidlink-ts-host-"));
+process.env.RAPIDLINK_RUNTIME_DIR = TEST_RUNTIME_DIR;
+
+const {
+    RuntimeDispatchMode,
+    RuntimeEnvelopeCtrl,
+    RuntimeHost,
+    RuntimeMessageType,
+    RuntimeStreamType,
+    runtime,
+    runtimeHost,
+} = await import("../dist/opencax-runtime-host.js");
+const {
+    WASM_HOST_SAB_PROTOCOL,
+    buildWasmHostWorkerScript,
+} = await import("../dist/wasm.js");
+
+const FLAG_INIT_HOST = 0xffff0001;
+const FLAG_INIT_CLIENT = 0xffff0002;
+const FLAG_QUERY_HOST_INFO = 0xffff0003;
+
+function encodeInitClient() {
+    return Buffer.from(JSON.stringify({ protocol: "rapidlink", version: 1 }), "utf8");
+}
+
+function encodeEmptyJson() {
+    return Buffer.from("{}", "utf8");
+}
+
+function decodeHostWireInfo(payload) {
+    const doc = JSON.parse(Buffer.from(payload).toString("utf8"));
+    assert.equal(typeof doc, "object");
+    assert.ok(doc !== null && typeof doc.hostPort === "number");
+    let hostData = new Uint8Array(0);
+    if (typeof doc.hostData === "string" && doc.hostData.length > 0) {
+        hostData = doc.hostDataEncoding === "base64"
+            ? new Uint8Array(Buffer.from(doc.hostData, "base64"))
+            : new Uint8Array(Buffer.from(doc.hostData, "utf8"));
+    }
+    return {
+        hostPort: doc.hostPort,
+        processId: doc.processId ?? 0,
+        envelopeProtoVersion: doc.envelopeProtoVersion ?? 1,
+        hostType: doc.hostType ?? "",
+        domain: doc.domain ?? "default",
+        hostData,
+    };
+}
+
+const HOST_PORT_START = 12500;
+const HOST_PORT_END = 12529;
+
+function localHttpGetJson(port, reqPath) {
+    return new Promise((resolve, reject) => {
+        const req = http.request(
+            { host: "127.0.0.1", port, path: reqPath, method: "GET", timeout: 1000 },
+            (res) => {
+                const chunks = [];
+                res.on("data", (c) => chunks.push(c));
+                res.on("end", () => {
+                    try {
+                        const text = Buffer.concat(chunks).toString("utf8");
+                        resolve({
+                            status: res.statusCode,
+                            headers: res.headers,
+                            json: JSON.parse(text),
+                        });
+                    } catch (err) {
+                        reject(err);
+                    }
+                });
+            },
+        );
+        req.on("error", reject);
+        req.on("timeout", () => {
+            req.destroy(new Error("HTTP timeout"));
+        });
+        req.end();
+    });
+}
+
+function packEnvelope({
+    version = 1,
+    type = RuntimeMessageType.Request,
+    ctrl = RuntimeEnvelopeCtrl.None,
+    id = 0,
+    seq = 0,
+    flag = 0,
+    payload = new Uint8Array(0),
+}) {
+    const body = Buffer.from(payload);
+    const buf = Buffer.allocUnsafe(32 + body.length);
+    buf.writeUInt32LE(version >>> 0, 0);
+    buf.writeUInt16LE(type & 0xffff, 4);
+    buf.writeUInt16LE(ctrl & 0xffff, 6);
+    buf.writeBigUInt64LE(BigInt(id), 8);
+    buf.writeBigUInt64LE(BigInt(seq), 16);
+    buf.writeUInt32LE(flag >>> 0, 24);
+    buf.writeUInt32LE(body.length >>> 0, 28);
+    body.copy(buf, 32);
+    return buf;
+}
+
+function unpackEnvelope(buf) {
+    assert.ok(buf.length >= 32, `Envelope too short: ${buf.length}`);
+    const payloadLen = buf.readUInt32LE(28);
+    assert.equal(payloadLen, buf.length - 32);
+    return {
+        version: buf.readUInt32LE(0),
+        type: buf.readUInt16LE(4),
+        ctrl: buf.readUInt16LE(6),
+        id: Number(buf.readBigUInt64LE(8)),
+        seq: Number(buf.readBigUInt64LE(16)),
+        flag: buf.readUInt32LE(24),
+        payload: new Uint8Array(buf.subarray(32)),
+    };
+}
+
+/** 轻量本地 WebSocket 客户端测试桩（零第三方依赖） */
+class WsTestPeer {
+    constructor(socket) {
+        this.socket = socket;
+        this.buffer = Buffer.alloc(0);
+        this.frames = [];
+        this.waiters = [];
+        this.closed = false;
+
+        socket.on("data", (chunk) => {
+            this.buffer = Buffer.concat([this.buffer, chunk]);
+            this._drainFrames();
+        });
+        socket.on("close", () => {
+            this.closed = true;
+            while (this.waiters.length > 0) {
+                const waiter = this.waiters.shift();
+                waiter.reject(new Error("WebSocket closed"));
+            }
+        });
+    }
+
+    static async connect(port) {
+        const socket = net.createConnection({ host: "127.0.0.1", port });
+        await new Promise((resolve, reject) => {
+            socket.once("connect", resolve);
+            socket.once("error", reject);
+        });
+
+        const key = crypto.randomBytes(16).toString("base64");
+        const expectedAccept = crypto
+            .createHash("sha1")
+            .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+            .digest("base64");
+
+        const handshakeDone = new Promise((resolve, reject) => {
+            let headBuf = Buffer.alloc(0);
+            const onData = (chunk) => {
+                headBuf = Buffer.concat([headBuf, chunk]);
+                const marker = headBuf.indexOf("\r\n\r\n");
+                if (marker === -1) {
+                    return;
+                }
+                socket.off("data", onData);
+                const headerStr = headBuf.subarray(0, marker + 4).toString("latin1");
+                if (!headerStr.includes(" 101 ") || !headerStr.includes(expectedAccept)) {
+                    reject(new Error(`Invalid WS upgrade response: ${headerStr}`));
+                    return;
+                }
+                const remainder = headBuf.subarray(marker + 4);
+                resolve(remainder);
+            };
+            socket.on("data", onData);
+            socket.once("error", reject);
+        });
+
+        socket.write(
+            `GET / HTTP/1.1\r\n` +
+            `Host: 127.0.0.1:${port}\r\n` +
+            `Upgrade: websocket\r\n` +
+            `Connection: Upgrade\r\n` +
+            `Sec-WebSocket-Key: ${key}\r\n` +
+            `Sec-WebSocket-Version: 13\r\n\r\n`,
+        );
+
+        const remainder = await handshakeDone;
+        const peer = new WsTestPeer(socket);
+        if (remainder.length > 0) {
+            peer.buffer = remainder;
+            peer._drainFrames();
+        }
+        return peer;
+    }
+
+    _drainFrames() {
+        while (this.buffer.length >= 2) {
+            const first = this.buffer[0];
+            const second = this.buffer[1];
+            const opcode = first & 0x0f;
+            const masked = (second & 0x80) !== 0;
+            let len = second & 0x7f;
+            let offset = 2;
+            if (len === 126) {
+                if (this.buffer.length < 4) {
+                    return;
+                }
+                len = this.buffer.readUInt16BE(2);
+                offset = 4;
+            } else if (len === 127) {
+                if (this.buffer.length < 10) {
+                    return;
+                }
+                len = Number(this.buffer.readBigUInt64BE(2));
+                offset = 10;
+            }
+            const maskBytes = masked ? 4 : 0;
+            if (this.buffer.length < offset + maskBytes + len) {
+                return;
+            }
+            let payload = Buffer.from(this.buffer.subarray(offset + maskBytes, offset + maskBytes + len));
+            if (masked) {
+                const mask = this.buffer.subarray(offset, offset + 4);
+                for (let i = 0; i < payload.length; ++i) {
+                    payload[i] ^= mask[i & 3];
+                }
+            }
+            this.buffer = this.buffer.subarray(offset + maskBytes + len);
+            if (opcode === 0x08) {
+                this.close();
+                return;
+            }
+            if (opcode === 0x02) {
+                if (this.waiters.length > 0) {
+                    this.waiters.shift().resolve(payload);
+                } else {
+                    this.frames.push(payload);
+                }
+            }
+        }
+    }
+
+    sendBinary(data) {
+        const payload = Buffer.from(data);
+        const mask = crypto.randomBytes(4);
+        let head;
+        if (payload.length < 126) {
+            head = Buffer.from([0x82, 0x80 | payload.length]);
+        } else if (payload.length < 65536) {
+            head = Buffer.allocUnsafe(4);
+            head[0] = 0x82;
+            head[1] = 0x80 | 126;
+            head.writeUInt16BE(payload.length, 2);
+        } else {
+            head = Buffer.allocUnsafe(10);
+            head[0] = 0x82;
+            head[1] = 0x80 | 127;
+            head.writeBigUInt64BE(BigInt(payload.length), 2);
+        }
+        const masked = Buffer.allocUnsafe(payload.length);
+        for (let i = 0; i < payload.length; ++i) {
+            masked[i] = payload[i] ^ mask[i & 3];
+        }
+        this.socket.write(Buffer.concat([head, mask, masked]));
+    }
+
+    nextFrame(timeoutMs = 3000) {
+        if (this.frames.length > 0) {
+            return Promise.resolve(this.frames.shift());
+        }
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+                const idx = this.waiters.findIndex((w) => w.resolve === wrappedResolve);
+                if (idx >= 0) {
+                    this.waiters.splice(idx, 1);
+                }
+                reject(new Error("Timed out waiting for WS frame"));
+            }, timeoutMs);
+            const wrappedResolve = (frame) => {
+                clearTimeout(timer);
+                resolve(frame);
+            };
+            const wrappedReject = (err) => {
+                clearTimeout(timer);
+                reject(err);
+            };
+            this.waiters.push({ resolve: wrappedResolve, reject: wrappedReject });
+        });
+    }
+
+    close() {
+        if (!this.closed) {
+            this.closed = true;
+            this.socket.destroy();
+        }
+    }
+}
+
+test.after(() => {
+    fs.rmSync(TEST_RUNTIME_DIR, { recursive: true, force: true });
+});
+
+test("WASM Worker 引导脚本导出完整、含宿主元数据同步钩子且零 Node 原生依赖", () => {
+    assert.equal(WASM_HOST_SAB_PROTOCOL.MAGIC, 0x4f435857);
+    assert.equal(WASM_HOST_SAB_PROTOCOL.HEADER_BYTES, 64);
+    const scriptSab = buildWasmHostWorkerScript({ isNodeEnv: false, isSab: true });
+    const scriptFallback = buildWasmHostWorkerScript({
+        isNodeEnv: true,
+        isSab: false,
+        initExport: "_custom_init",
+        pollExport: "_custom_poll",
+        shutdownExport: "_custom_shutdown",
+    });
+    assert.ok(scriptSab.includes("sabPump"));
+    assert.ok(scriptSab.includes("__rapidlinkOnHostMeta"));
+    assert.ok(scriptFallback.includes("_custom_init"));
+    assert.ok(scriptFallback.includes("drainFallbackSlots"));
+});
+
+test("RuntimeHost 循环端口探测、本地锁文件宿主表、同端口 HTTP 发现、core 标准 JSON 控制握手与收发生命周期", async () => {
+    assert.equal(runtime, runtimeHost);
+    assert.equal(RuntimeDispatchMode.External, 1);
+    assert.equal(runtime.abiVersion(), 1);
+    assert.equal(runtime.envelopeVersion(), 1);
+    assert.equal(runtime.isInSyncWait(), false);
+    assert.equal(runtime.boundPort(), 0);
+    assert.equal(runtime.on({}), 0);
+    assert.equal(runtime.onOpen(null), 0);
+
+    const secondHost = new RuntimeHost();
+    const openedMain = [];
+    const openedSecond = [];
+    const receivedTasks = [];
+    const receivedEvents = [];
+
+    const id1 = runtime.on({
+        onOpen: (cid) => openedMain.push(cid),
+        onTask: (cid, env) => {
+            receivedTasks.push({ cid, env });
+            if (env.flag === 1) {
+                const ok = runtime.reply({
+                    clientId: cid,
+                    taskId: env.id,
+                    seq: env.seq,
+                    payload: new Uint8Array([9, 8, 7]),
+                });
+                assert.equal(ok, true);
+            }
+        },
+        onEvent: (cid, env) => receivedEvents.push({ cid, env }),
+    });
+    const id2 = secondHost.onOpen((cid) => openedSecond.push(cid));
+    assert.ok(id1 > 0 && id2 > 0 && id1 !== id2);
+
+    const domain = `ts-dom-${process.pid}`;
+    const hostType = `ts-host-${process.pid}`;
+    const initialMeta = JSON.stringify({ scene: "wing-spar.cad", pid: process.pid });
+    assert.equal(runtime.init({ hostType, domain, hostData: initialMeta }), true);
+
+    const boundPort = runtime.boundPort();
+    assert.ok(boundPort > 0);
+    const lockFilePath = path.join(TEST_RUNTIME_DIR, domain, "hosts", `${process.pid}-${boundPort}.json`);
+    assert.equal(fs.existsSync(lockFilePath), true);
+
+    // 验证宿主互发现 listHosts() 与动态更新二进制 hostData
+    const hosts1 = runtime.listHosts();
+    assert.equal(hosts1.length, 1);
+    assert.equal(hosts1[0].hostPort, boundPort);
+    assert.equal(hosts1[0].hostType, hostType);
+    assert.equal(hosts1[0].domain, domain);
+    assert.equal(Buffer.from(hosts1[0].hostData).toString("utf8"), initialMeta);
+
+    const updatedBinaryMeta = new Uint8Array([0x00, 0x42, 0xff, 0x10]);
+    assert.equal(runtime.setHostData(updatedBinaryMeta), true);
+    const hosts2 = runtime.listHosts();
+    assert.deepEqual(Array.from(hosts2[0].hostData), [0x00, 0x42, 0xff, 0x10]);
+
+    // 验证宿主绑定在 12500..12529 区间，且同端口承载 HTTP 发现接口（无伪 WebSocket 连接、带 PNA 跨域头）
+    assert.ok(boundPort >= HOST_PORT_START && boundPort <= HOST_PORT_END);
+    const httpResp = await localHttpGetJson(boundPort, "/.rapidlink/v1/hosts");
+    assert.equal(httpResp.status, 200);
+    assert.equal(httpResp.headers["access-control-allow-private-network"], "true");
+    assert.equal(httpResp.json.magic, "RAPIDLINK_V1");
+    assert.equal(httpResp.json.domain, domain);
+    assert.equal(httpResp.json.hosts.length, 1);
+    assert.equal(httpResp.json.hosts[0].hostPort, boundPort);
+    assert.equal(httpResp.json.hosts[0].hostDataEncoding, "base64");
+    assert.equal(openedMain.length, 0);
+
+    let peer = null;
+    try {
+        peer = await WsTestPeer.connect(boundPort);
+        const initEnv = unpackEnvelope(await peer.nextFrame(1000));
+        assert.equal(initEnv.flag, FLAG_INIT_HOST);
+        const wireInfo = decodeHostWireInfo(initEnv.payload);
+        assert.equal(wireInfo.hostPort, boundPort);
+        assert.equal(wireInfo.hostType, hostType);
+        assert.equal(wireInfo.domain, domain);
+        assert.deepEqual(Array.from(wireInfo.hostData), [0x00, 0x42, 0xff, 0x10]);
+
+        peer.sendBinary(
+            packEnvelope({
+                type: RuntimeMessageType.Request,
+                id: 0,
+                flag: FLAG_INIT_CLIENT,
+                payload: encodeInitClient(),
+            }),
+        );
+
+        const deadline = Date.now() + 2000;
+        while ((openedMain.length === 0 || openedSecond.length === 0) && Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 10));
+        }
+        assert.equal(openedMain.length, 1);
+        assert.deepEqual(openedSecond, openedMain);
+        const clientId = openedMain[0];
+
+        // 验证内部查询帧 FLAG_QUERY_HOST_INFO
+        peer.sendBinary(
+            packEnvelope({
+                type: RuntimeMessageType.Request,
+                ctrl: RuntimeEnvelopeCtrl.ExpectReply,
+                id: 1,
+                flag: FLAG_QUERY_HOST_INFO,
+                payload: encodeEmptyJson(),
+            }),
+        );
+        const queryReply = unpackEnvelope(await peer.nextFrame());
+        assert.equal(queryReply.type, RuntimeMessageType.Response);
+        assert.equal(queryReply.id, 1);
+        assert.equal(decodeHostWireInfo(queryReply.payload).hostType, hostType);
+
+        // 1. 客户端 -> 宿主普通请求（使用 flag=1 验证低段位 flag 完全归还用户业务）
+        peer.sendBinary(
+            packEnvelope({
+                type: RuntimeMessageType.Request,
+                ctrl: RuntimeEnvelopeCtrl.ExpectReply,
+                id: 3,
+                flag: 1,
+                payload: new Uint8Array([1, 2, 3]),
+            }),
+        );
+        const echoReply = unpackEnvelope(await peer.nextFrame());
+        assert.equal(echoReply.type, RuntimeMessageType.Response);
+        assert.equal(echoReply.id, 3);
+        assert.deepEqual(Array.from(echoReply.payload), [9, 8, 7]);
+
+        // 2. 宿主 -> 客户端 taskAsync（Promise 模式 + 回调模式双形态）
+        const promiseReply = runtime.taskAsync({
+            clientId,
+            flag: 2001,
+            payload: new Uint8Array([4, 5]),
+        });
+        const hostReq1 = unpackEnvelope(await peer.nextFrame());
+        assert.equal(hostReq1.flag, 2001);
+        assert.equal(hostReq1.id % 2, 0);
+        peer.sendBinary(
+            packEnvelope({
+                type: RuntimeMessageType.Response,
+                id: hostReq1.id,
+                payload: new Uint8Array([6, 7]),
+            }),
+        );
+        const resolved1 = await promiseReply;
+        assert.ok(resolved1 !== null);
+        assert.deepEqual(Array.from(resolved1.payload), [6, 7]);
+
+        let cbReplyPayload = null;
+        const cbSubmitted = runtime.taskAsync(
+            { clientId, flag: 2002, payload: new Uint8Array([11]) },
+            (cid, env) => {
+                assert.equal(cid, clientId);
+                cbReplyPayload = env ? Array.from(env.payload) : null;
+            },
+        );
+        assert.equal(cbSubmitted, true);
+        const hostReq2 = unpackEnvelope(await peer.nextFrame());
+        peer.sendBinary(
+            packEnvelope({
+                type: RuntimeMessageType.Response,
+                id: hostReq2.id,
+                payload: new Uint8Array([22, 33]),
+            }),
+        );
+        while (cbReplyPayload === null) {
+            await new Promise((r) => setTimeout(r, 10));
+        }
+        assert.deepEqual(cbReplyPayload, [22, 33]);
+
+        // 3. 宿主 -> 客户端 Stream 连续帧序号
+        const streamId = runtime.stream({
+            clientId,
+            type: RuntimeStreamType.Open,
+            flag: 3001,
+            payload: new Uint8Array([1]),
+        });
+        assert.ok(streamId > 0);
+        assert.equal(
+            runtime.stream({
+                clientId,
+                taskId: streamId,
+                type: RuntimeStreamType.Frame,
+                payload: new Uint8Array([2]),
+            }),
+            streamId,
+        );
+        assert.equal(
+            runtime.stream({
+                clientId,
+                taskId: streamId,
+                type: RuntimeStreamType.End,
+                payload: new Uint8Array([3]),
+            }),
+            streamId,
+        );
+        const s1 = unpackEnvelope(await peer.nextFrame());
+        const s2 = unpackEnvelope(await peer.nextFrame());
+        const s3 = unpackEnvelope(await peer.nextFrame());
+        assert.deepEqual([s1.seq, s2.seq, s3.seq], [streamId + 2, streamId + 4, streamId + 6]);
+
+        // 4. 事件订阅 OPEN -> eventCount / eventEnvelopes -> eventAsync 连续触发
+        peer.sendBinary(
+            packEnvelope({
+                type: RuntimeMessageType.Event,
+                ctrl: RuntimeEnvelopeCtrl.Open,
+                id: 501,
+                seq: 1,
+                flag: 777,
+                payload: new Uint8Array([0xaa]),
+            }),
+        );
+        while (runtime.eventCount(777) !== 1) {
+            await new Promise((r) => setTimeout(r, 10));
+        }
+        const snaps = runtime.eventEnvelopes(777);
+        assert.equal(snaps.length, 1);
+        assert.deepEqual(Array.from(snaps[0].envelope.payload), [0xaa]);
+
+        assert.equal(runtime.event({ clientId, eventId: 501, payload: new Uint8Array([0xbb]) }), true);
+        const ev1 = unpackEnvelope(await peer.nextFrame());
+        assert.ok(ev1.seq > 0 && ev1.seq % 2 === 0);
+
+        const ev2Promise = runtime.eventAsync({ clientId, eventId: 501, payload: new Uint8Array([0xcc]) });
+        const ev2 = unpackEnvelope(await peer.nextFrame());
+        assert.ok(ev2.seq > ev1.seq && ev2.seq % 2 === 0);
+        peer.sendBinary(
+            packEnvelope({
+                type: RuntimeMessageType.Response,
+                id: ev2.id,
+                seq: ev2.seq,
+                payload: new Uint8Array([0xdd]),
+            }),
+        );
+        const ev2Ack = await ev2Promise;
+        assert.ok(ev2Ack !== null);
+        assert.deepEqual(Array.from(ev2Ack.payload), [0xdd]);
+
+        // 5. destroy() 应主动移除锁文件、解析未决 taskAsync 为 null 并清空全部 JS 监听器
+        const hangingPromise = runtime.taskAsync({ clientId, flag: 9999 });
+        await peer.nextFrame();
+        runtime.destroy();
+        assert.equal(await hangingPromise, null);
+        assert.equal(runtime.boundPort(), 0);
+        assert.equal(fs.existsSync(lockFilePath), false);
+        assert.equal(runtime.off(id1), false);
+        assert.equal(secondHost.off(id2), false);
+    } finally {
+        if (peer) {
+            peer.close();
+        }
+        runtime.destroy();
+    }
+});
