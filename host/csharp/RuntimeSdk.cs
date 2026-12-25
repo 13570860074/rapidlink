@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 
-namespace OpenCax.RuntimeSdk
+namespace RapidLink.RuntimeSdk
 {
     /// <summary>信封消息类型（对齐 runtime_message_type_t）。</summary>
     public enum RuntimeMessageType : ushort

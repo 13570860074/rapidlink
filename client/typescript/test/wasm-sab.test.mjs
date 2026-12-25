@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { encodeEnvelope, EnvelopeCtrl, EnvelopeType } from "@opencax/envelope";
+import { encodeEnvelope, EnvelopeCtrl, EnvelopeType } from "@rapidlink/envelope";
 import { WasmSabChannel, WasmSabHub } from "../dist/index.js";
 
 const { Stream, Response, Cancel } = EnvelopeType;

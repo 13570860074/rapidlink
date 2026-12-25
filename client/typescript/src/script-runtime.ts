@@ -1,4 +1,4 @@
-import type { IEnvelope } from "@opencax/envelope";
+import type { IEnvelope } from "@rapidlink/envelope";
 import { Application } from "@/application/application";
 import type { ConnectManager } from "@/connection/connect.manager";
 import {

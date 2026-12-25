@@ -10,19 +10,19 @@ namespace runtime
 	namespace
 	{
 		/**
-		 * 初始化并缓存 globalThis.__opencaxWasmSab 视图，并挂载统一的 load/store/add/notify 辅助；
+		 * 初始化并缓存 globalThis.__rapidlinkWasmSab 视图，并挂载统一的 load/store/add/notify 辅助；
 		 * 同时兼容 SharedArrayBuffer（Atomics）与非 COOP/COEP 环境下的普通 ArrayBuffer（Worker postMessage 桥）。
 		 */
 	EM_JS(int32_t, jsWasmSabEnsure, (), {
-			var sab = globalThis.__opencaxWasmSab;
+			var sab = globalThis.__rapidlinkWasmSab;
 			var isShared = typeof SharedArrayBuffer != = "undefined" && (sab instanceof SharedArrayBuffer);
 			var isPlain = typeof ArrayBuffer != = "undefined" && (sab instanceof ArrayBuffer);
 			if (!sab || (!isShared && !isPlain))
 			{
-				globalThis.__opencaxWasmSabView = null;
+				globalThis.__rapidlinkWasmSabView = null;
 				return 0;
 			}
-			var view = globalThis.__opencaxWasmSabView;
+			var view = globalThis.__rapidlinkWasmSabView;
 			if (view &&view.sab == = sab)
 			{
 				return 1;
@@ -44,16 +44,16 @@ namespace runtime
 				? function(idx) { Atomics.notify(i32, idx); }
 			: function(_idx)
 			{
-				if (typeof globalThis.__opencaxWasmOnNotify == = "function")
+				if (typeof globalThis.__rapidlinkWasmOnNotify == = "function")
 				{
-					globalThis.__opencaxWasmOnNotify();
+					globalThis.__rapidlinkWasmOnNotify();
 				}
 			};
 			var magic = load(0) >>> 0;
 			var version = load(1) >>> 0;
 			var maxClients = load(2) >>> 0;
 			var chunkCapacity = load(3) >>> 0;
-			if (magic != = 0x4F435857 || version != = 1 || maxClients == = 0 || maxClients > 32 || chunkCapacity == = 0)
+			if (magic != = 0x52504C57 || version != = 1 || maxClients == = 0 || maxClients > 32 || chunkCapacity == = 0)
 			{
 				return 0;
 			}
@@ -63,7 +63,7 @@ namespace runtime
 				return 0;
 			}
 			var slotStrideI32 = slotStride >> 2;
-			globalThis.__opencaxWasmSabView = {
+			globalThis.__rapidlinkWasmSabView = {
 				sab : sab,
 				isShared : isShared,
 				i32 : i32,
@@ -93,12 +93,12 @@ return 1;
 });
 
 EM_JS(int32_t, jsWasmSabHeaderLoad, (int32_t idx), {
-	var v = globalThis.__opencaxWasmSabView;
+	var v = globalThis.__rapidlinkWasmSabView;
 	return v ? v.load(idx) : 0;
 });
 
 EM_JS(int32_t, jsWasmSabSlotLoad, (int32_t slotIdx, int32_t fieldIdx), {
-	var v = globalThis.__opencaxWasmSabView;
+	var v = globalThis.__rapidlinkWasmSabView;
 	if (!v || slotIdx < 0 || slotIdx >= v.maxClients)
 	{
 		return 0;
@@ -107,7 +107,7 @@ EM_JS(int32_t, jsWasmSabSlotLoad, (int32_t slotIdx, int32_t fieldIdx), {
 });
 
 EM_JS(void, jsWasmSabSetSlotState, (int32_t slotIdx, int32_t state), {
-	var v = globalThis.__opencaxWasmSabView;
+	var v = globalThis.__rapidlinkWasmSabView;
 	if (!v || slotIdx < 0 || slotIdx >= v.maxClients)
 	{
 		return;
@@ -117,7 +117,7 @@ EM_JS(void, jsWasmSabSetSlotState, (int32_t slotIdx, int32_t state), {
 });
 
 EM_JS(void, jsWasmSabResetSlotToFree, (int32_t slotIdx), {
-	var v = globalThis.__opencaxWasmSabView;
+	var v = globalThis.__rapidlinkWasmSabView;
 	if (!v || slotIdx < 0 || slotIdx >= v.maxClients)
 	{
 		return;
@@ -138,7 +138,7 @@ EM_JS(void, jsWasmSabResetSlotToFree, (int32_t slotIdx), {
  * 返回值：>0 为实际字节数，0 为空槽，-1 为非法长度。
  */
 EM_JS(int32_t, jsWasmSabReadRequest, (int32_t slotIdx, uint8_t *dstPtr, uint32_t maxLen), {
-	var v = globalThis.__opencaxWasmSabView;
+	var v = globalThis.__rapidlinkWasmSabView;
 	if (!v || slotIdx < 0 || slotIdx >= v.maxClients)
 	{
 		return 0;
@@ -165,7 +165,7 @@ EM_JS(int32_t, jsWasmSabReadRequest, (int32_t slotIdx, uint8_t *dstPtr, uint32_t
 
 /** 非阻塞写入回复槽：成功返回 1，槽忙或已关闭返回 0 */
 EM_JS(int32_t, jsWasmSabWriteReply, (int32_t slotIdx, const uint8_t *srcPtr, uint32_t len), {
-	var v = globalThis.__opencaxWasmSabView;
+	var v = globalThis.__rapidlinkWasmSabView;
 	if (!v || slotIdx < 0 || slotIdx >= v.maxClients)
 	{
 		return 0;
@@ -195,7 +195,7 @@ EM_JS(int32_t, jsWasmSabWriteReply, (int32_t slotIdx, const uint8_t *srcPtr, uin
 
 /** 阻塞等待回复槽空闲（repSequence 从 1 变为 0），用于大包 >chunkCapacity 分片零空转发送 */
 EM_JS(int32_t, jsWasmSabWaitReplyWritable, (int32_t slotIdx, uint32_t timeoutMs), {
-	var v = globalThis.__opencaxWasmSabView;
+	var v = globalThis.__rapidlinkWasmSabView;
 	if (!v || slotIdx < 0 || slotIdx >= v.maxClients)
 	{
 		return 0;
@@ -229,7 +229,7 @@ EM_JS(int32_t, jsWasmSabWaitReplyWritable, (int32_t slotIdx, uint32_t timeoutMs)
  * 返回 1 表示有活动且宿主存活；返回 0 表示宿主已关闭或不支持同步等待。
  */
 EM_JS(int32_t, jsWasmSabWaitForWake, (uint32_t pendingMask), {
-	var v = globalThis.__opencaxWasmSabView;
+	var v = globalThis.__rapidlinkWasmSabView;
 	if (!v || v.load(6) != = 0)
 	{
 		return 0;
@@ -295,12 +295,12 @@ EM_JS(int32_t, jsWasmSabWaitForWake, (uint32_t pendingMask), {
 	return v.load(6) == = 0 ? 1 : 0;
 });
 EM_JS(int32_t, jsWasmSabSupportsSyncWait, (), {
-	var v = globalThis.__opencaxWasmSabView;
+	var v = globalThis.__rapidlinkWasmSabView;
 	if (!v && !jsWasmSabEnsure())
 	{
 		return 0;
 	}
-	v = globalThis.__opencaxWasmSabView;
+	v = globalThis.__rapidlinkWasmSabView;
 	return (v && v.isShared == = true && typeof Atomics == = "object" && typeof Atomics.wait == = "function") ? 1 : 0;
 });
 }

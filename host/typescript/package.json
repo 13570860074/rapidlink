@@ -1,5 +1,5 @@
 {
-  "name": "@opencax/runtime-host",
+  "name": "@rapidlink/host",
   "private": false,
   "version": "1.0.0",
   "description": "RapidLink native and WASM Host Runtime (12500..12529 WebSocket + same-port HTTP server, Fast Track shared memory, local file-locked host registry, and WASM Worker host bootstrapper).",
@@ -15,14 +15,14 @@
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
-  "main": "./dist/opencax-runtime-host.js",
-  "module": "./dist/opencax-runtime-host.js",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/opencax-runtime-host.js",
-      "default": "./dist/opencax-runtime-host.js"
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
     },
     "./wasm": {
       "types": "./dist/wasm.d.ts",

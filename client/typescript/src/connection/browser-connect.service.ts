@@ -1,4 +1,4 @@
-import { envelopeProtoVersion } from "@opencax/envelope";
+import { envelopeProtoVersion } from "@rapidlink/envelope";
 import { IRunHostApp } from "@/types/host";
 import { EngineEvent } from "@/utils/event";
 import { buildInitScriptPacket, ConnectService, parseInitHostEnvelope } from "./connect.service";

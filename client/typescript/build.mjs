@@ -45,7 +45,7 @@ const esbuildOptions = {
     splitting: true,
     outdir: "dist",
     chunkNames: "chunks/[name]-[hash]",
-    external: ["@opencax/envelope", "node:*"],
+    external: ["@rapidlink/envelope", "node:*"],
     logLevel: "info",
 };
 

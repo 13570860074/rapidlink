@@ -157,7 +157,7 @@ include(CTest)
 
 set(_RUNTIME_SAVED_BUILD_TESTING "${BUILD_TESTING}")
 set(BUILD_TESTING OFF)
-if(NOT TARGET RapidLink::EnvelopeStatic AND NOT TARGET OpenCax::EnvelopeStatic)
+if(NOT TARGET RapidLink::EnvelopeStatic)
     set(ENVELOPE_BUILD_SHARED OFF)
     set(ENVELOPE_BUILD_STATIC ON)
     add_subdirectory(
@@ -185,7 +185,6 @@ endfunction()
 if(RUNTIME_BUILD_SHARED)
     add_library(runtime SHARED ${SOURCES})
     add_library(RapidLink::Host ALIAS runtime)
-    add_library(OpenCax::Runtime ALIAS runtime)
     target_include_directories(runtime
         PUBLIC ${RUNTIME_PUBLIC_INCLUDE_DIRS}
         PRIVATE ${RUNTIME_PRIVATE_INCLUDE_DIRS}
@@ -228,7 +227,6 @@ endif()
 if(RUNTIME_BUILD_STATIC)
     add_library(runtime_static STATIC ${RUNTIME_HOST_SOURCES})
     add_library(RapidLink::HostStatic ALIAS runtime_static)
-    add_library(OpenCax::RuntimeStatic ALIAS runtime_static)
     target_include_directories(runtime_static
         PUBLIC ${RUNTIME_PUBLIC_INCLUDE_DIRS}
         PRIVATE ${RUNTIME_PRIVATE_INCLUDE_DIRS}

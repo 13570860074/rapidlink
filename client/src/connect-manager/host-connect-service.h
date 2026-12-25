@@ -1,5 +1,5 @@
-#ifndef OPENCAX_NATIVE_HOST_CONNECTION_SERVICE_H
-#define OPENCAX_NATIVE_HOST_CONNECTION_SERVICE_H
+#ifndef RAPIDLINK_CLIENT_HOST_CONNECTION_SERVICE_H
+#define RAPIDLINK_CLIENT_HOST_CONNECTION_SERVICE_H
 
 #include "connect-manager/host-fast-channel/host-fast-channel.h"
 #include "connect-manager/websocket/websocket-client.h"

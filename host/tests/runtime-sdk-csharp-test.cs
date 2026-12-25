@@ -4,7 +4,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading.Tasks;
-using OpenCax.RuntimeSdk;
+using RapidLink.RuntimeSdk;
 
 /// <summary>Runtime Host C# SDK 独立加载器、原生 event 接口与向后兼容别名自测。</summary>
 class RuntimeSdkTest

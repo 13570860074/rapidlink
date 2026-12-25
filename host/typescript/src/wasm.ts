@@ -4,7 +4,7 @@
  * 及客户端 `WasmSabHub` 共享完全一致的 64 字节头 + 多槽二进制布局，并支持 Worker 内宿主元数据回传主线程。
  */
 export const WASM_HOST_SAB_PROTOCOL = {
-    MAGIC: 0x4f435857,
+    MAGIC: 0x52504c57,
     VERSION: 1,
     HEADER_BYTES: 64,
     HEADER_I32_COUNT: 16,
@@ -242,7 +242,7 @@ async function boot(initCfg) {
     try {
         if (${options.isSab ? "true" : "false"}) {
             sabI32 = new Int32Array(cfg.sab);
-            globalThis.__opencaxWasmSab = cfg.sab;
+            globalThis.__rapidlinkWasmSab = cfg.sab;
         } else {
             fallbackMaxClients = cfg.maxClients;
             fallbackChunkCapacity = cfg.chunkCapacity;
@@ -256,8 +256,8 @@ async function boot(initCfg) {
             fallbackI32[${P.HDR_MAX_CLIENTS}] = fallbackMaxClients;
             fallbackI32[${P.HDR_CHUNK_CAPACITY}] = fallbackChunkCapacity;
             fallbackI32[${P.HDR_VIRTUAL_PORT}] = cfg.virtualPort | 0;
-            globalThis.__opencaxWasmSab = buf;
-            globalThis.__opencaxWasmOnNotify = () => drainFallbackSlots();
+            globalThis.__rapidlinkWasmSab = buf;
+            globalThis.__rapidlinkWasmOnNotify = () => drainFallbackSlots();
         }
 
         const ns = await import(cfg.wasmJsUrl);

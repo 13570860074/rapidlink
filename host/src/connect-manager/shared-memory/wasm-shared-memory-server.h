@@ -12,9 +12,9 @@ namespace runtime
 	/**
 	 * WebAssembly SharedArrayBuffer 多槽共享内存协调器。
 	 *
-	 * 与前端 `@opencax/engine` 的 `WasmSabHub` 共享完全一致的二进制布局：
+	 * 与前端 `@rapidlink/client` 的 `WasmSabHub` 共享完全一致的二进制布局：
 	 * - Header (64 bytes, 16 x Int32):
-	 *   [0] magic (0x4F435857 "OCXW")
+	 *   [0] magic (0x52504C57 "RPLW")
 	 *   [1] version (1)
 	 *   [2] maxClients (1..32)
 	 *   [3] chunkCapacity (<= FSharedMemoryServer::kChunkCapacity)
@@ -40,7 +40,7 @@ namespace runtime
 	class FWasmSabHub
 	{
 	public:
-		static constexpr uint32_t kMagic = 0x4F435857U;
+		static constexpr uint32_t kMagic = 0x52504C57U;
 		static constexpr uint32_t kVersion = 1U;
 		static constexpr uint32_t kMaxSupportedClients = 32U;
 		static constexpr uint32_t kSlotStateFree = 0U;
@@ -48,7 +48,7 @@ namespace runtime
 		static constexpr uint32_t kSlotStateOpen = 2U;
 		static constexpr uint32_t kSlotStateClosing = 3U;
 
-		/** 确保并检查是否已挂载有效的 SharedArrayBuffer（globalThis.__opencaxWasmSab） */
+		/** 确保并检查是否已挂载有效的 SharedArrayBuffer（globalThis.__rapidlinkWasmSab） */
 		static bool ensureAttached();
 
 		/** 是否支持基于 SharedArrayBuffer + Atomics.wait 的同步阻塞等待 */

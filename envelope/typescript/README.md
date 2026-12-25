@@ -1,8 +1,8 @@
 English | [简体中文](./README.zh-CN.md)
 
-# @opencax/envelope
+# @rapidlink/envelope
 
-`@opencax/envelope` is a **zero-dependency** pure TypeScript binary codec for OpenCax Envelope headers. It treats message payloads as opaque byte slices without coupling to FlatBuffers, `rapidbuf`, or application-level schemas, and is byte-level compatible with the native OpenCax Envelope C ABI (`envelope`).
+`@rapidlink/envelope` is a **zero-dependency** pure TypeScript binary codec for RapidLink Envelope headers. It treats message payloads as opaque byte slices without coupling to FlatBuffers, `rapidbuf`, or application-level schemas, and is byte-level compatible with the native RapidLink Envelope C ABI (`envelope`).
 
 Designed for modern browsers, Web Workers, Electron, Node.js (`>=18`), Deno, and Bun on little-endian platforms, it pairs ergonomic packet encoding/decoding with zero-allocation hot-path helpers for shared-memory and synchronous RPC channels.
 
@@ -16,7 +16,7 @@ Designed for modern browsers, Web Workers, Electron, Node.js (`>=18`), Deno, and
 ## Installation
 
 ```bash
-npm install @opencax/envelope
+npm install @rapidlink/envelope
 ```
 
 ## Quick Start
@@ -33,7 +33,7 @@ import {
     envelopePayloadVersion,
     readEnvelopePayload,
     writeEnvelopeHeader,
-} from "@opencax/envelope";
+} from "@rapidlink/envelope";
 
 // 1. Standard encode & decode
 const packet = encodeEnvelope({

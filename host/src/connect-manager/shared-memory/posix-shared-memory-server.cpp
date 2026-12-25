@@ -76,7 +76,7 @@ namespace runtime
 		this->m_dataBuffer.clear();
 
 		/** macOS 名称需带前导斜杠且总长度不超过 31 字符 */
-		std::snprintf(this->m_mappingName, sizeof(this->m_mappingName), "/ocx.shm.%u.%u",
+		std::snprintf(this->m_mappingName, sizeof(this->m_mappingName), "/rpl.shm.%u.%u",
 					  static_cast<unsigned int>(::getpid()), static_cast<unsigned int>(this->m_clientId));
 		std::snprintf(this->m_semName, sizeof(this->m_semName), "%s.r", this->m_mappingName);
 		std::snprintf(this->m_replySemName, sizeof(this->m_replySemName), "%s.w", this->m_mappingName);

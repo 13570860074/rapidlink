@@ -1,8 +1,8 @@
 [English](./README.md) | 简体中文
 
-# @opencax/envelope
+# @rapidlink/envelope
 
-`@opencax/envelope` 是 OpenCax **零第三方运行时依赖**的纯 TypeScript Envelope 信封编解码库。它只负责协议信封头的封装、校验与探测，将业务 `payload` 视为不透明字节流，不依赖 FlatBuffers、`rapidbuf` 或具体业务 Schema，与原生 C ABI（`envelope`）字节级完全互通。
+`@rapidlink/envelope` 是 RapidLink **零第三方运行时依赖**的纯 TypeScript Envelope 信封编解码库。它只负责协议信封头的封装、校验与探测，将业务 `payload` 视为不透明字节流，不依赖 FlatBuffers、`rapidbuf` 或具体业务 Schema，与原生 C ABI（`envelope`）字节级完全互通。
 
 面向小端平台下的现代浏览器、Web Worker、Electron、Node.js（`>=18`）、Deno 与 Bun 设计，同时提供常规包编解码接口与面向共享内存/同步 RPC 通道的零对象分配热路径接口。
 
@@ -16,7 +16,7 @@
 ## 安装
 
 ```bash
-npm install @opencax/envelope
+npm install @rapidlink/envelope
 ```
 
 ## 快速上手
@@ -33,7 +33,7 @@ import {
     envelopePayloadVersion,
     readEnvelopePayload,
     writeEnvelopeHeader,
-} from "@opencax/envelope";
+} from "@rapidlink/envelope";
 
 // 1. 常规编码与解码
 const packet = encodeEnvelope({

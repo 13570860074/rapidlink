@@ -5,7 +5,7 @@
 - `include/`：宿主公开头文件，包含纯 C ABI 契约头 `include/runtime-sdk.h`（动态库导出 31 个纯 C 函数，零 STL 跨编译器耦合）与 C++ 面向对象封装头 `include/runtime-sdk.hpp`（静态链接与 `runtime-sdk-cpp.h` 动态加载双模式通用）；
 - `src/`：核心实现（`12500..12529` 循环探测同端口 WebSocket + HTTP 服务端、`FRuntimeHostService` 本地文件句柄锁宿主表与宿主发现服务、每连接独占 64MB Fast Track 共享内存通道、任务/流/事件调度，`src/node-binding/` 隔离 `runtime_node` N-API 绑定）；
 - `loader/`：`c/` 与 `cpp/` 动态加载器，面向旧版工具链按需加载动态库；
-- `csharp/`、`python/`、`typescript/`：平级多语言宿主绑定（`RuntimeHost` in `RuntimeSdk.cs`、`RuntimeHost` in `runtime_sdk.py`、`@opencax/runtime-host` 及 `./wasm` Worker 宿主引导器）；
+- `csharp/`、`python/`、`typescript/`：平级多语言宿主绑定（`RuntimeHost` in `RuntimeSdk.cs`、`RuntimeHost` in `runtime_sdk.py`、`@rapidlink/host` 及 `./wasm` Worker 宿主引导器）；
 - `tests/`：C99/C++98 头文件跨位数布局检查、动态加载器、Python ctypes 与 TypeScript N-API 端到端集成测试。
 
 ## 核心发现与控制协议设计

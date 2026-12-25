@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 // 构建好 runtime 与 node_native 后可执行本集成测试：
 // node --test runtime/script/typescript/test/shared-memory.test.mjs
-// 支持通过 OPENCAX_RUNTIME_LIBRARY、OPENCAX_NATIVE_ADDON 和 PYTHON 环境变量覆写产物路径。
+// 支持通过 RAPIDLINK_RUNTIME_LIBRARY、RAPIDLINK_NATIVE_ADDON 和 PYTHON 环境变量覆写产物路径。
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(directory, "../../../..");
 const ECHO = 0x7f001001;
@@ -123,8 +123,8 @@ test("automatic shared-memory transport behind the connection-only binding", {
     timeout: 40000,
 }, async (t) => {
     const arch = process.arch === "ia32" ? "x86" : process.arch;
-    const library = process.env.OPENCAX_RUNTIME_LIBRARY || path.join(root, "bin/host/runtime", `runtime_win_${arch}_v1.0.0.dll`);
-    const addon = process.env.OPENCAX_NATIVE_ADDON || path.join(directory, "../prebuilds", `node_native_win_${arch}_v1.0.0.node`);
+    const library = process.env.RAPIDLINK_RUNTIME_LIBRARY || path.join(root, "bin/host/runtime", `runtime_win_${arch}_v1.0.0.dll`);
+    const addon = process.env.RAPIDLINK_NATIVE_ADDON || path.join(directory, "../prebuilds", `node_native_win_${arch}_v1.0.0.node`);
     assert.ok(existsSync(library), `Build the current Runtime first: ${library}`);
     assert.ok(existsSync(addon), `Build the current native addon first: ${addon}`);
     const binding = createRequire(import.meta.url)(addon).connection;

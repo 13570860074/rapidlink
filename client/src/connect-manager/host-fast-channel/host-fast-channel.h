@@ -1,5 +1,5 @@
-#ifndef OPENCAX_NATIVE_HOST_FAST_CHANNEL_H
-#define OPENCAX_NATIVE_HOST_FAST_CHANNEL_H
+#ifndef RAPIDLINK_CLIENT_HOST_FAST_CHANNEL_H
+#define RAPIDLINK_CLIENT_HOST_FAST_CHANNEL_H
 
 #include "connect-manager/shared-memory/shared-memory-transport.h"
 

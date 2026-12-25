@@ -19,7 +19,7 @@ const {
     RuntimeStreamType,
     runtime,
     runtimeHost,
-} = await import("../dist/opencax-runtime-host.js");
+} = await import("../dist/index.js");
 const {
     WASM_HOST_SAB_PROTOCOL,
     buildWasmHostWorkerScript,
@@ -308,7 +308,7 @@ test.after(() => {
 });
 
 test("WASM Worker 引导脚本导出完整、含宿主元数据同步钩子且零 Node 原生依赖", () => {
-    assert.equal(WASM_HOST_SAB_PROTOCOL.MAGIC, 0x4f435857);
+    assert.equal(WASM_HOST_SAB_PROTOCOL.MAGIC, 0x52504c57);
     assert.equal(WASM_HOST_SAB_PROTOCOL.HEADER_BYTES, 64);
     const scriptSab = buildWasmHostWorkerScript({ isNodeEnv: false, isSab: true });
     const scriptFallback = buildWasmHostWorkerScript({

@@ -1,5 +1,5 @@
-#ifndef OPENCAX_NATIVE_HOST_MANAGER_H
-#define OPENCAX_NATIVE_HOST_MANAGER_H
+#ifndef RAPIDLINK_CLIENT_HOST_MANAGER_H
+#define RAPIDLINK_CLIENT_HOST_MANAGER_H
 
 #include "application/manager.h"
 #include "runtime-host-service.h"

@@ -74,10 +74,10 @@ namespace runtime
 	{
 		char name[128] = {};
 #ifdef _WIN32
-		std::snprintf(name, sizeof(name), "Local\\OpenCax.Runtime.SharedMemory.%lu.%u",
+		std::snprintf(name, sizeof(name), "Local\\RapidLink.Runtime.SharedMemory.%lu.%u",
 					  static_cast<unsigned long>(::GetCurrentProcessId()), clientId);
 #else
-		std::snprintf(name, sizeof(name), "/ocx.shm.%u.%u", static_cast<unsigned int>(::getpid()), clientId);
+		std::snprintf(name, sizeof(name), "/rpl.shm.%u.%u", static_cast<unsigned int>(::getpid()), clientId);
 #endif
 		return name;
 	}

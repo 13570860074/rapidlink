@@ -1,10 +1,10 @@
 {
-  "name": "@opencax/envelope",
+  "name": "@rapidlink/envelope",
   "private": false,
   "version": "1.0.0",
-  "description": "Zero-dependency protocol-independent runtime envelope binary codec for OpenCax.",
+  "description": "Zero-dependency protocol-independent runtime envelope binary codec for RapidLink.",
   "keywords": [
-    "opencax",
+    "rapidlink",
     "envelope",
     "rpc",
     "protocol",

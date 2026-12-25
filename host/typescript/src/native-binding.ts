@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import type { INativeRuntimeBinding } from "./types";
 
-/** 与 runtime/host/CMakeLists.txt 中的 OPENCAX_RUNTIME_VERSION 保持一致 */
+/** 与 host/CMakeLists.txt 中的 RAPIDLINK_RUNTIME_VERSION 保持一致 */
 const RUNTIME_VERSION = "v1.0.0";
 
 let g_addon: { runtime?: INativeRuntimeBinding } | undefined;
@@ -31,7 +31,7 @@ function archTag(): string {
 export function loadNativeRuntimeBinding(): INativeRuntimeBinding {
     const runtime = loadNativeAddon().runtime;
     if (runtime === undefined) {
-        throw new Error("[@opencax/runtime-host] Invalid native module: runtime export is missing.");
+        throw new Error("[@rapidlink/host] Invalid native module: runtime export is missing.");
     }
     return runtime;
 }
@@ -61,8 +61,8 @@ function loadNativeAddon(): { runtime?: INativeRuntimeBinding } {
     if (addonUrl === null) {
         const expected = new URL(`../prebuilds/${fileName}`, import.meta.url);
         throw new Error(
-            `[@opencax/runtime-host] Native module not found: ${fileURLToPath(expected)}. ` +
-            "Build the runtime_node target for this platform before using @opencax/runtime-host.",
+            `[@rapidlink/host] Native module not found: ${fileURLToPath(expected)}. ` +
+            "Build the runtime_node target for this platform before using @rapidlink/host.",
         );
     }
 

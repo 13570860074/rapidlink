@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(RapidLinkNodeNative LANGUAGES CXX)
 
-set(OPENCAX_NODE_NATIVE_VERSION "v1.0.0")
+set(RAPIDLINK_NODE_NATIVE_VERSION "v1.0.0")
 
 cmake_policy(SET CMP0091 NEW)
 
@@ -60,7 +60,7 @@ set(RAPID_RUNTIME_ENVELOPE_DIR "${RAPIDLINK_ROOT}/envelope" CACHE PATH "Path to 
 set(RAPID_RUNTIME_3RDPARTY_DIR "${RAPIDLINK_ROOT}/3rdparty" CACHE PATH "Path to 3rdparty directory")
 set(ENGINE_NATIVE_PREBUILDS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/typescript/prebuilds" CACHE PATH "Prebuilds directory for TypeScript client package")
 
-if(NOT TARGET RapidLink::EnvelopeStatic AND NOT TARGET OpenCax::EnvelopeStatic)
+if(NOT TARGET RapidLink::EnvelopeStatic)
   set(ENVELOPE_BUILD_SHARED OFF)
   set(ENVELOPE_BUILD_STATIC ON)
   add_subdirectory(
@@ -157,11 +157,7 @@ set(NODE_NATIVE_SOURCES
 )
 
 add_library(node_native MODULE ${NODE_NATIVE_SOURCES})
-if(TARGET RapidLink::EnvelopeStatic)
-  target_link_libraries(node_native PRIVATE RapidLink::EnvelopeStatic)
-else()
-  target_link_libraries(node_native PRIVATE OpenCax::EnvelopeStatic)
-endif()
+target_link_libraries(node_native PRIVATE RapidLink::EnvelopeStatic)
 
 target_include_directories(node_native PRIVATE
   "${NODE_HEADER_ROOT}/include/node"
@@ -203,7 +199,7 @@ endif()
 set_target_properties(node_native PROPERTIES
   PREFIX ""
   SUFFIX ".node"
-  OUTPUT_NAME "node_native_${NODE_NATIVE_PLATFORM}_${NODE_NATIVE_ARCH}_${OPENCAX_NODE_NATIVE_VERSION}"
+  OUTPUT_NAME "node_native_${NODE_NATIVE_PLATFORM}_${NODE_NATIVE_ARCH}_${RAPIDLINK_NODE_NATIVE_VERSION}"
 )
 
 add_custom_command(TARGET node_native POST_BUILD

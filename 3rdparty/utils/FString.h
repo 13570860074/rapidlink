@@ -1,5 +1,5 @@
-﻿#ifndef OPENCAX_FSTRING_H
-#define OPENCAX_FSTRING_H
+﻿#ifndef RAPIDLINK_FSTRING_H
+#define RAPIDLINK_FSTRING_H
 
 #include <string>
 #include <stdarg.h>
@@ -237,4 +237,4 @@ private:
     static int _pos(size_t p) { return p == std::string::npos ? -1 : (int)p; }
 };
 
-#endif // OPENCAX_FSTRING_H
+#endif // RAPIDLINK_FSTRING_H

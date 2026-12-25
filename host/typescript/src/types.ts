@@ -70,7 +70,7 @@ export interface IRuntimeHostInfo {
     hostData: Uint8Array;
 }
 
-/** 原生 Runtime 回调交付的信封对象（与 @opencax/envelope IEnvelope 字段严格对齐） */
+/** 原生 Runtime 回调交付的信封对象（与 @rapidlink/envelope IEnvelope 字段严格对齐） */
 export interface IRuntimeEnvelope {
     version: number;
     type: RuntimeMessageType | number;

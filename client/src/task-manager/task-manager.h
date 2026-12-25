@@ -1,5 +1,5 @@
-#ifndef OPENCAX_NATIVE_TASK_MANAGER_H
-#define OPENCAX_NATIVE_TASK_MANAGER_H
+#ifndef RAPIDLINK_CLIENT_TASK_MANAGER_H
+#define RAPIDLINK_CLIENT_TASK_MANAGER_H
 
 #include <atomic>
 #include <cstdint>

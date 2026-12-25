@@ -1,4 +1,4 @@
-import { encodeEnvelope, EnvelopeCtrl, EnvelopeType } from "@opencax/envelope";
+import { encodeEnvelope, EnvelopeCtrl, EnvelopeType } from "@rapidlink/envelope";
 import { Task } from "../task";
 import { IHostWireInfo, InitHostTask } from "./init-host.task";
 

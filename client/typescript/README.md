@@ -1,6 +1,6 @@
-# @opencax/runtime-script
+# @rapidlink/client
 
-`@opencax/runtime-script` 是 RapidLink 客户端侧的纯信封（`IEnvelope`）跨环境传输与宿主发现运行时，**仅依赖同仓库 `@opencax/envelope`，零 `rapidbuf` 依赖**。
+`@rapidlink/client` 是 RapidLink 客户端侧的纯信封（`IEnvelope`）跨环境传输与宿主发现运行时，**仅依赖同仓库 `@rapidlink/envelope`，零 `rapidbuf` 依赖**。
 
 ## 双入口条件导出
 

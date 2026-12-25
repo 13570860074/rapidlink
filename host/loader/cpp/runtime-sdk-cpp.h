@@ -1,5 +1,5 @@
-#ifndef OPENCAX_RUNTIME_SDK_CPP_H
-#define OPENCAX_RUNTIME_SDK_CPP_H
+#ifndef RAPIDLINK_RUNTIME_SDK_CPP_H
+#define RAPIDLINK_RUNTIME_SDK_CPP_H
 
 #include "../c/runtime-sdk-c.h"
 

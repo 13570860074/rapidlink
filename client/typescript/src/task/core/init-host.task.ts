@@ -1,4 +1,4 @@
-import { decodeEnvelope } from "@opencax/envelope";
+import { decodeEnvelope } from "@rapidlink/envelope";
 import type { IRunHostApp } from "@/types/host";
 import { decodeBase64Bytes, normalizeDomain } from "@/connection/host-discovery";
 import { MAX_CONTROL_HOST_DATA_BYTES, Task } from "../task";

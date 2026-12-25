@@ -32,7 +32,7 @@ function rewriteDtsAlias(distDir) {
 const watch = process.argv.includes("--watch");
 const esbuildOptions = {
     entryPoints: {
-        "opencax-runtime-host": "src/index.ts",
+        index: "src/index.ts",
         wasm: "src/wasm.ts",
     },
     bundle: true,

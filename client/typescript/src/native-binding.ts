@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import type { INativeConnectionBinding } from "./types/native";
 
-/** 与 runtime/script/CMakeLists.txt 中的 OPENCAX_NODE_NATIVE_VERSION 保持一致 */
+/** 与 client/CMakeLists.txt 中的 RAPIDLINK_NODE_NATIVE_VERSION 保持一致 */
 const NATIVE_VERSION = "v1.0.0";
 
 let g_addon: { connection?: INativeConnectionBinding } | undefined;
@@ -39,7 +39,7 @@ function resolvePrebuildUrl(fileName: string): URL | null {
 export function loadNativeConnectionBinding(): INativeConnectionBinding {
     const connection = loadNativeAddon().connection;
     if (connection === undefined) {
-        throw new Error("[@opencax/runtime-script] Invalid native module: connection export is missing.");
+        throw new Error("[@rapidlink/client] Invalid native module: connection export is missing.");
     }
     return connection;
 }
@@ -53,7 +53,7 @@ function loadNativeAddon(): { connection?: INativeConnectionBinding } {
     if (addonUrl === null) {
         const expected = new URL(`../prebuilds/${fileName}`, import.meta.url);
         throw new Error(
-            `[@opencax/runtime-script] Native module not found: ${fileURLToPath(expected)}. ` +
+            `[@rapidlink/client] Native module not found: ${fileURLToPath(expected)}. ` +
             "Build the node_native target for this platform before using native connections.",
         );
     }

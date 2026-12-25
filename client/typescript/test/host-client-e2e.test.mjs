@@ -6,14 +6,14 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { EnvelopeCtrl, EnvelopeType } from "@opencax/envelope";
+import { EnvelopeCtrl, EnvelopeType } from "@rapidlink/envelope";
 
 // 隔离测试宿主表目录
 const TEST_RUNTIME_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "rapidlink-e2e-"));
 process.env.RAPIDLINK_RUNTIME_DIR = TEST_RUNTIME_DIR;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const hostDistPath = path.resolve(__dirname, "../../../host/typescript/dist/opencax-runtime-host.js");
+const hostDistPath = path.resolve(__dirname, "../../../host/typescript/dist/index.js");
 
 const {
     HOST_PORT_END,

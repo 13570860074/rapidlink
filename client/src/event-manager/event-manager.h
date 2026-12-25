@@ -1,5 +1,5 @@
-#ifndef OPENCAX_NATIVE_EVENT_MANAGER_H
-#define OPENCAX_NATIVE_EVENT_MANAGER_H
+#ifndef RAPIDLINK_CLIENT_EVENT_MANAGER_H
+#define RAPIDLINK_CLIENT_EVENT_MANAGER_H
 
 #include "FEvent.h"
 #include "application/manager.h"

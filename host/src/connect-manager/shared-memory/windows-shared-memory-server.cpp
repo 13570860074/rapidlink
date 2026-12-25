@@ -155,7 +155,7 @@ namespace runtime
 		this->m_dataBuffer.clear();
 
 		const DWORD processId = ::GetCurrentProcessId();
-		::StringCchPrintfW(this->m_mappingName, 128, L"Local\\OpenCax.Runtime.SharedMemory.%lu.%lu",
+		::StringCchPrintfW(this->m_mappingName, 128, L"Local\\RapidLink.Runtime.SharedMemory.%lu.%lu",
 						   processId, this->m_clientId);
 		::StringCchPrintfW(this->m_eventName, 140, L"%s.r", this->m_mappingName);
 		::StringCchPrintfW(this->m_replyEventName, 140, L"%s.w", this->m_mappingName);

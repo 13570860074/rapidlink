@@ -6,10 +6,10 @@ import {
     envelopePayloadSeq,
     envelopePayloadType,
     envelopePayloadVersion,
-} from "@opencax/envelope";
+} from "@rapidlink/envelope";
 
 /** 与 C++ FWasmSabHub 完全对齐的 SharedArrayBuffer 二进制协议常量 */
-const WASM_SAB_MAGIC = 0x4F435857;
+const WASM_SAB_MAGIC = 0x52504C57;
 const WASM_SAB_VERSION = 1;
 const WASM_SAB_HEADER_BYTES = 64;
 const WASM_SAB_HEADER_I32_COUNT = 16;
@@ -132,8 +132,8 @@ function getWaitAsync(): IAtomicsWithWaitAsync["waitAsync"] | null {
 
 /**
  * WASM SharedArrayBuffer 多槽共享内存 Hub。
- * 宿主创建一份 WasmSabHub 后，将 `hub.buffer` 传入 WASM Worker 挂载到 `globalThis.__opencaxWasmSab`，
- * 同时将 `hub` 传入 `registerLocalHost`，即可被 `@opencax/engine` 无端口发现并直连。
+ * 宿主创建一份 WasmSabHub 后，将 `hub.buffer` 传入 WASM Worker 挂载到 `globalThis.__rapidlinkWasmSab`，
+ * 同时将 `hub` 传入 `registerLocalHost`，即可被 `@rapidlink/client` 无端口发现并直连。
  */
 export class WasmSabHub {
     readonly buffer: SharedArrayBuffer;

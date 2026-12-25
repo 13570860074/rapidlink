@@ -3,17 +3,17 @@
  * - 静态/直接链接模式：直接包含 "runtime-sdk.hpp"（自动引入 "runtime-sdk.h"）；
  * - 动态加载模式（VS2010 / VS2012 等）：先包含 "runtime-sdk-cpp.h" 再包含 "runtime-sdk.hpp"。
  */
-#ifndef OPENCAX_RUNTIME_SDK_HPP
-#define OPENCAX_RUNTIME_SDK_HPP
+#ifndef RAPIDLINK_RUNTIME_SDK_HPP
+#define RAPIDLINK_RUNTIME_SDK_HPP
 
-#if !defined(OPENCAX_RUNTIME_SDK_H) && !defined(OPENCAX_RUNTIME_SDK_CPP_H)
+#if !defined(RAPIDLINK_RUNTIME_SDK_H) && !defined(RAPIDLINK_RUNTIME_SDK_CPP_H)
 #include "runtime-sdk.h"
 #endif
 
 #include <stddef.h>
 
 #if defined(__cplusplus) && (__cplusplus >= 201103L || (defined(_MSVC_LANG) && _MSVC_LANG >= 201103L))
-#define OPENCAX_RUNTIME_SDK_HAS_CXX11 1
+#define RAPIDLINK_RUNTIME_SDK_HAS_CXX11 1
 #pragma pack(push)
 #pragma pack()
 #include <functional>
@@ -21,12 +21,12 @@
 #include <utility>
 #pragma pack(pop)
 #else
-#define OPENCAX_RUNTIME_SDK_HAS_CXX11 0
+#define RAPIDLINK_RUNTIME_SDK_HAS_CXX11 0
 #endif
 
 namespace runtime
 {
-#if OPENCAX_RUNTIME_SDK_HAS_CXX11
+#if RAPIDLINK_RUNTIME_SDK_HAS_CXX11
     struct RuntimeCallbacks
     {
         std::function<void(uint32_t clientId)> onOpen;
@@ -187,7 +187,7 @@ namespace runtime
             return ::runtime_async_task(&options, callback != NULL ? &callback : NULL, userData) == RUNTIME_SDK_TRUE;
         }
 
-#if OPENCAX_RUNTIME_SDK_HAS_CXX11
+#if RAPIDLINK_RUNTIME_SDK_HAS_CXX11
         bool taskAsync(const runtime_task_options_t &options, std::function<void(uint32_t clientId, const runtime_envelope_t *envelope)> callback) const
         {
             return detail::sendAsyncWithLambda(options, std::move(callback), &::runtime_async_task);
@@ -212,7 +212,7 @@ namespace runtime
             return ::runtime_async_stream(&options, callback != NULL ? &callback : NULL, userData) == RUNTIME_SDK_TRUE;
         }
 
-#if OPENCAX_RUNTIME_SDK_HAS_CXX11
+#if RAPIDLINK_RUNTIME_SDK_HAS_CXX11
         bool streamAsync(const runtime_stream_options_t &options, std::function<void(uint32_t clientId, const runtime_envelope_t *envelope)> callback) const
         {
             return detail::sendAsyncWithLambda(options, std::move(callback), &::runtime_async_stream);
@@ -237,7 +237,7 @@ namespace runtime
             return ::runtime_async_event(&options, callback != NULL ? &callback : NULL, userData) == RUNTIME_SDK_TRUE;
         }
 
-#if OPENCAX_RUNTIME_SDK_HAS_CXX11
+#if RAPIDLINK_RUNTIME_SDK_HAS_CXX11
         bool eventAsync(const runtime_event_options_t &options, std::function<void(uint32_t clientId, const runtime_envelope_t *envelope)> callback) const
         {
             return detail::sendAsyncWithLambda(options, std::move(callback), &::runtime_async_event);
@@ -268,7 +268,7 @@ namespace runtime
         uint32_t on(const runtime_callbacks_t &callbacks) const { return ::runtime_on(&callbacks); }
         bool off(uint32_t listenerId) const { return ::runtime_off(listenerId) == RUNTIME_SDK_TRUE; }
 
-#if OPENCAX_RUNTIME_SDK_HAS_CXX11
+#if RAPIDLINK_RUNTIME_SDK_HAS_CXX11
         uint32_t on(RuntimeCallbacks callbacks) const
         {
             if (!callbacks.onOpen && !callbacks.onClose && !callbacks.onTask && !callbacks.onStream &&

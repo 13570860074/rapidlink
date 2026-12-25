@@ -1,4 +1,4 @@
-import { encodeEnvelope, EnvelopeType } from "@opencax/envelope";
+import { encodeEnvelope, EnvelopeType } from "@rapidlink/envelope";
 import { Task } from "../task";
 
 /** 客户端初始化握手任务（0xFFFF0002）：发送标准 UTF-8 JSON {"protocol":"rapidlink","version":1} */

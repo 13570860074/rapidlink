@@ -8,8 +8,8 @@ import {
     envelopeProtoVersion,
     readEnvelopePayload,
     writeEnvelopeHeader,
-} from "@opencax/envelope";
-import type { IEnvelope } from "@opencax/envelope";
+} from "@rapidlink/envelope";
+import type { IEnvelope } from "@rapidlink/envelope";
 import { EEventState } from "@/event/event.manager";
 
 /** 任务管理器内部派发事件类型 */

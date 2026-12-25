@@ -1,11 +1,11 @@
-#ifndef OPENCAX_RUNTIME_SDK_H
-#define OPENCAX_RUNTIME_SDK_H
+#ifndef RAPIDLINK_RUNTIME_SDK_H
+#define RAPIDLINK_RUNTIME_SDK_H
 
 #include <stdint.h>
 #include "envelope.h"
 
-#ifndef OPENCAX_RUNTIME_ENVELOPE_COMPAT_DEFINED
-#define OPENCAX_RUNTIME_ENVELOPE_COMPAT_DEFINED
+#ifndef RAPIDLINK_RUNTIME_ENVELOPE_COMPAT_DEFINED
+#define RAPIDLINK_RUNTIME_ENVELOPE_COMPAT_DEFINED
 typedef envelope_bool_t runtime_envelope_bool_t;
 typedef message_type_t runtime_message_type_t;
 typedef envelope_ctrl_t runtime_envelope_ctrl_t;

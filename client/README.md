@@ -3,7 +3,7 @@
 `client/` 是 RapidLink 的跨平台客户端通信运行时模块，与同级 `envelope/`、`host/`、`3rdparty/` 完全自包含协同构建，零外部仓库与零 `rapidbuf` 依赖：
 
 - `src/`：C++17 原生客户端连接引擎（`RuntimeHostService` 本地文件锁宿主表零探测读取、WebSocket 客户端、`task-manager/core/` 标准 JSON 控制任务握手、每连接独占 64MB Fast Track 共享内存加速通道、`sendSync` 主线程嵌套同步等待），其中 N-API 绑定代码严格隔离在 `src/node-binding/`；
-- `typescript/`：TypeScript 客户端包（`@opencax/runtime-script`），通过 `"import"`（Node.js / Electron 原生加载器入口）与 `"browser"`（纯浏览器宿主同端口 HTTP 发现 + WebSocket + WASM `SharedArrayBuffer` 入口）条件导出统一跨端 API。
+- `typescript/`：TypeScript 客户端包（`@rapidlink/client`），通过 `"import"`（Node.js / Electron 原生加载器入口）与 `"browser"`（纯浏览器宿主同端口 HTTP 发现 + WebSocket + WASM `SharedArrayBuffer` 入口）条件导出统一跨端 API。
 
 ## 宿主发现与传输机制
 
