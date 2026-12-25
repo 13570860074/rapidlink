@@ -4,21 +4,15 @@ export interface IRunHostApp {
     hostType: string;
     processId?: number;
     envelopeProtoVersion?: number;
-    /** 宿主所属多租户隔离域（默认 "default"） */
-    domain?: string;
     /** 宿主自定义元数据字节数组 */
     hostData?: Uint8Array;
 }
 
-/** 查询在线宿主列表的可选过滤项 */
+/** 查询在线宿主列表的可选配置项 */
 export interface IRunHostAppsOptions {
     /**
-     * 目标多租户隔离域名称（默认 "default"）。
-     */
-    domain?: string;
-    /**
      * 浏览器或无原生绑定环境下是否通过本机宿主同端口 HTTP 发现接口探测桌面原生宿主。
-     * - 当前隔离域未注册本地 WASM 宿主时默认 true；
+     * - 未注册本地 WASM 宿主时默认 true；
      * - 已注册本地 WASM 宿主时默认 false，可显式传 true 合并本机桌面宿主。
      */
     scanRemotePorts?: boolean;

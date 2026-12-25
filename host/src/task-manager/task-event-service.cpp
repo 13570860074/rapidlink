@@ -229,18 +229,23 @@ bool FTaskEventService::eventEnvelopes(uint32_t flag, runtime_event_item_t **out
             continue;
         }
         items[idx].clientId = item.clientId;
-        items[idx].envelope = item.envelope;
+        items[idx].version = item.envelope.version;
+        items[idx].type = item.envelope.type;
+        items[idx].ctrl = item.envelope.ctrl;
+        items[idx].id = item.envelope.id;
+        items[idx].seq = item.envelope.seq;
+        items[idx].flag = item.envelope.flag;
         if (!item.payload.empty())
         {
             std::memcpy(payloadCursor, item.payload.data(), item.payload.size());
-            items[idx].envelope.payload = payloadCursor;
-            items[idx].envelope.payloadLen = static_cast<uint32_t>(item.payload.size());
+            items[idx].payload = payloadCursor;
+            items[idx].payloadLen = static_cast<uint32_t>(item.payload.size());
             payloadCursor += item.payload.size();
         }
         else
         {
-            items[idx].envelope.payload = NULL;
-            items[idx].envelope.payloadLen = 0U;
+            items[idx].payload = NULL;
+            items[idx].payloadLen = 0U;
         }
         ++idx;
     }

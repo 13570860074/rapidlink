@@ -102,7 +102,6 @@ def unpack_host_info(payload):
         "processId": int(doc.get("processId", 0)),
         "envelopeProtoVersion": int(doc.get("envelopeProtoVersion", ENVELOPE_VERSION)),
         "hostType": str(doc.get("hostType", "")),
-        "domain": str(doc.get("domain", "default")),
         "hostData": host_data,
     }
 
@@ -259,7 +258,6 @@ class RuntimeHostTests(unittest.TestCase):
         )
         self.assertGreater(self.listener_id, 0)
 
-        self.domain_name = f"pytest-dom-{os.getpid()}"
         self.host_name = f"python-runtime-test-{os.getpid()}"
         self.initial_meta = '{"workspace":"assembly-A"}'
         self.assertTrue(
@@ -267,7 +265,6 @@ class RuntimeHostTests(unittest.TestCase):
                 InitOptions(
                     dispatch_mode=DispatchMode.EXTERNAL,
                     host_type=self.host_name,
-                    domain=self.domain_name,
                     host_data=self.initial_meta,
                     on_wakeup=self.wake_event.set,
                 )
@@ -279,7 +276,6 @@ class RuntimeHostTests(unittest.TestCase):
                 InitOptions(
                     dispatch_mode=DispatchMode.EXTERNAL,
                     host_type=self.host_name,
-                    domain=self.domain_name,
                     host_data=self.initial_meta,
                     on_wakeup=self.wake_event.set,
                 )
@@ -327,7 +323,7 @@ class RuntimeHostTests(unittest.TestCase):
         """验证本地文件锁宿主表、宿主互发现 list_hosts、set_host_data 及 HTTP 信标（含 PNA 跨域头且零伪造连接）。"""
         port = self.host.bound_port()
         pid = os.getpid()
-        host_file = Path(_TEST_RUNTIME_DIR) / self.domain_name / "hosts" / f"{pid}-{port}.json"
+        host_file = Path(_TEST_RUNTIME_DIR) / "hosts" / f"{pid}-{port}.json"
         self.assertTrue(host_file.is_file(), f"Expected host lock file at {host_file}")
 
         # 1. list_hosts 读取 UTF-8 自定义数据
@@ -336,7 +332,6 @@ class RuntimeHostTests(unittest.TestCase):
         self.assertEqual(live[0].host_port, port)
         self.assertEqual(live[0].process_id, pid)
         self.assertEqual(live[0].host_type, self.host_name)
-        self.assertEqual(live[0].domain, self.domain_name)
         self.assertEqual(live[0].host_data, self.initial_meta.encode("utf-8"))
 
         # 2. 更新任意二进制 hostData（包含 0x00 与非 UTF-8 字节），验证 JSON 自动使用 base64 编码
@@ -357,7 +352,6 @@ class RuntimeHostTests(unittest.TestCase):
         self.assertEqual(hdrs.get("access-control-allow-origin"), "*")
         hosts_doc = json.loads(body.decode("utf-8"))
         self.assertEqual(hosts_doc["magic"], "RAPIDLINK_V1")
-        self.assertEqual(hosts_doc["domain"], self.domain_name)
         self.assertEqual(len(hosts_doc["hosts"]), 1)
         self.assertEqual(hosts_doc["hosts"][0]["hostPort"], port)
 
@@ -550,7 +544,10 @@ class RuntimeHostTests(unittest.TestCase):
         self.assertEqual(self.host.event_count(333), 1)
         items = self.host.event_envelopes(333)
         self.assertEqual(len(items), 1)
-        self.assertEqual(items[0].envelope.payload, b"filter-v2")
+        self.assertEqual(items[0].client_id, client_id)
+        self.assertEqual(items[0].id, 901)
+        self.assertEqual(items[0].flag, 333)
+        self.assertEqual(items[0].payload, b"filter-v2")
 
         self.assertTrue(self.host.event(EventOptions(client_id=client_id, event_id=901, payload=b"ev-1")))
         ev1 = unpack_wire(peer.receive())

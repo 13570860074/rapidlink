@@ -53,6 +53,14 @@ public:
 	int32_t sendSyncInto(uint32_t clientId, const uint8_t *data, uint32_t len,
 						 uint8_t *replyBuf, uint32_t replyCap, std::vector<uint8_t> &overflowOut);
 
+	/**
+	 * 极速预注册缓冲同步发送：由调用方直接传入已写入信封头的 taskId 与 frameVersion，跳过 C++ 侧重复 envelope_decode。
+	 * 返回值语义与 sendSyncInto 一致。
+	 */
+	int32_t sendSyncFast(uint32_t clientId, const uint8_t *data, uint32_t len,
+						 uint64_t taskId, uint32_t frameVersion,
+						 uint8_t *replyBuf, uint32_t replyCap, std::vector<uint8_t> &overflowOut);
+
 private:
 	enum ETaskEventType
 	{

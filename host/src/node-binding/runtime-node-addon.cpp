@@ -450,33 +450,6 @@ namespace
 		return boolVal(env, runtime_set_host_type(hostType.c_str()) == RUNTIME_SDK_TRUE);
 	}
 
-	napi_value jsSetDomain(napi_env env, napi_callback_info info)
-	{
-		size_t argc = 1;
-		napi_value argv[1] = {nullptr};
-		napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
-		if (argc < 1 || argv[0] == nullptr)
-		{
-			return boolVal(env, runtime_set_domain(nullptr) == RUNTIME_SDK_TRUE);
-		}
-		napi_valuetype vt = napi_undefined;
-		if (napi_typeof(env, argv[0], &vt) == napi_ok && (vt == napi_null || vt == napi_undefined))
-		{
-			return boolVal(env, runtime_set_domain(nullptr) == RUNTIME_SDK_TRUE);
-		}
-		size_t len = 0U;
-		if (napi_get_value_string_utf8(env, argv[0], nullptr, 0, &len) != napi_ok)
-		{
-			return boolVal(env, false);
-		}
-		std::string domain(len, '\0');
-		if (len > 0U)
-		{
-			napi_get_value_string_utf8(env, argv[0], &domain[0], len + 1U, &len);
-		}
-		return boolVal(env, runtime_set_domain(domain.c_str()) == RUNTIME_SDK_TRUE);
-	}
-
 	napi_value jsSetHostData(napi_env env, napi_callback_info info)
 	{
 		size_t argc = 1;
@@ -510,7 +483,6 @@ namespace
 			napi_set_named_property(env, obj, "processId", uint32Val(env, items[i].processId));
 			napi_set_named_property(env, obj, "envelopeProtoVersion", uint32Val(env, items[i].envelopeProtoVersion));
 			napi_set_named_property(env, obj, "hostType", stringVal(env, items[i].hostType));
-			napi_set_named_property(env, obj, "domain", stringVal(env, items[i].domain));
 			napi_set_named_property(env, obj, "hostData", bytesToJs(env, items[i].hostData, items[i].hostDataLen));
 			napi_set_element(env, arr, i, obj);
 		}
@@ -524,8 +496,6 @@ namespace
 		if (state == nullptr) return boolVal(env, false);
 
 		std::string hostType;
-		std::string domain;
-		bool hasDomain = false;
 		std::vector<uint8_t> hostData;
 		bool hasHostData = false;
 
@@ -548,21 +518,6 @@ namespace
 						{
 							hostType.resize(len, '\0');
 							napi_get_value_string_utf8(env, hostTypeProp, &hostType[0], len + 1U, &len);
-						}
-					}
-				}
-				napi_value domainProp = nullptr;
-				if (napi_get_named_property(env, argv[0], "domain", &domainProp) == napi_ok && domainProp != nullptr)
-				{
-					napi_valuetype propType = napi_undefined;
-					if (napi_typeof(env, domainProp, &propType) == napi_ok && propType == napi_string)
-					{
-						hasDomain = true;
-						size_t len = 0U;
-						if (napi_get_value_string_utf8(env, domainProp, nullptr, 0, &len) == napi_ok && len > 0U)
-						{
-							domain.resize(len, '\0');
-							napi_get_value_string_utf8(env, domainProp, &domain[0], len + 1U, &len);
 						}
 					}
 				}
@@ -611,7 +566,6 @@ namespace
 		options.hostType = hostType.empty() ? nullptr : hostType.c_str();
 		options.onWakeup = &onRuntimeNodeWakeup;
 		options.wakeupUserData = state->wakeupAsync;
-		options.domain = hasDomain ? domain.c_str() : nullptr;
 		if (hasHostData)
 		{
 			options.hostData = hostData.empty() ? nullptr : hostData.data();
@@ -909,7 +863,13 @@ namespace
 			napi_value itemObj = nullptr;
 			napi_create_object(env, &itemObj);
 			napi_set_named_property(env, itemObj, "clientId", uint32Val(env, items[i].clientId));
-			napi_set_named_property(env, itemObj, "envelope", envelopeToJs(env, items[i].envelope));
+			napi_set_named_property(env, itemObj, "version", uint32Val(env, items[i].version));
+			napi_set_named_property(env, itemObj, "type", uint32Val(env, items[i].type));
+			napi_set_named_property(env, itemObj, "ctrl", uint32Val(env, items[i].ctrl));
+			napi_set_named_property(env, itemObj, "seq", uint64Val(env, items[i].seq));
+			napi_set_named_property(env, itemObj, "id", uint64Val(env, items[i].id));
+			napi_set_named_property(env, itemObj, "flag", uint32Val(env, items[i].flag));
+			napi_set_named_property(env, itemObj, "payload", bytesToJs(env, items[i].payload, items[i].payloadLen));
 			napi_set_element(env, arr, i, itemObj);
 		}
 		runtime_free(items);
@@ -1079,7 +1039,6 @@ namespace
 			{"isInSyncWait", nullptr, jsIsInSyncWait, nullptr, nullptr, nullptr, napi_default, nullptr},
 			{"boundPort", nullptr, jsBoundPort, nullptr, nullptr, nullptr, napi_default, nullptr},
 			{"setHostType", nullptr, jsSetHostType, nullptr, nullptr, nullptr, napi_default, nullptr},
-			{"setDomain", nullptr, jsSetDomain, nullptr, nullptr, nullptr, napi_default, nullptr},
 			{"setHostData", nullptr, jsSetHostData, nullptr, nullptr, nullptr, napi_default, nullptr},
 			{"listHosts", nullptr, jsListHosts, nullptr, nullptr, nullptr, napi_default, nullptr},
 			{"init", nullptr, jsInit, nullptr, nullptr, nullptr, napi_default, nullptr},

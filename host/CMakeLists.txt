@@ -124,18 +124,20 @@ set(RUNTIME_CORE_SOURCES
     src/host-manager/runtime-host-service.cpp
     src/script-manager/script-manager.cpp
     src/connect-manager/connect-manager.cpp
-    src/connect-manager/host-connect-service.cpp
+    src/connect-manager/host-connect/host-connect-service.cpp
     src/connect-manager/shared-memory/shared-memory-transport.cpp
 )
 
 if(EMSCRIPTEN)
     list(APPEND RUNTIME_CORE_SOURCES
+        src/connect-manager/host-connect/wasm-host-connect-service.cpp
         src/connect-manager/shared-memory/wasm-shared-memory-server.cpp
     )
     set(RUNTIME_HOST_SOURCES ${RUNTIME_CORE_SOURCES})
 else()
     list(APPEND RUNTIME_CORE_SOURCES
         src/system-manager/timehub-service.cpp
+        src/connect-manager/host-connect/native-host-connect-service.cpp
         src/connect-manager/host-fast-channel/host-fast-channel.cpp
         src/connect-manager/shared-memory/windows-shared-memory-server.cpp
         src/connect-manager/shared-memory/posix-shared-memory-server.cpp

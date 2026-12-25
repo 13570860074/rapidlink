@@ -48,8 +48,6 @@ export enum RuntimeDispatchMode {
 export interface IRuntimeInitOptions {
     /** 可选：宿主类型标识（非空时在初始化阶段一并写入本地宿主注册表） */
     hostType?: string;
-    /** 可选：多租户隔离域名称（默认 "default"） */
-    domain?: string;
     /** 可选：初始宿主自定义元数据（支持 Uint8Array 或 UTF-8 字符串，最大 256 KB） */
     hostData?: Uint8Array | string | null;
 }
@@ -64,8 +62,6 @@ export interface IRuntimeHostInfo {
     envelopeProtoVersion: number;
     /** 宿主类型标识 */
     hostType: string;
-    /** 所属多租户隔离域 */
-    domain: string;
     /** 宿主自定义元数据字节数组 */
     hostData: Uint8Array;
 }
@@ -119,10 +115,16 @@ export interface IRuntimeEventOptions {
     payload?: Uint8Array | null;
 }
 
-/** 查询到的事件订阅快照 */
+/** 查询到的事件订阅快照（对应 C ABI runtime_event_item_t） */
 export interface IRuntimeEventItem {
     clientId: number;
-    envelope: IRuntimeEnvelope;
+    version: number;
+    type: RuntimeMessageType | number;
+    ctrl: RuntimeEnvelopeCtrl | number;
+    seq: number;
+    id: number;
+    flag: number;
+    payload: Uint8Array;
 }
 
 /** 单次异步请求回复回调（发送失败、取消、断连或销毁时 envelope 为 null） */
@@ -146,7 +148,6 @@ export interface INativeRuntimeBinding {
     isInSyncWait(): boolean;
     boundPort(): number;
     setHostType(hostType: string): boolean;
-    setDomain(domain?: string | null): boolean;
     setHostData(data?: Uint8Array | string | null): boolean;
     listHosts(): Array<IRuntimeHostInfo>;
     init(options?: IRuntimeInitOptions | null): boolean;

@@ -7,9 +7,6 @@
 #include "script-manager/script-manager.h"
 #include "system-manager/system-manager.h"
 #include "task-manager/task-manager.h"
-#include <cstdint>
-#include <string>
-#include <vector>
 
 namespace runtime
 {
@@ -17,11 +14,7 @@ namespace runtime
 	class FApplication
 	{
 	public:
-		explicit FApplication(
-			const FThreadDispatchConfig &dispatchConfig = FThreadDispatchConfig(),
-			const std::string &initialHostType = std::string(),
-			const std::string &initialDomain = std::string("default"),
-			const std::vector<uint8_t> &initialHostData = std::vector<uint8_t>());
+		explicit FApplication(const FThreadDispatchConfig &dispatchConfig = FThreadDispatchConfig());
 		~FApplication();
 
 		FApplication(const FApplication &) = delete;
@@ -37,10 +30,6 @@ namespace runtime
 		FScriptManager *scriptManager();
 
 	private:
-		FThreadDispatchConfig m_dispatchConfig;
-		std::string m_initialHostType;
-		std::string m_initialDomain;
-		std::vector<uint8_t> m_initialHostData;
 		FSystemManager *m_systemManager;
 		FEventManager *m_eventManager;
 		FHostManager *m_hostManager;

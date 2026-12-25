@@ -90,12 +90,6 @@ inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_set_host_type(const char *hos
     return api != NULL && api->runtime_set_host_type != NULL ? api->runtime_set_host_type(hostType) : RUNTIME_SDK_FALSE;
 }
 
-inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_set_domain(const char *domain)
-{
-    const runtime_sdk_api_t *api = runtime_sdk_detail::current_api();
-    return api != NULL && api->runtime_set_domain != NULL ? api->runtime_set_domain(domain) : RUNTIME_SDK_FALSE;
-}
-
 inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_set_host_data(const uint8_t *data, uint32_t dataLen)
 {
     const runtime_sdk_api_t *api = runtime_sdk_detail::current_api();

@@ -2,7 +2,7 @@ import { envelopeProtoVersion } from "@rapidlink/envelope";
 import { IRunHostApp } from "@/types/host";
 import { EngineEvent } from "@/utils/event";
 import { buildInitScriptPacket, ConnectService, parseInitHostEnvelope } from "./connect.service";
-import { coerceHostDataBytes, normalizeDomain } from "./host-discovery";
+import { coerceHostDataBytes } from "./host-discovery";
 import { supportsAtomicsSyncWait, WasmSabChannel, WasmSabHub } from "./wasm-sab.protocol";
 
 /** 本地 WASM 宿主虚拟端口起始段（与操作系统 TCP 1..65535 端口段严格物理隔离） */
@@ -24,15 +24,12 @@ export interface ILocalHostChannel {
 
 export interface ILocalHostMetaUpdate {
     hostType?: string;
-    domain?: string;
     hostData?: Uint8Array | string | null;
 }
 
 export interface ILocalHostOptions {
     /** 宿主类型名称（例如 "wcad" / "oda25.2_wasm32"） */
     hostType: string;
-    /** 可选：多租户隔离域名称（默认 "default"） */
-    domain?: string;
     /** 可选：初始宿主自定义元数据（Uint8Array 或 UTF-8 字符串） */
     hostData?: Uint8Array | string | null;
     /** 关联的多槽 SharedArrayBuffer Hub（与 createChannel 二选一） */
@@ -51,7 +48,6 @@ export interface ILocalHostOptions {
 
 interface ILocalHostRecord extends IRunHostApp {
     envelopeProtoVersion: number;
-    domain: string;
     hostData: Uint8Array;
     hub?: WasmSabHub;
     createChannel?: (clientId: number, virtualPort: number) => ILocalHostChannel | null;
@@ -62,14 +58,11 @@ interface ILocalHostRecord extends IRunHostApp {
 export interface IRegisteredLocalHost {
     readonly hostPort: number;
     readonly hostType: string;
-    readonly domain: string;
     readonly hub?: WasmSabHub;
     /** 动态更新主线程注册表中的 WASM 宿主元数据（可直接接入 Worker 发来的 `type === "host-meta"` 消息） */
     updateMeta(meta: ILocalHostMetaUpdate): boolean;
     /** 动态更新宿主自定义数据 */
     setHostData(data: Uint8Array | string | null): boolean;
-    /** 动态更新宿主多租户隔离域 */
-    setDomain(domain: string): boolean;
     /** 注销该本地宿主（不会自动 shutdown hub，便于按需控制生命周期） */
     dispose(): void;
 }
@@ -122,9 +115,6 @@ export function updateLocalHostMeta(hostPort: number, meta: ILocalHostMetaUpdate
     if (typeof meta.hostType === "string") {
         record.hostType = meta.hostType;
     }
-    if (meta.domain !== undefined) {
-        record.domain = normalizeDomain(meta.domain);
-    }
     if (meta.hostData !== undefined) {
         record.hostData = coerceHostDataBytes(meta.hostData);
     }
@@ -155,7 +145,6 @@ export function registerLocalHost(options: ILocalHostOptions): IRegisteredLocalH
         hostType: options.hostType,
         processId: options.processId ?? 1,
         envelopeProtoVersion: envelopeProtoVersion(),
-        domain: normalizeDomain(options.domain),
         hostData: coerceHostDataBytes(options.hostData),
         hub: options.hub,
         createChannel: options.createChannel,
@@ -168,16 +157,12 @@ export function registerLocalHost(options: ILocalHostOptions): IRegisteredLocalH
     return {
         get hostPort(): number { return port; },
         get hostType(): string { return record.hostType; },
-        get domain(): string { return record.domain; },
         hub: record.hub,
         updateMeta(meta: ILocalHostMetaUpdate): boolean {
             return !disposed && updateLocalHostMeta(port, meta);
         },
         setHostData(data: Uint8Array | string | null): boolean {
             return !disposed && updateLocalHostMeta(port, { hostData: data });
-        },
-        setDomain(domain: string): boolean {
-            return !disposed && updateLocalHostMeta(port, { domain });
         },
         dispose(): void {
             if (!disposed) {
@@ -193,18 +178,13 @@ export function unregisterLocalHost(hostPort: number): boolean {
     return getRegistryState().hosts.delete(hostPort);
 }
 
-/** 枚举存活的本地 WASM 宿主（传入 domain 时仅返回匹配该隔离域的宿主） */
-export function listLocalHosts(domain?: string): Array<IRunHostApp> {
+/** 枚举存活的本地 WASM 宿主 */
+export function listLocalHosts(): Array<IRunHostApp> {
     const state = getRegistryState();
-    const targetDomain = domain !== undefined ? normalizeDomain(domain) : undefined;
     const result: Array<IRunHostApp> = [];
     for (const [port, record] of state.hosts) {
         if (isRecordClosed(record)) {
             state.hosts.delete(port);
-            continue;
-        }
-        const recDomain = normalizeDomain(record.domain);
-        if (targetDomain !== undefined && recDomain !== targetDomain) {
             continue;
         }
         result.push({
@@ -212,7 +192,6 @@ export function listLocalHosts(domain?: string): Array<IRunHostApp> {
             hostType: record.hostType,
             processId: record.processId,
             envelopeProtoVersion: record.envelopeProtoVersion,
-            domain: recDomain,
             hostData: new Uint8Array(record.hostData ?? new Uint8Array(0)),
         });
     }
@@ -254,7 +233,7 @@ export class WasmConnectService extends ConnectService {
 
     hasPort(port: number): boolean { return getLocalHost(port) !== undefined; }
     hasClient(clientId: number): boolean { return this.m_clients.has(clientId); }
-    localHostApps(domain?: string): Array<IRunHostApp> { return listLocalHosts(domain); }
+    localHostApps(): Array<IRunHostApp> { return listLocalHosts(); }
 
     sendMsg(clientId: number, data: Uint8Array): boolean {
         return this.m_clients.get(clientId)?.channel.send(data) ?? false;
@@ -290,7 +269,6 @@ export class WasmConnectService extends ConnectService {
                 hostType: record.hostType,
                 processId: record.processId,
                 envelopeProtoVersion: record.envelopeProtoVersion,
-                domain: normalizeDomain(record.domain),
                 hostData: new Uint8Array(record.hostData ?? new Uint8Array(0)),
             });
             return;
@@ -349,14 +327,12 @@ export class WasmConnectService extends ConnectService {
                     hostPort: parsed.app.hostPort || record.hostPort,
                     hostType: parsed.app.hostType || record.hostType,
                     processId: parsed.app.processId || record.processId,
-                    domain: parsed.app.domain || normalizeDomain(record.domain),
                     hostData: wireData && wireData.byteLength > 0
                         ? wireData
                         : new Uint8Array(record.hostData ?? new Uint8Array(0)),
                 };
                 updateLocalHostMeta(record.hostPort, {
                     hostType: app.hostType,
-                    domain: app.domain,
                     hostData: app.hostData,
                 });
             }

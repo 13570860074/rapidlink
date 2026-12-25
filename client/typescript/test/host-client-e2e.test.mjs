@@ -48,11 +48,10 @@ test.after(() => {
     fs.rmSync(TEST_RUNTIME_DIR, { recursive: true, force: true });
 });
 
-test("WASM 本地虚拟宿主注册、domain 隔离、hostData 动态同步与 SAB 握手通信", async () => {
+test("WASM 本地虚拟宿主注册、hostData 动态同步与注销清理", async () => {
     const hub = WasmSabHub.create({ maxClients: 2, chunkCapacity: 4096 });
     const reg = registerLocalHost({
         hostType: "wasm-cad-kernel",
-        domain: "wasm-domain-a",
         hostData: JSON.stringify({ doc: "gearbox.step" }),
         hub,
     });
@@ -60,11 +59,7 @@ test("WASM 本地虚拟宿主注册、domain 隔离、hostData 动态同步与 S
     const client = new ScriptRuntime();
     await client.init();
     try {
-        // 不同 domain 严格隔离
-        const emptyList = await client.runHostAppsAsync({ domain: "wasm-domain-b", scanRemotePorts: false });
-        assert.equal(emptyList.length, 0);
-
-        const found1 = await client.runHostAppsAsync({ domain: "wasm-domain-a", scanRemotePorts: false });
+        const found1 = await client.runHostAppsAsync({ scanRemotePorts: false });
         assert.equal(found1.length, 1);
         assert.equal(found1[0].hostPort, reg.hostPort);
         assert.equal(found1[0].hostType, "wasm-cad-kernel");
@@ -73,8 +68,12 @@ test("WASM 本地虚拟宿主注册、domain 隔离、hostData 动态同步与 S
         // 模拟 Worker 回传 host-meta 更新二进制元数据
         const binMeta = new Uint8Array([0x00, 0xaa, 0xbb, 0xff]);
         assert.equal(reg.setHostData(binMeta), true);
-        const found2 = await client.runHostAppsAsync({ domain: "wasm-domain-a", scanRemotePorts: false });
+        const found2 = await client.runHostAppsAsync({ scanRemotePorts: false });
         assert.deepEqual(Array.from(found2[0].hostData), [0x00, 0xaa, 0xbb, 0xff]);
+
+        reg.dispose();
+        const emptyList = await client.runHostAppsAsync({ scanRemotePorts: false });
+        assert.equal(emptyList.length, 0);
     } finally {
         client.destroy();
         reg.dispose();
@@ -88,8 +87,6 @@ test("12500..12529 循环判断端口占用顺延、每条 WebSocket 同端口 H
         return;
     }
     const { runtime: hostRuntime } = await import(hostDistPath);
-
-    const domain = `e2e-dom-${process.pid}`;
 
     // 1. 故意先用第三方伪 HTTP 服务占住起始端口 12500，验证宿主循环判断端口已开启后自动顺延绑定后续端口，且浏览器仍可无感发现
     const occupier = http.createServer((_req, res) => {
@@ -113,7 +110,6 @@ test("12500..12529 循环判断端口占用顺延、每条 WebSocket 同端口 H
         });
         const ok = runtime.init({
             hostType: "peer-cad-worker",
-            domain: ${JSON.stringify(domain)},
             hostData: JSON.stringify({ role: "worker", activeFile: "wing.step" }),
         });
         process.stdout.write(JSON.stringify({ ok, port: runtime.boundPort(), pid: process.pid }) + "\\n");
@@ -150,7 +146,6 @@ test("12500..12529 循环判断端口占用顺延、每条 WebSocket 同端口 H
     assert.equal(
         hostRuntime.init({
             hostType: localHostType,
-            domain,
             hostData: "initial-host-meta",
         }),
         true,
@@ -178,7 +173,7 @@ test("12500..12529 循环判断端口占用顺延、每条 WebSocket 同端口 H
         assert.equal(JSON.parse(localHttpInfo.body).host.hostType, localHostType);
 
         // 验证宿主互发现（本进程 Host 直接看到自己与子进程 Host 共 2 台实例）
-        const peerHosts = hostRuntime.listHosts(domain);
+        const peerHosts = hostRuntime.listHosts();
         assert.equal(peerHosts.length, 2);
         assert.deepEqual(
             peerHosts.map((h) => h.hostPort).sort((a, b) => a - b),
@@ -188,7 +183,7 @@ test("12500..12529 循环判断端口占用顺延、每条 WebSocket 同端口 H
         // 动态修改本进程 hostData 后立即同步到宿主表
         const updatedMeta = JSON.stringify({ activeFile: "turbine.prt", ready: true });
         assert.equal(hostRuntime.setHostData(updatedMeta), true);
-        const listAfterUpdate = await nativeClient.runHostAppsAsync({ domain });
+        const listAfterUpdate = await nativeClient.runHostAppsAsync();
         assert.equal(listAfterUpdate.length, 2);
         const localEntry = listAfterUpdate.find((h) => h.hostPort === localBoundPort);
         assert.ok(localEntry);
@@ -204,7 +199,7 @@ test("12500..12529 循环判断端口占用顺延、每条 WebSocket 同端口 H
         const browserClient = new browserModule.ScriptRuntime();
         await browserClient.init();
         try {
-            const browserDiscovered = await browserClient.runHostAppsAsync({ domain });
+            const browserDiscovered = await browserClient.runHostAppsAsync();
             assert.equal(browserDiscovered.length, 2);
             assert.equal(localHostOpenEvents.length, 0, "HTTP discovery must never trigger WebSocket onOpen");
 
@@ -251,11 +246,11 @@ test("12500..12529 循环判断端口占用顺延、每条 WebSocket 同端口 H
         childHost.kill("SIGKILL");
         await new Promise((resolve) => childHost.on("exit", resolve));
 
-        const listAfterCrash = await nativeClient.runHostAppsAsync({ domain });
+        const listAfterCrash = await nativeClient.runHostAppsAsync();
         assert.equal(listAfterCrash.length, 1);
         assert.equal(listAfterCrash[0].hostPort, localBoundPort);
 
-        const hostsDir = path.join(TEST_RUNTIME_DIR, domain, "hosts");
+        const hostsDir = path.join(TEST_RUNTIME_DIR, "hosts");
         const remainingFiles = fs.readdirSync(hostsDir).filter((f) => f.endsWith(".json"));
         assert.equal(remainingFiles.length, 1, "Crashed host JSON record must be automatically swept");
     } finally {

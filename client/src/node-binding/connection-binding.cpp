@@ -101,6 +101,11 @@ namespace
 		return value != nullptr && napi_get_value_uint32(env, value, &result) == napi_ok;
 	}
 
+	bool getInt64(napi_env env, napi_value value, int64_t &result)
+	{
+		return value != nullptr && napi_get_value_int64(env, value, &result) == napi_ok;
+	}
+
 	bool getBool(napi_env env, napi_value value, bool &result)
 	{
 		return value != nullptr && napi_get_value_bool(env, value, &result) == napi_ok;
@@ -163,22 +168,18 @@ namespace
 		return result;
 	}
 
-	/** 将握手得到的 HostAppInfo（含 domain 与 hostData）转为 JS 对象 */
+	/** 将握手得到的 HostAppInfo（含 hostData）转为 JS 对象 */
 	napi_value hostAppToJs(napi_env env, const HostAppInfo &app)
 	{
 		napi_value obj = nullptr;
 		napi_create_object(env, &obj);
 		napi_value typeVal = nullptr;
 		napi_create_string_utf8(env, app.hostType.c_str(), app.hostType.size(), &typeVal);
-		const std::string domainStr = app.domain.empty() ? "default" : app.domain;
-		napi_value domainVal = nullptr;
-		napi_create_string_utf8(env, domainStr.c_str(), domainStr.size(), &domainVal);
 
 		napi_set_named_property(env, obj, "hostPort", int32Value(env, app.hostPort));
 		napi_set_named_property(env, obj, "hostType", typeVal);
 		napi_set_named_property(env, obj, "processId", uint32Value(env, app.processId));
 		napi_set_named_property(env, obj, "envelopeProtoVersion", uint32Value(env, app.envelopeProtoVersion));
-		napi_set_named_property(env, obj, "domain", domainVal);
 		napi_set_named_property(
 			env,
 			obj,
@@ -317,6 +318,7 @@ void ConnectionBinding::detach()
 	this->m_fastChannelStateCallback.reset();
 	this->m_hostListeners.clear();
 	this->m_syncOverflow.clear();
+	this->clearSyncBuffers();
 	for (size_t i = 0U; i < this->m_pendingBindCallbacks.size(); ++i)
 	{
 		releaseDispatchRef();
@@ -495,6 +497,104 @@ napi_value ConnectionBinding::jsSendSyncInto(napi_env env, napi_callback_info in
 	return int32Value(env, written);
 }
 
+void ConnectionBinding::clearSyncBuffers()
+{
+	if (this->m_env != nullptr)
+	{
+		if (this->m_syncReqRef != nullptr)
+		{
+			napi_delete_reference(this->m_env, this->m_syncReqRef);
+		}
+		if (this->m_syncReplyRef != nullptr)
+		{
+			napi_delete_reference(this->m_env, this->m_syncReplyRef);
+		}
+	}
+	this->m_syncReqRef = nullptr;
+	this->m_syncReplyRef = nullptr;
+	this->m_syncReqData = nullptr;
+	this->m_syncReqCap = 0U;
+	this->m_syncReplyData = nullptr;
+	this->m_syncReplyCap = 0U;
+}
+
+napi_value ConnectionBinding::jsRegisterSyncBuffers(napi_env env, napi_callback_info info)
+{
+	ConnectionBinding *self = binding(env);
+	if (self == nullptr)
+	{
+		return booleanValue(env, false);
+	}
+	self->clearSyncBuffers();
+
+	size_t argc = 2U;
+	napi_value argv[2] = {nullptr, nullptr};
+	napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+	const uint8_t *reqData = nullptr;
+	uint32_t reqCap = 0U;
+	uint8_t *replyData = nullptr;
+	uint32_t replyCap = 0U;
+	if (argc < 2U ||
+		getBytes(env, argv[0], reqData, reqCap) == false ||
+		getMutableBytes(env, argv[1], replyData, replyCap) == false)
+	{
+		return booleanValue(env, false);
+	}
+
+	napi_ref reqRef = nullptr;
+	napi_ref replyRef = nullptr;
+	if (napi_create_reference(env, argv[0], 1, &reqRef) != napi_ok || reqRef == nullptr)
+	{
+		return booleanValue(env, false);
+	}
+	if (napi_create_reference(env, argv[1], 1, &replyRef) != napi_ok || replyRef == nullptr)
+	{
+		napi_delete_reference(env, reqRef);
+		return booleanValue(env, false);
+	}
+
+	self->m_syncReqRef = reqRef;
+	self->m_syncReplyRef = replyRef;
+	self->m_syncReqData = reqData;
+	self->m_syncReqCap = reqCap;
+	self->m_syncReplyData = replyData;
+	self->m_syncReplyCap = replyCap;
+	return booleanValue(env, true);
+}
+
+napi_value ConnectionBinding::jsSendSyncFast(napi_env env, napi_callback_info info)
+{
+	size_t argc = 4U;
+	napi_value argv[4] = {nullptr, nullptr, nullptr, nullptr};
+	napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+	uint32_t clientId = 0U;
+	uint32_t reqLen = 0U;
+	int64_t taskId = 0;
+	uint32_t frameVersion = 0U;
+	ConnectionBinding *self = binding(env);
+	if (argc < 4U || self == nullptr || self->m_taskManager == nullptr ||
+		self->m_syncReqData == nullptr || self->m_syncReplyData == nullptr ||
+		getUint32(env, argv[0], clientId) == false ||
+		getUint32(env, argv[1], reqLen) == false || reqLen < 32U || reqLen > self->m_syncReqCap ||
+		getInt64(env, argv[2], taskId) == false || taskId <= 0 ||
+		getUint32(env, argv[3], frameVersion) == false)
+	{
+		return int32Value(env, 0);
+	}
+
+	const int32_t written = self->m_taskManager->sendSyncFast(
+		clientId, self->m_syncReqData, reqLen,
+		static_cast<uint64_t>(taskId), frameVersion,
+		self->m_syncReplyData, self->m_syncReplyCap, self->m_syncOverflow);
+
+	bool pendingException = false;
+	if (napi_is_exception_pending(env, &pendingException) == napi_ok && pendingException == true)
+	{
+		return nullptr;
+	}
+	return int32Value(env, written);
+}
+
 napi_value ConnectionBinding::jsTakeSyncOverflow(napi_env env, napi_callback_info)
 {
 	ConnectionBinding *self = binding(env);
@@ -538,30 +638,12 @@ napi_value ConnectionBinding::jsOnFastChannelState(napi_env env, napi_callback_i
 	return undefinedValue(env);
 }
 
-napi_value ConnectionBinding::jsRunHostAppsString(napi_env env, napi_callback_info info)
+napi_value ConnectionBinding::jsRunHostAppsString(napi_env env, napi_callback_info)
 {
-	std::string domain = "default";
-	size_t argc = 1U;
-	napi_value argv[1] = {nullptr};
-	napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
-	if (argc >= 1U && argv[0] != nullptr)
-	{
-		napi_valuetype vt = napi_undefined;
-		if (napi_typeof(env, argv[0], &vt) == napi_ok && vt == napi_string)
-		{
-			size_t len = 0U;
-			if (napi_get_value_string_utf8(env, argv[0], nullptr, 0, &len) == napi_ok && len > 0U)
-			{
-				domain.resize(len, '\0');
-				napi_get_value_string_utf8(env, argv[0], &domain[0], len + 1U, &len);
-			}
-		}
-	}
-
 	Application *app = Application::instance();
 	const std::string json = (app != nullptr && app->hostManager() != nullptr)
-								 ? app->hostManager()->runHostAppsString(domain)
-								 : std::string("{\"magic\":\"RAPIDLINK_V1\",\"domain\":\"default\",\"hosts\":[]}");
+								 ? app->hostManager()->runHostAppsString()
+								 : std::string("{\"magic\":\"RAPIDLINK_V1\",\"hosts\":[]}");
 	napi_value result = nullptr;
 	napi_create_string_utf8(env, json.c_str(), json.size(), &result);
 	return result;
@@ -794,6 +876,8 @@ void ConnectionBinding::define(napi_env env, napi_value exports)
 		{"sendMsg", nullptr, jsSendMsg, nullptr, nullptr, nullptr, napi_default, nullptr},
 		{"sendSync", nullptr, jsSendSync, nullptr, nullptr, nullptr, napi_default, nullptr},
 		{"sendSyncInto", nullptr, jsSendSyncInto, nullptr, nullptr, nullptr, napi_default, nullptr},
+		{"registerSyncBuffers", nullptr, jsRegisterSyncBuffers, nullptr, nullptr, nullptr, napi_default, nullptr},
+		{"sendSyncFast", nullptr, jsSendSyncFast, nullptr, nullptr, nullptr, napi_default, nullptr},
 		{"takeSyncOverflow", nullptr, jsTakeSyncOverflow, nullptr, nullptr, nullptr, napi_default, nullptr},
 		{"onClose", nullptr, jsOnClose, nullptr, nullptr, nullptr, napi_default, nullptr},
 		{"onMsg", nullptr, jsOnMsg, nullptr, nullptr, nullptr, napi_default, nullptr},

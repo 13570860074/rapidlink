@@ -54,7 +54,14 @@ typedef char check_event_payload[offsetof(runtime_event_options_t, payload) == (
 typedef char check_event_options_size[sizeof(runtime_event_options_t) == (sizeof(void *) == 8 ? 32 : (RUNTIME_TEST_U64_ALIGN == 8 ? 24 : 20)) ? 1 : -1];
 
 typedef char check_event_item_client[offsetof(runtime_event_item_t, clientId) == 0 ? 1 : -1];
-typedef char check_event_item_envelope[offsetof(runtime_event_item_t, envelope) == RUNTIME_TEST_U64_ALIGN ? 1 : -1];
+typedef char check_event_item_version[offsetof(runtime_event_item_t, version) == 4 ? 1 : -1];
+typedef char check_event_item_type[offsetof(runtime_event_item_t, type) == 8 ? 1 : -1];
+typedef char check_event_item_ctrl[offsetof(runtime_event_item_t, ctrl) == 10 ? 1 : -1];
+typedef char check_event_item_id[offsetof(runtime_event_item_t, id) == 8 + RUNTIME_TEST_U64_ALIGN ? 1 : -1];
+typedef char check_event_item_seq[offsetof(runtime_event_item_t, seq) == 16 + RUNTIME_TEST_U64_ALIGN ? 1 : -1];
+typedef char check_event_item_flag[offsetof(runtime_event_item_t, flag) == 24 + RUNTIME_TEST_U64_ALIGN ? 1 : -1];
+typedef char check_event_item_length[offsetof(runtime_event_item_t, payloadLen) == 28 + RUNTIME_TEST_U64_ALIGN ? 1 : -1];
+typedef char check_event_item_payload[offsetof(runtime_event_item_t, payload) == 32 + RUNTIME_TEST_U64_ALIGN ? 1 : -1];
 typedef char check_event_item_size[sizeof(runtime_event_item_t) == RUNTIME_TEST_U64_ALIGN + sizeof(runtime_envelope_t) ? 1 : -1];
 
 typedef char check_init_options_size_field[offsetof(runtime_init_options_t, size) == 0 ? 1 : -1];
@@ -62,11 +69,10 @@ typedef char check_init_options_mode[offsetof(runtime_init_options_t, dispatchMo
 typedef char check_init_options_host[offsetof(runtime_init_options_t, hostType) == 8 ? 1 : -1];
 typedef char check_init_options_wakeup[offsetof(runtime_init_options_t, onWakeup) == 8 + sizeof(void *) ? 1 : -1];
 typedef char check_init_options_wakeup_ud[offsetof(runtime_init_options_t, wakeupUserData) == 8 + sizeof(void *) * 2 ? 1 : -1];
-typedef char check_init_options_domain[offsetof(runtime_init_options_t, domain) == 8 + sizeof(void *) * 3 ? 1 : -1];
-typedef char check_init_options_host_data[offsetof(runtime_init_options_t, hostData) == 8 + sizeof(void *) * 4 ? 1 : -1];
-typedef char check_init_options_host_data_len[offsetof(runtime_init_options_t, hostDataLen) == 8 + sizeof(void *) * 5 ? 1 : -1];
-typedef char check_init_options_reserved[offsetof(runtime_init_options_t, reserved) == 12 + sizeof(void *) * 5 ? 1 : -1];
-typedef char check_init_options_size[sizeof(runtime_init_options_t) == 16 + sizeof(void *) * 5 ? 1 : -1];
+typedef char check_init_options_host_data[offsetof(runtime_init_options_t, hostData) == 8 + sizeof(void *) * 3 ? 1 : -1];
+typedef char check_init_options_host_data_len[offsetof(runtime_init_options_t, hostDataLen) == 8 + sizeof(void *) * 4 ? 1 : -1];
+typedef char check_init_options_reserved[offsetof(runtime_init_options_t, reserved) == 12 + sizeof(void *) * 4 ? 1 : -1];
+typedef char check_init_options_size[sizeof(runtime_init_options_t) == 16 + sizeof(void *) * 4 ? 1 : -1];
 typedef char check_wakeup_callback_size[sizeof(runtime_wakeup_callback_t) == sizeof(void *) ? 1 : -1];
 
 typedef char check_host_info_port[offsetof(runtime_host_info_t, hostPort) == 0 ? 1 : -1];
@@ -74,9 +80,8 @@ typedef char check_host_info_pid[offsetof(runtime_host_info_t, processId) == 4 ?
 typedef char check_host_info_ver[offsetof(runtime_host_info_t, envelopeProtoVersion) == 8 ? 1 : -1];
 typedef char check_host_info_datalen[offsetof(runtime_host_info_t, hostDataLen) == 12 ? 1 : -1];
 typedef char check_host_info_type[offsetof(runtime_host_info_t, hostType) == 16 ? 1 : -1];
-typedef char check_host_info_domain[offsetof(runtime_host_info_t, domain) == 16 + sizeof(void *) ? 1 : -1];
-typedef char check_host_info_data[offsetof(runtime_host_info_t, hostData) == 16 + sizeof(void *) * 2 ? 1 : -1];
-typedef char check_host_info_size[sizeof(runtime_host_info_t) == 16 + sizeof(void *) * 3 ? 1 : -1];
+typedef char check_host_info_data[offsetof(runtime_host_info_t, hostData) == 16 + sizeof(void *) ? 1 : -1];
+typedef char check_host_info_size[sizeof(runtime_host_info_t) == 16 + sizeof(void *) * 2 ? 1 : -1];
 
 typedef char check_callbacks_size_field[offsetof(runtime_callbacks_t, size) == 0 ? 1 : -1];
 typedef char check_callbacks_user_data[offsetof(runtime_callbacks_t, userData) == sizeof(void *) ? 1 : -1];

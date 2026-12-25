@@ -55,32 +55,8 @@ export function coerceHostDataBytes(data?: Uint8Array | string | null): Uint8Arr
     return new Uint8Array(data);
 }
 
-/** 归一化多租户隔离域名称（与 C++ FHostRegistry.h rapidlink::normalizeDomain 严格一致） */
-export function normalizeDomain(domain?: string | null): string {
-    if (!domain) {
-        return "default";
-    }
-    let out = "";
-    for (let i = 0; i < domain.length && out.length < 64; i++) {
-        const code = domain.charCodeAt(i);
-        const isAlphaNum =
-            (code >= 0x30 && code <= 0x39) ||
-            (code >= 0x41 && code <= 0x5a) ||
-            (code >= 0x61 && code <= 0x7a);
-        if (isAlphaNum || code === 0x2d || code === 0x5f || code === 0x2e) {
-            out += domain[i];
-        } else {
-            out += "_";
-        }
-    }
-    while (out.startsWith(".")) {
-        out = out.slice(1);
-    }
-    return out || "default";
-}
-
 /** 将本地宿主表或宿主同端口 HTTP 发现接口返回的 JSON 宿主条目解码为统一 IRunHostApp */
-export function decodeJsonHostRecord(raw: unknown, fallbackDomain: string = "default"): IRunHostApp | null {
+export function decodeJsonHostRecord(raw: unknown): IRunHostApp | null {
     if (!raw || typeof raw !== "object") {
         return null;
     }
@@ -93,7 +69,6 @@ export function decodeJsonHostRecord(raw: unknown, fallbackDomain: string = "def
     const processId = typeof obj.processId === "number" ? (obj.processId >>> 0) : undefined;
     const envelopeProtoVersion =
         typeof obj.envelopeProtoVersion === "number" ? (obj.envelopeProtoVersion >>> 0) : 1;
-    const domain = normalizeDomain(typeof obj.domain === "string" ? obj.domain : fallbackDomain);
 
     let hostData = new Uint8Array(0);
     if (obj.hostData instanceof Uint8Array) {
@@ -109,7 +84,6 @@ export function decodeJsonHostRecord(raw: unknown, fallbackDomain: string = "def
         hostType,
         processId,
         envelopeProtoVersion,
-        domain,
         hostData,
     };
 }
@@ -120,7 +94,6 @@ export function decodeJsonHostRecord(raw: unknown, fallbackDomain: string = "def
  */
 export function parseHostsDiscoveryJson(
     jsonText: string,
-    fallbackDomain: string = "default",
     requireMagic: boolean = false,
 ): Array<IRunHostApp> | null {
     try {
@@ -131,7 +104,6 @@ export function parseHostsDiscoveryJson(
         if (requireMagic && parsed.magic !== "RAPIDLINK_V1") {
             return null;
         }
-        const docDomain = typeof parsed.domain === "string" ? normalizeDomain(parsed.domain) : normalizeDomain(fallbackDomain);
         const list = Array.isArray(parsed.hosts)
             ? parsed.hosts
             : (Array.isArray(parsed.apps) ? parsed.apps : null);
@@ -140,7 +112,7 @@ export function parseHostsDiscoveryJson(
         }
         const out: Array<IRunHostApp> = [];
         for (const item of list) {
-            const app = decodeJsonHostRecord(item, docDomain);
+            const app = decodeJsonHostRecord(item);
             if (app !== null) {
                 out.push(app);
             }

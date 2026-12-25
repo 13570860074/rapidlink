@@ -45,15 +45,6 @@ public:
 		{
 			out.hostType.assign(doc["hostType"].GetString(), doc["hostType"].GetStringLength());
 		}
-		if (doc.HasMember("domain") && doc["domain"].IsString())
-		{
-			out.domain = rapidlink::normalizeDomain(
-				std::string(doc["domain"].GetString(), doc["domain"].GetStringLength()));
-		}
-		else
-		{
-			out.domain = "default";
-		}
 
 		if (doc.HasMember("hostData") && doc["hostData"].IsString())
 		{

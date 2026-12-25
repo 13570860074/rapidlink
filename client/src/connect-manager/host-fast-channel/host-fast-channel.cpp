@@ -91,7 +91,7 @@ bool HostFastChannel::open(uint32_t clientId, const std::string &channelName, ui
 		it->second.transport.reset();
 		return false;
 	}
-	const bool armWaiting = (this->m_dispatchDepth == 0U) && !isTaskManagerSyncWaiting();
+	const bool armWaiting = (this->m_dispatchDepth == 0U) && !isTaskManagerSyncWaiting() && this->m_replyWaitingArmed;
 	it->second.transport->setReplyWaiting(armWaiting);
 	this->startWakeThread(it->second);
 	/** 服务端在回复创建通道前已写入握手名称，若槽位已可读则立即调度主线程完成握手 */
@@ -113,12 +113,53 @@ void HostFastChannel::schedulePoll()
 	}
 }
 
+void HostFastChannel::scheduleSyncReArm()
+{
+	if (Application *app = Application::instance())
+	{
+		if (app->systemManager() != nullptr && app->systemManager()->threadDispatchService() != nullptr)
+		{
+			app->systemManager()->threadDispatchService()->post(&HostFastChannel::onSyncReArmDispatch, this);
+			return;
+		}
+	}
+	this->m_syncReArmScheduled = false;
+	this->m_replyWaitingArmed = true;
+	if (this->setChannelsReplyWaiting(true))
+	{
+		this->schedulePoll();
+	}
+}
+
 void HostFastChannel::onPollDispatch(void *userData)
 {
 	HostFastChannel *self = static_cast<HostFastChannel *>(userData);
 	if (self != nullptr)
 	{
 		self->runDispatchLoop();
+	}
+}
+
+void HostFastChannel::onSyncReArmDispatch(void *userData)
+{
+	HostFastChannel *self = static_cast<HostFastChannel *>(userData);
+	if (self != nullptr)
+	{
+		self->reArmAfterSyncBurst();
+	}
+}
+
+void HostFastChannel::reArmAfterSyncBurst()
+{
+	this->m_syncReArmScheduled = false;
+	if (this->m_dispatchDepth > 0U || isTaskManagerSyncWaiting() || this->m_replyWaitingArmed)
+	{
+		return;
+	}
+	this->m_replyWaitingArmed = true;
+	if (this->setChannelsReplyWaiting(true))
+	{
+		this->runDispatchLoop();
 	}
 }
 
@@ -157,17 +198,19 @@ bool HostFastChannel::setChannelsReplyWaiting(bool waiting)
 
 void HostFastChannel::beginSyncWait()
 {
-	if (this->m_dispatchDepth == 0U)
+	if (this->m_dispatchDepth == 0U && this->m_replyWaitingArmed)
 	{
+		this->m_replyWaitingArmed = false;
 		this->setChannelsReplyWaiting(false);
 	}
 }
 
 void HostFastChannel::endSyncWait()
 {
-	if (this->m_dispatchDepth == 0U && this->setChannelsReplyWaiting(true))
+	if (this->m_dispatchDepth == 0U && !this->m_replyWaitingArmed && !this->m_syncReArmScheduled)
 	{
-		this->schedulePoll();
+		this->m_syncReArmScheduled = true;
+		this->scheduleSyncReArm();
 	}
 }
 
@@ -196,6 +239,7 @@ void HostFastChannel::runDispatchLoop()
 	};
 
 	/** 进入活跃态：清零休眠门控位，高频连发期间服务端零系统调用 */
+	this->m_replyWaitingArmed = false;
 	this->setChannelsReplyWaiting(false);
 	if (this->poll(128U) > 0U)
 	{
@@ -205,10 +249,12 @@ void HostFastChannel::runDispatchLoop()
 	{
 		drainPending();
 		/** 本轮无业务消息：Dekker 置位休眠门控并复查槽位，防止丢失唤醒 */
+		this->m_replyWaitingArmed = true;
 		if (!this->setChannelsReplyWaiting(true))
 		{
 			return;
 		}
+		this->m_replyWaitingArmed = false;
 		this->setChannelsReplyWaiting(false);
 		if (this->poll(128U) > 0U)
 		{
@@ -258,10 +304,12 @@ void HostFastChannel::runDispatchLoop()
 			}
 		}
 
+		this->m_replyWaitingArmed = true;
 		if (!this->setChannelsReplyWaiting(true))
 		{
 			break;
 		}
+		this->m_replyWaitingArmed = false;
 		this->setChannelsReplyWaiting(false);
 	}
 }
@@ -355,6 +403,8 @@ void HostFastChannel::closeAll()
 	this->m_channels.clear();
 	this->refreshSingleChannelCache();
 	this->m_receivedPacket.clear();
+	this->m_replyWaitingArmed = true;
+	this->m_syncReArmScheduled = false;
 }
 
 HostFastChannel::SendResult HostFastChannel::trySend(uint32_t clientId, const uint8_t *data, uint32_t len)

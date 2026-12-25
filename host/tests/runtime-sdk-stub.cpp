@@ -13,7 +13,6 @@ extern "C"
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_is_in_sync_wait(void) { return RUNTIME_SDK_FALSE; }
     RUNTIME_SDK_EXPORT uint32_t RUNTIME_SDK_CALL runtime_envelope_version(void) { return 0; }
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_set_host_type(const char *) { return 0; }
-    RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_set_domain(const char *) { return 0; }
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_set_host_data(const uint8_t *, uint32_t) { return 0; }
     RUNTIME_SDK_EXPORT int32_t RUNTIME_SDK_CALL runtime_get_bound_port(void) { return 0; }
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_list_hosts(runtime_host_info_t **, uint32_t *) { return RUNTIME_SDK_FALSE; }

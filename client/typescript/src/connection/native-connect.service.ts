@@ -139,6 +139,14 @@ export class NativeConnectService extends ConnectService {
         return this.m_nativeBinding?.sendSyncInto?.(clientId, reqBuf, reqLen, replyBuf);
     }
 
+    registerSyncBuffers(reqBuf: Uint8Array | null, replyBuf: Uint8Array | null): boolean {
+        return this.m_nativeBinding?.registerSyncBuffers?.(reqBuf, replyBuf) ?? false;
+    }
+
+    sendSyncFast(clientId: number, reqLen: number, taskId: number, frameVersion: number): number | undefined {
+        return this.m_nativeBinding?.sendSyncFast?.(clientId, reqLen, taskId, frameVersion);
+    }
+
     takeSyncOverflow(): Uint8Array | null {
         return this.m_nativeBinding?.takeSyncOverflow?.() ?? null;
     }
@@ -207,11 +215,9 @@ export class NativeConnectService extends ConnectService {
         }
     }
 
-    override runHostAppsString(domain?: string): string | null {
+    override runHostAppsString(): string | null {
         if (this.m_nativeBinding !== null && typeof this.m_nativeBinding.runHostAppsString === "function") {
-            return domain !== undefined
-                ? this.m_nativeBinding.runHostAppsString(domain)
-                : this.m_nativeBinding.runHostAppsString();
+            return this.m_nativeBinding.runHostAppsString();
         }
         return null;
     }

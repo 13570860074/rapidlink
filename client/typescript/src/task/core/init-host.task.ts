@@ -1,6 +1,6 @@
 import { decodeEnvelope } from "@rapidlink/envelope";
 import type { IRunHostApp } from "@/types/host";
-import { decodeBase64Bytes, normalizeDomain } from "@/connection/host-discovery";
+import { decodeBase64Bytes } from "@/connection/host-discovery";
 import { MAX_CONTROL_HOST_DATA_BYTES, Task } from "../task";
 
 export interface IHostWireInfo {
@@ -8,7 +8,6 @@ export interface IHostWireInfo {
     processId: number;
     envelopeProtoVersion?: number;
     hostType: string;
-    domain: string;
     hostData: Uint8Array;
 }
 
@@ -73,7 +72,6 @@ export class InitHostTask extends Task {
             processId: info.processId >>> 0,
             envelopeProtoVersion: (info.envelopeProtoVersion ?? 1) >>> 0,
             hostType: info.hostType ?? "",
-            domain: normalizeDomain(info.domain),
         };
         if (hostData.byteLength > 0) {
             const utf8Text = tryDecodePrintableUtf8(hostData);
@@ -98,7 +96,6 @@ export class InitHostTask extends Task {
         const envelopeProtoVersion =
             typeof obj.envelopeProtoVersion === "number" ? (obj.envelopeProtoVersion >>> 0) : 1;
         const hostType = typeof obj.hostType === "string" ? obj.hostType : "";
-        const domain = normalizeDomain(typeof obj.domain === "string" ? obj.domain : "default");
 
         let hostData = new Uint8Array(0);
         if (typeof obj.hostData === "string" && obj.hostData.length > 0) {
@@ -114,7 +111,6 @@ export class InitHostTask extends Task {
             processId,
             envelopeProtoVersion,
             hostType,
-            domain,
             hostData,
         };
     }
@@ -135,7 +131,6 @@ export class InitHostTask extends Task {
                 hostPort: wire.hostPort,
                 hostType: wire.hostType,
                 processId: wire.processId,
-                domain: wire.domain,
                 hostData: wire.hostData,
             },
         };

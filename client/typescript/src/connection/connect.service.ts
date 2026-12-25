@@ -41,6 +41,10 @@ export abstract class ConnectService {
     abstract sendSync(clientId: number, data: Uint8Array): Uint8Array | null;
     /** 可选：将同步回复直接写入调用方预分配缓冲区 */
     sendSyncInto?(clientId: number, reqBuf: Uint8Array, reqLen: number, replyBuf: Uint8Array): number | undefined;
+    /** 可选：预注册可复用的同步收发缓冲区 */
+    registerSyncBuffers?(reqBuf: Uint8Array | null, replyBuf: Uint8Array | null): boolean;
+    /** 可选：使用已注册缓冲区执行极速同步收发 */
+    sendSyncFast?(clientId: number, reqLen: number, taskId: number, frameVersion: number): number | undefined;
     /** 可选：提取超出预分配缓冲区容量时暂存的完整同步回复 */
     takeSyncOverflow?(): Uint8Array | null;
     /** 查询指定连接是否处于共享内存/SAB 加速通道模式 */
@@ -59,8 +63,8 @@ export abstract class ConnectService {
     /** 减少连接保活引用计数（默认空实现） */
     unrefChannel(_clientId: number): void {}
 
-    /** 读取本机指定隔离域下的在线宿主 JSON（不支持的服务返回 null） */
-    runHostAppsString(_domain?: string): string | null {
+    /** 读取本机在线宿主 JSON（不支持的服务返回 null） */
+    runHostAppsString(): string | null {
         return null;
     }
 }

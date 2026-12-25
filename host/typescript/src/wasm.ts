@@ -88,12 +88,11 @@ const fallbackActiveSlots = new Set();
 const fallbackReqQueues = new Map();
 let draining = false;
 
-globalThis.__rapidlinkOnHostMeta = (hostType, domain, hostData) => {
+globalThis.__rapidlinkOnHostMeta = (hostType, hostData) => {
     const copy = hostData instanceof Uint8Array ? new Uint8Array(hostData) : new Uint8Array(0);
     postOut({
         type: "host-meta",
         hostType: String(hostType ?? ""),
-        domain: String(domain || "default"),
         hostData: copy,
     }, copy.byteLength > 0 ? [copy.buffer] : []);
 };

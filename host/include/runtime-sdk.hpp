@@ -146,11 +146,6 @@ namespace runtime
             return ::runtime_set_host_type(hostType) == RUNTIME_SDK_TRUE;
         }
 
-        bool setDomain(const char *domain) const
-        {
-            return ::runtime_set_domain(domain) == RUNTIME_SDK_TRUE;
-        }
-
         bool setHostData(const uint8_t *data, uint32_t dataLen) const
         {
             return ::runtime_set_host_data(data, dataLen) == RUNTIME_SDK_TRUE;

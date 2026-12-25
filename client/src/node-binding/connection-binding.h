@@ -66,6 +66,8 @@ private:
 	static napi_value jsSendMsg(napi_env env, napi_callback_info info);
 	static napi_value jsSendSync(napi_env env, napi_callback_info info);
 	static napi_value jsSendSyncInto(napi_env env, napi_callback_info info);
+	static napi_value jsRegisterSyncBuffers(napi_env env, napi_callback_info info);
+	static napi_value jsSendSyncFast(napi_env env, napi_callback_info info);
 	static napi_value jsTakeSyncOverflow(napi_env env, napi_callback_info info);
 	static napi_value jsOnClose(napi_env env, napi_callback_info info);
 	static napi_value jsOnMsg(napi_env env, napi_callback_info info);
@@ -105,6 +107,9 @@ private:
 	/** 创建并跟踪一次性绑定回调引用 */
 	napi_ref trackBindCallback(napi_env env, napi_value callback);
 
+	/** 释放已预注册的同步收发缓冲区持久化引用与指针缓存 */
+	void clearSyncBuffers();
+
 	napi_env m_env = nullptr;
 	napi_async_context m_asyncContext = nullptr;
 	TaskManager *m_taskManager = nullptr;
@@ -116,8 +121,15 @@ private:
 	std::set<napi_ref> m_pendingBindCallbacks;
 	std::deque<ReadyBind> m_readyBinds;
 	std::deque<ReadyFastChannelState> m_readyFastChannelStates;
-	/** sendSyncInto 回复超过目标缓冲容量时暂存的完整回复帧，由 takeSyncOverflow 立即取走 */
+	/** sendSyncInto/sendSyncFast 回复超过目标缓冲容量时暂存的完整回复帧，由 takeSyncOverflow 立即取走 */
 	std::vector<uint8_t> m_syncOverflow;
+	/** 预注册的复用同步收发缓冲区（持久化 napi_ref + 缓存裸指针，消除逐次 TypedArray 查表开销） */
+	napi_ref m_syncReqRef = nullptr;
+	napi_ref m_syncReplyRef = nullptr;
+	const uint8_t *m_syncReqData = nullptr;
+	uint32_t m_syncReqCap = 0U;
+	uint8_t *m_syncReplyData = nullptr;
+	uint32_t m_syncReplyCap = 0U;
 };
 
 /** 初始化底层 Application 并在 exports 上注册 connection 命名空间 */

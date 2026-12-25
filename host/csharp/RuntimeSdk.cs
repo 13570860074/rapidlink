@@ -66,8 +66,6 @@ namespace RapidLink.RuntimeSdk
         public string HostType;
         /// <summary>仅 External 模式使用：跨线程唤醒通知回调（须保证线程安全）。</summary>
         public Action OnWakeup;
-        /// <summary>可选：多租户隔离域名称（null 或空串默认为 "default"）。</summary>
-        public string Domain;
         /// <summary>可选：初始宿主自定义元数据字节数组。</summary>
         public byte[] HostData;
     }
@@ -79,7 +77,6 @@ namespace RapidLink.RuntimeSdk
         public uint ProcessId { get; private set; }
         public uint EnvelopeProtoVersion { get; private set; }
         public string HostType { get; private set; }
-        public string Domain { get; private set; }
         public byte[] HostData { get; private set; }
 
         public RuntimeHostInfo(
@@ -87,14 +84,12 @@ namespace RapidLink.RuntimeSdk
             uint processId,
             uint envelopeProtoVersion,
             string hostType,
-            string domain,
             byte[] hostData)
         {
             HostPort = hostPort;
             ProcessId = processId;
             EnvelopeProtoVersion = envelopeProtoVersion;
             HostType = hostType ?? string.Empty;
-            Domain = string.IsNullOrEmpty(domain) ? "default" : domain;
             HostData = hostData ?? new byte[0];
         }
     }
@@ -220,16 +215,37 @@ namespace RapidLink.RuntimeSdk
         }
     }
 
-    /// <summary>查询到的单个活跃事件订阅快照（客户端 ID + 订阅时的 OPEN 信封）。</summary>
+    /// <summary>查询到的单个活跃事件订阅快照（对齐 runtime_event_item_t）。</summary>
     public sealed class RuntimeEventItem
     {
         public uint ClientId { get; private set; }
-        public RuntimeEnvelope Envelope { get; private set; }
+        public uint Version { get; private set; }
+        public ushort Type { get; private set; }
+        public RuntimeEnvelopeCtrl Ctrl { get; private set; }
+        public ulong Id { get; private set; }
+        public ulong Seq { get; private set; }
+        public uint Flag { get; private set; }
+        public byte[] Payload { get; private set; }
+        public uint PayloadLen { get { return Payload == null ? 0U : checked((uint)Payload.Length); } }
 
-        public RuntimeEventItem(uint clientId, RuntimeEnvelope envelope)
+        public RuntimeEventItem(
+            uint clientId,
+            uint version,
+            ushort type,
+            RuntimeEnvelopeCtrl ctrl,
+            ulong id,
+            ulong seq,
+            uint flag,
+            byte[] payload)
         {
             ClientId = clientId;
-            Envelope = envelope;
+            Version = version;
+            Type = type;
+            Ctrl = ctrl;
+            Id = id;
+            Seq = seq;
+            Flag = flag;
+            Payload = payload ?? new byte[0];
         }
     }
 
@@ -319,7 +335,14 @@ namespace RapidLink.RuntimeSdk
         private struct FNativeEventItem
         {
             public uint ClientId;
-            public FNativeEnvelope Envelope;
+            public uint Version;
+            public ushort Type;
+            public ushort Ctrl;
+            public ulong Id;
+            public ulong Seq;
+            public uint Flag;
+            public uint PayloadLen;
+            public IntPtr Payload;
         }
 
         [StructLayout(LayoutKind.Sequential, Pack = 8)]
@@ -330,7 +353,6 @@ namespace RapidLink.RuntimeSdk
             public IntPtr HostType;
             public IntPtr OnWakeup;
             public IntPtr WakeupUserData;
-            public IntPtr Domain;
             public IntPtr HostData;
             public uint HostDataLen;
             public uint Reserved;
@@ -344,7 +366,6 @@ namespace RapidLink.RuntimeSdk
             public uint EnvelopeProtoVersion;
             public uint HostDataLen;
             public IntPtr HostType;
-            public IntPtr Domain;
             public IntPtr HostData;
         }
 
@@ -387,8 +408,6 @@ namespace RapidLink.RuntimeSdk
         private delegate uint FGetVersionDelegate();
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate byte FSetHostTypeDelegate(IntPtr hostType);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate byte FSetDomainDelegate(IntPtr domain);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate byte FSetHostDataDelegate(IntPtr data, uint dataLen);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -461,7 +480,6 @@ namespace RapidLink.RuntimeSdk
         private volatile Action m_wakeupAction;
         private FGetVersionDelegate m_envelopeVersion;
         private FSetHostTypeDelegate m_setHostType;
-        private FSetDomainDelegate m_setDomain;
         private FSetHostDataDelegate m_setHostData;
         private FGetBoundPortDelegate m_getBoundPort;
         private FListHostsDelegate m_listHosts;
@@ -496,7 +514,7 @@ namespace RapidLink.RuntimeSdk
 
         protected RuntimeHost() { }
 
-        /// <summary>按绝对路径加载 Runtime DLL，解析全部 31 个 C ABI 导出符号并校验 ABI 版本。</summary>
+        /// <summary>按绝对路径加载 Runtime DLL，解析全部 30 个 C ABI 导出符号并校验 ABI 版本。</summary>
         public static RuntimeHost Open(string absolutePath)
         {
             RuntimeHost host = new RuntimeHost();
@@ -531,7 +549,6 @@ namespace RapidLink.RuntimeSdk
                 m_isInSyncWait = load<FIsInSyncWaitDelegate>("runtime_is_in_sync_wait");
                 m_envelopeVersion = load<FGetVersionDelegate>("runtime_envelope_version");
                 m_setHostType = load<FSetHostTypeDelegate>("runtime_set_host_type");
-                m_setDomain = load<FSetDomainDelegate>("runtime_set_domain");
                 m_setHostData = load<FSetHostDataDelegate>("runtime_set_host_data");
                 m_getBoundPort = load<FGetBoundPortDelegate>("runtime_get_bound_port");
                 m_listHosts = load<FListHostsDelegate>("runtime_list_hosts");
@@ -624,24 +641,6 @@ namespace RapidLink.RuntimeSdk
             }
         }
 
-        /// <summary>设置多租户隔离域名称（null 或空串恢复为 "default"）。</summary>
-        public bool SetDomain(string domain)
-        {
-            if (string.IsNullOrEmpty(domain))
-            {
-                return m_setDomain(IntPtr.Zero) != 0;
-            }
-            IntPtr value = allocUtf8Z(domain);
-            try
-            {
-                return m_setDomain(value) != 0;
-            }
-            finally
-            {
-                Marshal.FreeHGlobal(value);
-            }
-        }
-
         /// <summary>设置或更新宿主自定义元数据（null 或空数组清空，最大 256 KB）。</summary>
         public bool SetHostData(byte[] hostData)
         {
@@ -670,7 +669,7 @@ namespace RapidLink.RuntimeSdk
             return SetHostData(Encoding.UTF8.GetBytes(utf8Text));
         }
 
-        /// <summary>枚举当前隔离域下本机所有在线宿主列表。</summary>
+        /// <summary>枚举本机所有在线宿主列表。</summary>
         public List<RuntimeHostInfo> ListHosts()
         {
             List<RuntimeHostInfo> result = new List<RuntimeHostInfo>();
@@ -703,7 +702,6 @@ namespace RapidLink.RuntimeSdk
                             native.ProcessId,
                             native.EnvelopeProtoVersion,
                             readUtf8Z(native.HostType),
-                            readUtf8Z(native.Domain),
                             hostData));
                     }
                 }
@@ -861,7 +859,6 @@ namespace RapidLink.RuntimeSdk
             }
 
             IntPtr hostTypePtr = IntPtr.Zero;
-            IntPtr domainPtr = IntPtr.Zero;
             GCHandle hostDataHandle = default(GCHandle);
             Action prevWakeupAction = m_wakeupAction;
             try
@@ -873,11 +870,6 @@ namespace RapidLink.RuntimeSdk
                 {
                     hostTypePtr = allocUtf8Z(options.HostType);
                     native.HostType = hostTypePtr;
-                }
-                if (options.Domain != null)
-                {
-                    domainPtr = allocUtf8Z(options.Domain);
-                    native.Domain = domainPtr;
                 }
                 if (options.HostData != null && options.HostData.Length > 0)
                 {
@@ -924,10 +916,6 @@ namespace RapidLink.RuntimeSdk
                 if (hostDataHandle.IsAllocated)
                 {
                     hostDataHandle.Free();
-                }
-                if (domainPtr != IntPtr.Zero)
-                {
-                    Marshal.FreeHGlobal(domainPtr);
                 }
                 if (hostTypePtr != IntPtr.Zero)
                 {
@@ -1399,7 +1387,11 @@ namespace RapidLink.RuntimeSdk
                     {
                         IntPtr itemPtr = new IntPtr(itemsPtr.ToInt64() + (long)i * itemSize);
                         FNativeEventItem nativeItem = (FNativeEventItem)Marshal.PtrToStructure(itemPtr, typeof(FNativeEventItem));
-                        result.Add(new RuntimeEventItem(nativeItem.ClientId, fromNativeEnvelope(nativeItem.Envelope)));
+                        RuntimeEventItem managedItem = fromNativeEventItem(nativeItem);
+                        if (managedItem != null)
+                        {
+                            result.Add(managedItem);
+                        }
                     }
                 }
                 return result;
@@ -1612,6 +1604,28 @@ namespace RapidLink.RuntimeSdk
                 Marshal.Copy(native.Payload, envelope.Payload, 0, envelope.Payload.Length);
             }
             return envelope;
+        }
+
+        private static RuntimeEventItem fromNativeEventItem(FNativeEventItem native)
+        {
+            if (native.PayloadLen > int.MaxValue)
+            {
+                return null;
+            }
+            byte[] payload = new byte[(int)native.PayloadLen];
+            if (native.PayloadLen != 0 && native.Payload != IntPtr.Zero)
+            {
+                Marshal.Copy(native.Payload, payload, 0, payload.Length);
+            }
+            return new RuntimeEventItem(
+                native.ClientId,
+                native.Version,
+                native.Type,
+                (RuntimeEnvelopeCtrl)native.Ctrl,
+                native.Id,
+                native.Seq,
+                native.Flag,
+                payload);
         }
 
         private static RuntimeEnvelope decodeEnvelopePtr(IntPtr envelopePointer)

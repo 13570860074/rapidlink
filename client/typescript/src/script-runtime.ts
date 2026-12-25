@@ -4,21 +4,19 @@ import type { ConnectManager } from "@/connection/connect.manager";
 import {
     HOST_PORT_END,
     HOST_PORT_START,
-    normalizeDomain,
     parseHostsDiscoveryJson,
 } from "@/connection/host-discovery";
 import { EEventState, type EventManager } from "@/event/event.manager";
 import type { TaskManager } from "@/task/task.manager";
 import type { IRunHostApp, IRunHostAppsOptions } from "@/types/host";
 
-function buildLoopbackDiscoveryEndpoint(port: number, domain: string): string {
+function buildLoopbackDiscoveryEndpoint(port: number): string {
     const scheme = "ht" + "tp:";
-    return [scheme, "", `127.0.0.1:${port}`, ".rapidlink", "v1", `hosts?domain=${encodeURIComponent(domain)}`].join("/");
+    return [scheme, "", `127.0.0.1:${port}`, ".rapidlink", "v1", "hosts"].join("/");
 }
 
 async function probeSingleHostHttp(
     port: number,
-    domain: string,
     timeoutMs: number,
     externalController?: AbortController | null,
 ): Promise<Array<IRunHostApp> | null> {
@@ -29,7 +27,7 @@ async function probeSingleHostHttp(
         ? setTimeout(() => controller.abort(), timeoutMs)
         : null;
     try {
-        const resp = await fetch(buildLoopbackDiscoveryEndpoint(port, domain), {
+        const resp = await fetch(buildLoopbackDiscoveryEndpoint(port), {
             method: "GET",
             signal: controller?.signal,
         });
@@ -37,7 +35,7 @@ async function probeSingleHostHttp(
             return null;
         }
         const text = await resp.text();
-        return parseHostsDiscoveryJson(text, domain, true);
+        return parseHostsDiscoveryJson(text, true);
     } catch {
         return null;
     } finally {
@@ -53,14 +51,13 @@ async function probeSingleHostHttp(
  * 2. 若 12500 未开启或被第三方非 RapidLink 服务占用，则并发探测 12501..12529，首个响应 RAPIDLINK_V1 的宿主返回后立即中止其余探测。
  */
 async function discoverRemoteHostsViaHttp(
-    domain: string,
     timeoutMs: number,
 ): Promise<Array<IRunHostApp>> {
     if (typeof fetch !== "function") {
         return [];
     }
     const effectiveTimeout = Math.max(50, timeoutMs | 0);
-    const firstTry = await probeSingleHostHttp(HOST_PORT_START, domain, effectiveTimeout);
+    const firstTry = await probeSingleHostHttp(HOST_PORT_START, effectiveTimeout);
     if (firstTry !== null) {
         return firstTry;
     }
@@ -84,7 +81,7 @@ async function discoverRemoteHostsViaHttp(
             if (ctrl !== null) {
                 controllers.push(ctrl);
             }
-            void probeSingleHostHttp(port, domain, effectiveTimeout, ctrl).then((hosts) => {
+            void probeSingleHostHttp(port, effectiveTimeout, ctrl).then((hosts) => {
                 if (settled) {
                     return;
                 }
@@ -146,17 +143,16 @@ export class ScriptRuntime {
         this.m_application.destroy();
     }
 
-    /** 发现指定隔离域下当前在线宿主列表（合并同页/同进程 WASM 虚拟宿主与本机文件锁/宿主同端口 HTTP 发现结果） */
+    /** 发现当前在线宿主列表（合并同页/同进程 WASM 虚拟宿主与本机文件锁/宿主同端口 HTTP 发现结果） */
     runHostApps(func: (list: Array<IRunHostApp>) => void, options?: IRunHostAppsOptions): void {
-        const domain = normalizeDomain(options?.domain);
         const connectManager = this.m_application.connectManager();
-        const localApps: Array<IRunHostApp> = connectManager.localHostApps(domain);
+        const localApps: Array<IRunHostApp> = connectManager.localHostApps();
 
         // Node.js 原生环境：直接从本地文件锁宿主表零网络探测读取在线宿主列表
         if (typeof process !== "undefined" && Boolean(process.versions?.node)) {
-            const appsJson: string | null = connectManager.runHostAppsString(domain);
+            const appsJson: string | null = connectManager.runHostAppsString();
             if (appsJson !== null) {
-                const nativeApps = parseHostsDiscoveryJson(appsJson, domain, false) ?? [];
+                const nativeApps = parseHostsDiscoveryJson(appsJson, false) ?? [];
                 func([...localApps, ...nativeApps]);
                 return;
             }
@@ -170,7 +166,7 @@ export class ScriptRuntime {
 
         // 浏览器或无原生扩展环境：通过 12500..12529 宿主同端口 HTTP 发现接口获取在线宿主表
         const timeoutMs = options?.httpTimeoutMs ?? 350;
-        void discoverRemoteHostsViaHttp(domain, timeoutMs).then(
+        void discoverRemoteHostsViaHttp(timeoutMs).then(
             (remoteApps) => func([...localApps, ...remoteApps]),
             () => func([...localApps]),
         );

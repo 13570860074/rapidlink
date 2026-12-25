@@ -13,8 +13,8 @@ public:
 	RuntimeHostService(const RuntimeHostService &) = delete;
 	RuntimeHostService &operator=(const RuntimeHostService &) = delete;
 
-	/** 读取指定隔离域下的在线宿主 JSON 字符串 */
-	std::string readHostsJson(const std::string &domain = "default") const;
+	/** 读取本机在线宿主 JSON 字符串 */
+	std::string readHostsJson() const;
 };
 
 #endif

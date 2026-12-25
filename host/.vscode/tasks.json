@@ -1,0 +1,44 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "opencax:runtime:x64:build:release",
+            "type": "shell",
+            "command": "npm",
+            "args": [
+                "run",
+                "runtime:x64:build:release"
+            ],
+            "osx": {
+                "args": [
+                    "run",
+                    "runtime:macos:x86_64:build:release"
+                ]
+            },
+            "options": {
+                "cwd": "${workspaceFolder}/../.."
+            },
+            "group": "build",
+            "problemMatcher": [
+                "$msCompile"
+            ],
+            "detail": "Windows 使用 release-dll-x64；macOS 使用 release-dylib-macos-x86_64 构建 runtime"
+        },
+        {
+            "label": "opencax:runtime:macos:arm64:build:debug",
+            "type": "shell",
+            "command": "npm",
+            "args": [
+                "run",
+                "runtime:macos:arm64:build:debug"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}/../.."
+            },
+            "problemMatcher": [
+                "$gcc"
+            ],
+            "detail": "使用 runtime-module.cpp 构建 macOS arm64 Debug runtime 和调试宿主"
+        }
+    ]
+}

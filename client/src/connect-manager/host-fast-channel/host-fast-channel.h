@@ -115,8 +115,17 @@ private:
 	/** 主线程调度轮询入口 */
 	static void onPollDispatch(void *userData);
 
+	/** 主线程同步突发结束后的延迟休眠门控恢复入口 */
+	static void onSyncReArmDispatch(void *userData);
+
 	/** 向主线程投递一次加速通道轮询任务 */
 	void schedulePoll();
+
+	/** 向主线程投递一次延迟恢复休眠门控任务（同步突发期间保持 replyWaiting=0，退回事件循环后再恢复） */
+	void scheduleSyncReArm();
+
+	/** 同步突发退出到事件循环后恢复休眠门控并执行 Dekker 复查 */
+	void reArmAfterSyncBurst();
 
 	/** 主线程事件收割与突发续期轮询主循环（对标 runtime 侧 onPollTimer） */
 	void runDispatchLoop();
@@ -151,6 +160,12 @@ private:
 
 	/** 当前主线程 onPollDispatch 嵌套深度（>0 时跳过外层突发循环并推迟恢复休眠门控） */
 	uint32_t m_dispatchDepth = 0U;
+
+	/** 当前通道休眠门控位是否处于已武装（replyWaiting=1）状态，同步突发期间保持 false 消除逐次 SEQ_CST 栅栏 */
+	bool m_replyWaitingArmed = true;
+
+	/** 是否已向主线程事件循环投递过同步突发结束后的延迟恢复任务 */
+	bool m_syncReArmScheduled = false;
 
 	/** 复用的轮询客户端 ID 快照缓冲，避免自旋轮询反复堆分配 */
 	std::vector<uint32_t> m_pollClientIds;

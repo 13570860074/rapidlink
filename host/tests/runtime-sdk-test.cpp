@@ -158,7 +158,6 @@ static void checkOoHostLive()
     CHECK(!rt.isInSyncWait());
     CHECK(rt.boundPort() > 0);
 
-    CHECK(rt.setDomain("cpp-unit-domain"));
     CHECK(rt.setHostType("cpp-oo-host"));
     const uint8_t binaryMeta[] = {0x00, 0x7F, 0x80, 0xFE, 0xFF, 'R', 'L'};
     CHECK(rt.setHostData(binaryMeta, static_cast<uint32_t>(sizeof(binaryMeta))));
@@ -173,8 +172,6 @@ static void checkOoHostLive()
         if (hosts[i].hostPort == rt.boundPort() &&
             hosts[i].hostType != NULL &&
             std::strcmp(hosts[i].hostType, "cpp-oo-host") == 0 &&
-            hosts[i].domain != NULL &&
-            std::strcmp(hosts[i].domain, "cpp-unit-domain") == 0 &&
             hosts[i].hostDataLen == sizeof(binaryMeta) &&
             hosts[i].hostData != NULL &&
             std::memcmp(hosts[i].hostData, binaryMeta, sizeof(binaryMeta)) == 0)
@@ -186,12 +183,11 @@ static void checkOoHostLive()
     CHECK(foundSelf);
     rt.free(hosts);
 
-    // 清空自定义数据与恢复默认 domain
+    // 清空自定义数据
     CHECK(rt.setHostData(NULL, 0U));
     CHECK(!rt.setHostData(NULL, 4U));
     std::vector<uint8_t> oversized(300U * 1024U, 0x41U);
     CHECK(!rt.setHostData(oversized.data(), static_cast<uint32_t>(oversized.size())));
-    CHECK(rt.setDomain(NULL));
 
     CHECK(rt.on(runtime::RuntimeCallbacks{}) == 0U);
     CHECK(rt.onOpen(nullptr) == 0U);
@@ -288,7 +284,7 @@ int main(int argc, char **argv)
     CHECK(runtime_poll() == RUNTIME_SDK_FALSE);
     CHECK(runtime_run() == RUNTIME_SDK_FALSE);
 
-    /** 1. EXTERNAL 模式：支持 onWakeup、domain、hostData 与动态端口绑定 */
+    /** 1. EXTERNAL 模式：支持 onWakeup、hostData 与动态端口绑定 */
     std::atomic<int> wakeupCount(0);
     const char *initMeta = "{\"doc\":\"part-01.step\"}";
     runtime_init_options_t externalInit = {};
@@ -299,7 +295,6 @@ int main(int argc, char **argv)
         static_cast<std::atomic<int> *>(ud)->fetch_add(1, std::memory_order_relaxed);
     };
     externalInit.wakeupUserData = &wakeupCount;
-    externalInit.domain = "ext-test-domain";
     externalInit.hostData = reinterpret_cast<const uint8_t *>(initMeta);
     externalInit.hostDataLen = static_cast<uint32_t>(std::strlen(initMeta));
     CHECK(runtime_init_ex(&externalInit) == RUNTIME_SDK_TRUE);

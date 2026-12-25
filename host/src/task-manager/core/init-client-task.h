@@ -2,65 +2,70 @@
 #define FINIT_CLIENT_TASK_H
 
 #include "task-manager/task.h"
+#include <string>
 
 namespace runtime
 {
 
-/**
- * 客户端初始化握手任务（0xFFFF0002）：
- * 校验客户端连入后发来的首帧标准 UTF-8 JSON 握手包（如 {"protocol":"rapidlink","version":1}）。
- */
-class FInitClientTask : public FTask
-{
-public:
-    static const uint32_t kFlag = 0xFFFF0002U;
-
-    uint32_t flag() const override
+    /**
+     * 客户端初始化握手任务（0xFFFF0002）：
+     * 客户端连入后发来的首帧标准 UTF-8 JSON 握手包（如 {"protocol":"rapidlink","version":1}）。
+     */
+    class FInitClientTask : public FTask
     {
-        return kFlag;
-    }
+    public:
+        static const uint32_t kFlag = 0xFFFF0002U;
 
-    void implement(uint32_t /*clientId*/, envelope_t * /*envelope*/) override
-    {
-    }
+        std::string protocol = "rapidlink";
+        uint32_t version = 1U;
 
-    static inline std::vector<uint8_t> encode()
-    {
-        rapidjson::Document doc;
-        doc.SetObject();
-        rapidjson::Document::AllocatorType &alloc = doc.GetAllocator();
-        doc.AddMember("protocol", std::string("rapidlink"), alloc);
-        doc.AddMember("version", 1U, alloc);
-        return stringifyJson(doc);
-    }
-
-    static inline bool decode(const uint8_t *data, uint32_t len)
-    {
-        rapidjson::Document doc;
-        if (!parseJsonObject(data, len, doc, false))
+        uint32_t flag() const override
         {
-            return false;
+            return kFlag;
         }
-        if (doc.HasMember("protocol"))
-        {
-            if (!doc["protocol"].IsString())
-            {
-                return false;
-            }
-            const std::string proto(doc["protocol"].GetString(), doc["protocol"].GetStringLength());
-            if (proto != "rapidlink")
-            {
-                return false;
-            }
-        }
-        return true;
-    }
 
-    static inline bool verify(const envelope_t &envelope)
-    {
-        return envelope.flag == kFlag && decode(envelope.payload, envelope.payloadLen);
-    }
-};
+        bool read(const rapidjson::Value::ConstObject &obj) override
+        {
+            if (obj.HasMember("protocol"))
+            {
+                if (!obj["protocol"].IsString())
+                {
+                    return false;
+                }
+                this->protocol.assign(obj["protocol"].GetString(), obj["protocol"].GetStringLength());
+                if (this->protocol != "rapidlink")
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                this->protocol = "rapidlink";
+            }
+
+            if (obj.HasMember("version"))
+            {
+                if (!obj["version"].IsUint())
+                {
+                    return false;
+                }
+                this->version = obj["version"].GetUint();
+            }
+            else
+            {
+                this->version = 1U;
+            }
+            return true;
+        }
+
+        void write(rapidjson::Writer<rapidjson::StringBuffer> &writer) const override
+        {
+            writer.Key("protocol");
+            writer.String(this->protocol.c_str(), static_cast<rapidjson::SizeType>(this->protocol.size()));
+            writer.Key("version");
+            writer.Uint(this->version);
+        }
+    };
 
 } // namespace runtime
 

@@ -572,3 +572,45 @@ int32_t TaskManager::sendSyncInto(
 	}
 	return -static_cast<int32_t>(wait.outLen);
 }
+
+int32_t TaskManager::sendSyncFast(
+	uint32_t clientId, const uint8_t *data, uint32_t len,
+	uint64_t taskId, uint32_t frameVersion,
+	uint8_t *replyBuf, uint32_t replyCap, std::vector<uint8_t> &overflowOut)
+{
+	overflowOut.clear();
+	if (this->isMainThread() == false || data == nullptr || len < 32U || taskId == 0ULL)
+	{
+		return 0;
+	}
+	const uint32_t version = this->envelopeVersion(clientId);
+	if (version == 0U)
+	{
+		return 0;
+	}
+
+	SyncWaitGateGuard syncGate(!this->isWaitingSync());
+	FSyncWait wait = {};
+	wait.clientId = clientId;
+	wait.taskId = taskId;
+	wait.seq = 0ULL;
+	wait.outBuf = replyBuf;
+	wait.outCap = replyCap;
+	wait.outReply = &overflowOut;
+	this->m_syncWaits.push_back(&wait);
+
+	if (this->sendRaw(clientId, version, frameVersion, data, len) == false)
+	{
+		this->m_syncWaits.pop_back();
+		return 0;
+	}
+	if (!this->sync(wait) || wait.outLen == 0U)
+	{
+		return 0;
+	}
+	if (wait.outLen <= replyCap && overflowOut.empty())
+	{
+		return static_cast<int32_t>(wait.outLen);
+	}
+	return -static_cast<int32_t>(wait.outLen);
+}

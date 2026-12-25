@@ -8,9 +8,9 @@
 ## 宿主发现与传输机制
 
 1. **多环境零副作用宿主发现（`runHostApps` / `runHostAppsAsync`）**：
-   - **Node.js / 原生进程**：通过 `3rdparty/utils/FHostRegistry.h` 直接扫描 `<temp>/rapidlink/<domain>/hosts/*.json` 并校验 OS 文件句柄存活锁，零网络端口探测，自动清扫异常崩溃进程遗留文件；
-   - **浏览器 Web 前端**：通过宿主 `12500..12529` 同端口 HTTP 发现接口（`GET /.rapidlink/v1/hosts?domain=<domain>`）获取在线宿主列表（含 `hostData` 元数据），优先请求首端口 `12500`，若被第三方程序占用则自动从后续在线宿主同端口 HTTP 获取完整列表，全程绝不触发宿主侧伪 WebSocket 连接；
-   - **WASM 同页虚拟宿主**：自动合并 `registerLocalHost` 注册的 `100001+` 虚拟端口宿主，并支持 Worker 侧动态更新 `domain` 与 `hostData`。
+   - **Node.js / 原生进程**：通过 `3rdparty/utils/FHostRegistry.h` 直接扫描 `<temp>/rapidlink/hosts/*.json` 并校验 OS 文件句柄存活锁，零网络端口探测，自动清扫异常崩溃进程遗留文件；
+   - **浏览器 Web 前端**：通过宿主 `12500..12529` 同端口 HTTP 发现接口（`GET /.rapidlink/v1/hosts`）获取在线宿主列表（含 `hostData` 元数据），优先请求首端口 `12500`，若被第三方程序占用则自动从后续在线宿主同端口 HTTP 获取完整列表，全程绝不触发宿主侧伪 WebSocket 连接；
+   - **WASM 同页虚拟宿主**：自动合并 `registerLocalHost` 注册的 `100001+` 虚拟端口宿主，并支持 Worker 侧动态更新 `hostType` 与 `hostData`。
 2. **透明 64MB Fast Track 共享内存加速**：
    - 原生客户端在 WebSocket 完成标准 JSON 控制握手后，自动通过 `CreateFastChannelTask`（`0xFFFF0005`）协商升级至每连接独占共享内存通道（单分片 `1 MiB`，最大重组 `64 MiB`），支持 `sendAsync` 异步请求与 `sendRequestSync` 零拷贝同步调用；超时或纯浏览器环境下自动走 WebSocket 通道。
 

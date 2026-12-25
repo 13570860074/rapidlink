@@ -52,7 +52,6 @@ function decodeHostWireInfo(payload) {
         processId: doc.processId ?? 0,
         envelopeProtoVersion: doc.envelopeProtoVersion ?? 1,
         hostType: doc.hostType ?? "",
-        domain: doc.domain ?? "default",
         hostData,
     };
 }
@@ -359,14 +358,13 @@ test("RuntimeHost 循环端口探测、本地锁文件宿主表、同端口 HTTP
     const id2 = secondHost.onOpen((cid) => openedSecond.push(cid));
     assert.ok(id1 > 0 && id2 > 0 && id1 !== id2);
 
-    const domain = `ts-dom-${process.pid}`;
     const hostType = `ts-host-${process.pid}`;
     const initialMeta = JSON.stringify({ scene: "wing-spar.cad", pid: process.pid });
-    assert.equal(runtime.init({ hostType, domain, hostData: initialMeta }), true);
+    assert.equal(runtime.init({ hostType, hostData: initialMeta }), true);
 
     const boundPort = runtime.boundPort();
     assert.ok(boundPort > 0);
-    const lockFilePath = path.join(TEST_RUNTIME_DIR, domain, "hosts", `${process.pid}-${boundPort}.json`);
+    const lockFilePath = path.join(TEST_RUNTIME_DIR, "hosts", `${process.pid}-${boundPort}.json`);
     assert.equal(fs.existsSync(lockFilePath), true);
 
     // 验证宿主互发现 listHosts() 与动态更新二进制 hostData
@@ -374,7 +372,6 @@ test("RuntimeHost 循环端口探测、本地锁文件宿主表、同端口 HTTP
     assert.equal(hosts1.length, 1);
     assert.equal(hosts1[0].hostPort, boundPort);
     assert.equal(hosts1[0].hostType, hostType);
-    assert.equal(hosts1[0].domain, domain);
     assert.equal(Buffer.from(hosts1[0].hostData).toString("utf8"), initialMeta);
 
     const updatedBinaryMeta = new Uint8Array([0x00, 0x42, 0xff, 0x10]);
@@ -388,7 +385,6 @@ test("RuntimeHost 循环端口探测、本地锁文件宿主表、同端口 HTTP
     assert.equal(httpResp.status, 200);
     assert.equal(httpResp.headers["access-control-allow-private-network"], "true");
     assert.equal(httpResp.json.magic, "RAPIDLINK_V1");
-    assert.equal(httpResp.json.domain, domain);
     assert.equal(httpResp.json.hosts.length, 1);
     assert.equal(httpResp.json.hosts[0].hostPort, boundPort);
     assert.equal(httpResp.json.hosts[0].hostDataEncoding, "base64");
@@ -402,7 +398,6 @@ test("RuntimeHost 循环端口探测、本地锁文件宿主表、同端口 HTTP
         const wireInfo = decodeHostWireInfo(initEnv.payload);
         assert.equal(wireInfo.hostPort, boundPort);
         assert.equal(wireInfo.hostType, hostType);
-        assert.equal(wireInfo.domain, domain);
         assert.deepEqual(Array.from(wireInfo.hostData), [0x00, 0x42, 0xff, 0x10]);
 
         peer.sendBinary(
@@ -541,7 +536,10 @@ test("RuntimeHost 循环端口探测、本地锁文件宿主表、同端口 HTTP
         }
         const snaps = runtime.eventEnvelopes(777);
         assert.equal(snaps.length, 1);
-        assert.deepEqual(Array.from(snaps[0].envelope.payload), [0xaa]);
+        assert.equal(snaps[0].clientId, clientId);
+        assert.equal(snaps[0].id, 501);
+        assert.equal(snaps[0].flag, 777);
+        assert.deepEqual(Array.from(snaps[0].payload), [0xaa]);
 
         assert.equal(runtime.event({ clientId, eventId: 501, payload: new Uint8Array([0xbb]) }), true);
         const ev1 = unpackEnvelope(await peer.nextFrame());

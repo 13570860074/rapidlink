@@ -19,7 +19,6 @@ namespace
 {
     /** 初始化前缓存的宿主配置（仅主线程访问） */
     std::string g_hostType;
-    std::string g_domain = "default";
     std::vector<uint8_t> g_hostData;
 
     /** 统一监听器条目（析构时自动触发 onDispose，保证重入派发期间 userData 始终有效） */
@@ -100,7 +99,6 @@ runtime_sdk_bool_t runtime_init_ex(const runtime_init_options_t *options)
     normalized.size = static_cast<uint32_t>(sizeof(normalized));
     normalized.dispatchMode = RUNTIME_DISPATCH_PLATFORM;
 
-    bool hasDomainOption = false;
     bool hasHostDataOption = false;
     if (options != NULL)
     {
@@ -111,7 +109,6 @@ runtime_sdk_bool_t runtime_init_ex(const runtime_init_options_t *options)
         const size_t copyBytes = std::min(static_cast<size_t>(options->size), sizeof(runtime_init_options_t));
         std::memcpy(&normalized, options, copyBytes);
         normalized.size = static_cast<uint32_t>(sizeof(normalized));
-        hasDomainOption = (options->size >= offsetof(runtime_init_options_t, domain) + sizeof(normalized.domain));
         hasHostDataOption = (options->size >= offsetof(runtime_init_options_t, hostDataLen) + sizeof(normalized.hostDataLen));
     }
 
@@ -128,14 +125,9 @@ runtime_sdk_bool_t runtime_init_ex(const runtime_init_options_t *options)
     if (pApplication != NULL)
     {
         FThreadDispatchService *dispatch = pApplication->systemManager()->threadDispatchService();
-        if (options != NULL && (dispatch == NULL || dispatch->mode() != normalized.dispatchMode))
+        if (options != NULL && dispatch->mode() != normalized.dispatchMode)
         {
             return RUNTIME_SDK_FALSE;
-        }
-        if (hasDomainOption && normalized.domain != NULL)
-        {
-            g_domain = rapidlink::normalizeDomain(normalized.domain);
-            pApplication->hostManager()->setDomain(g_domain.c_str());
         }
         if (normalized.hostType != NULL && normalized.hostType[0] != '\0')
         {
@@ -162,10 +154,6 @@ runtime_sdk_bool_t runtime_init_ex(const runtime_init_options_t *options)
     {
         g_hostType = normalized.hostType;
     }
-    if (hasDomainOption && normalized.domain != NULL)
-    {
-        g_domain = rapidlink::normalizeDomain(normalized.domain);
-    }
     if (hasHostDataOption && normalized.hostData != NULL && normalized.hostDataLen > 0U)
     {
         g_hostData.assign(normalized.hostData, normalized.hostData + normalized.hostDataLen);
@@ -181,7 +169,15 @@ runtime_sdk_bool_t runtime_init_ex(const runtime_init_options_t *options)
 
     try
     {
-        pApplication = new FApplication(dispatchConfig, g_hostType, g_domain, g_hostData);
+        pApplication = new FApplication(dispatchConfig);
+        if (!g_hostType.empty())
+        {
+            pApplication->hostManager()->setHostType(g_hostType.c_str());
+        }
+        if (!g_hostData.empty())
+        {
+            pApplication->hostManager()->setHostData(g_hostData.data(), static_cast<uint32_t>(g_hostData.size()));
+        }
         pApplication->onInit();
         return RUNTIME_SDK_TRUE;
     }
@@ -215,16 +211,6 @@ runtime_sdk_bool_t runtime_set_host_type(const char *hostType)
     return RUNTIME_SDK_TRUE;
 }
 
-runtime_sdk_bool_t runtime_set_domain(const char *domain)
-{
-    g_domain = rapidlink::normalizeDomain(domain == NULL ? "" : domain);
-    if (pApplication != NULL)
-    {
-        pApplication->hostManager()->setDomain(g_domain.c_str());
-    }
-    return RUNTIME_SDK_TRUE;
-}
-
 runtime_sdk_bool_t runtime_set_host_data(const uint8_t *data, uint32_t dataLen)
 {
     if (dataLen > rapidlink::kMaxHostDataSize || (dataLen > 0U && data == NULL))
@@ -248,8 +234,7 @@ runtime_sdk_bool_t runtime_set_host_data(const uint8_t *data, uint32_t dataLen)
 
 int32_t runtime_get_bound_port(void)
 {
-    if (pApplication == NULL || pApplication->connectManager() == NULL ||
-        pApplication->connectManager()->hostConnectService() == NULL)
+    if (pApplication == NULL)
     {
         return 0;
     }
@@ -275,9 +260,9 @@ runtime_sdk_bool_t runtime_list_hosts(runtime_host_info_t **outHosts, uint32_t *
     return RUNTIME_SDK_TRUE;
 #else
     const std::vector<rapidlink::HostRecord> records =
-        (pApplication != NULL && pApplication->hostManager() != NULL && pApplication->hostManager()->runtimeHostService() != NULL)
-            ? pApplication->hostManager()->runtimeHostService()->listHosts()
-            : FRuntimeHostService::listHosts(g_domain);
+        (pApplication != NULL)
+            ? pApplication->hostManager()->listHosts()
+            : FRuntimeHostService::listHosts();
     if (records.empty())
     {
         return RUNTIME_SDK_TRUE;
@@ -287,7 +272,6 @@ runtime_sdk_bool_t runtime_list_hosts(runtime_host_info_t **outHosts, uint32_t *
     for (size_t i = 0U; i < records.size(); ++i)
     {
         totalBytes += records[i].hostType.size() + 1U;
-        totalBytes += records[i].domain.size() + 1U;
         totalBytes += records[i].hostData.size();
     }
 
@@ -318,15 +302,6 @@ runtime_sdk_bool_t runtime_list_hosts(runtime_host_info_t **outHosts, uint32_t *
         items[i].hostType = typeDst;
         cursor += rec.hostType.size() + 1U;
 
-        char *domDst = reinterpret_cast<char *>(cursor);
-        if (!rec.domain.empty())
-        {
-            std::memcpy(domDst, rec.domain.data(), rec.domain.size());
-        }
-        domDst[rec.domain.size()] = '\0';
-        items[i].domain = domDst;
-        cursor += rec.domain.size() + 1U;
-
         if (!rec.hostData.empty())
         {
             std::memcpy(cursor, rec.hostData.data(), rec.hostData.size());
@@ -356,7 +331,6 @@ void runtime_destroy(void)
         pApplication = NULL;
     }
     g_hostType.clear();
-    g_domain = "default";
     g_hostData.clear();
     oldListeners.reset();
 }
@@ -368,7 +342,7 @@ runtime_sdk_bool_t runtime_poll(void)
         return RUNTIME_SDK_FALSE;
     }
     FThreadDispatchService *dispatch = pApplication->systemManager()->threadDispatchService();
-    if (dispatch == NULL || dispatch->mode() != RUNTIME_DISPATCH_EXTERNAL || !dispatch->isOwnerThread())
+    if (dispatch->mode() != RUNTIME_DISPATCH_EXTERNAL || !dispatch->isOwnerThread())
     {
         return RUNTIME_SDK_FALSE;
     }
@@ -404,7 +378,7 @@ runtime_sdk_bool_t runtime_run(void)
         return RUNTIME_SDK_FALSE;
     }
     FThreadDispatchService *dispatch = pApplication->systemManager()->threadDispatchService();
-    if (dispatch == NULL || !dispatch->beginRun())
+    if (!dispatch->beginRun())
     {
         return RUNTIME_SDK_FALSE;
     }
@@ -677,7 +651,7 @@ runtime_sdk_bool_t runtime_async_task(const runtime_task_options_t *options, con
 
 runtime_sdk_bool_t runtime_is_in_sync_wait(void)
 {
-    if (pApplication == NULL || pApplication->taskManager() == NULL)
+    if (pApplication == NULL)
     {
         return RUNTIME_SDK_FALSE;
     }

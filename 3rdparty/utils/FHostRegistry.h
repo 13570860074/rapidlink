@@ -40,7 +40,6 @@ struct HostRecord
     uint32_t processId = 0U;
     uint32_t envelopeProtoVersion = 1U;
     std::string hostType;
-    std::string domain = "default";
     std::vector<uint8_t> hostData;
 };
 
@@ -247,8 +246,6 @@ namespace detail
         out += std::to_string(rec.processId);
         out += ",\"envelopeProtoVersion\":";
         out += std::to_string(rec.envelopeProtoVersion);
-        out += ",\"domain\":";
-        appendJsonEscaped(out, rec.domain.data(), rec.domain.size());
         if (!rec.hostData.empty())
         {
             if (isValidPrintableUtf8(rec.hostData))
@@ -494,10 +491,6 @@ namespace detail
             {
                 if (!parseJsonString(raw, i, out.hostType)) return false;
             }
-            else if (key == "domain")
-            {
-                if (!parseJsonString(raw, i, out.domain)) return false;
-            }
             else if (key == "hostData")
             {
                 if (!parseJsonString(raw, i, hostDataRaw)) return false;
@@ -528,10 +521,6 @@ namespace detail
         if (!hasPort || !hasPid)
         {
             return false;
-        }
-        if (out.domain.empty())
-        {
-            out.domain = "default";
         }
         if (!hostDataRaw.empty())
         {
@@ -660,43 +649,13 @@ namespace detail
     }
 } // namespace detail
 
-/** 归一化 domain 名称（空串归一为 "default"，过滤路径危险字符，最长 64 字符） */
-inline std::string normalizeDomain(const std::string &domain)
-{
-    std::string out;
-    out.reserve(domain.size());
-    for (size_t i = 0U; i < domain.size() && out.size() < 64U; ++i)
-    {
-        const char c = domain[i];
-        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.')
-        {
-            out.push_back(c);
-        }
-        else
-        {
-            out.push_back('_');
-        }
-    }
-    while (!out.empty() && out.front() == '.')
-    {
-        out.erase(out.begin());
-    }
-    if (out.empty())
-    {
-        return "default";
-    }
-    return out;
-}
-
 /** 宿主默认监听端口区间（12500..12529，每条 WebSocket 均在同端口提供对应 HTTP 能力） */
 static const uint16_t kHostPortStart = 12500U;
 static const uint16_t kHostPortEnd = 12529U;
 
-/** 解析当前操作系统用户与指定 domain 对应的本地宿主表目录路径 */
-inline std::string resolveHostsDirectory(const std::string &domain)
+/** 解析当前操作系统用户对应的本地宿主表目录路径 */
+inline std::string resolveHostsDirectory()
 {
-    const std::string norm = normalizeDomain(domain);
     const char *envOverride = std::getenv("RAPIDLINK_RUNTIME_DIR");
     if (envOverride != NULL && envOverride[0] != '\0')
     {
@@ -706,9 +665,9 @@ inline std::string resolveHostsDirectory(const std::string &domain)
             base.pop_back();
         }
 #ifdef _WIN32
-        return base + "\\" + norm + "\\hosts";
+        return base + "\\hosts";
 #else
-        return base + "/" + norm + "/hosts";
+        return base + "/hosts";
 #endif
     }
 
@@ -720,7 +679,7 @@ inline std::string resolveHostsDirectory(const std::string &domain)
     {
         base.pop_back();
     }
-    return base + "\\rapidlink\\" + norm + "\\hosts";
+    return base + "\\rapidlink\\hosts";
 #else
     const unsigned long uid = static_cast<unsigned long>(::geteuid());
     std::string root;
@@ -733,7 +692,7 @@ inline std::string resolveHostsDirectory(const std::string &domain)
         {
             root = std::string(xdg);
             while (root.size() > 1U && root.back() == '/') root.pop_back();
-            return root + "/rapidlink/" + norm + "/hosts";
+            return root + "/rapidlink/hosts";
         }
     }
 #endif
@@ -747,16 +706,15 @@ inline std::string resolveHostsDirectory(const std::string &domain)
     {
         root = "/tmp";
     }
-    return root + "/rapidlink-" + std::to_string(uid) + "/" + norm + "/hosts";
+    return root + "/rapidlink-" + std::to_string(uid) + "/hosts";
 #endif
 }
 
-/** 枚举指定 domain 下所有存活宿主（自动通过句柄锁探测清理崩溃残留的死文件） */
-inline std::vector<HostRecord> listLiveHosts(const std::string &domain = "default")
+/** 枚举本机所有存活宿主（自动通过句柄锁探测清理崩溃残留的死文件） */
+inline std::vector<HostRecord> listLiveHosts()
 {
     std::vector<HostRecord> records;
-    const std::string norm = normalizeDomain(domain);
-    const std::string dirPath = resolveHostsDirectory(norm);
+    const std::string dirPath = resolveHostsDirectory();
 
 #ifdef _WIN32
     const std::wstring pattern = detail::utf8ToWide(dirPath + "\\*.json");
@@ -935,11 +893,10 @@ inline std::vector<HostRecord> listLiveHosts(const std::string &domain = "defaul
     return records;
 }
 
-/** 读取指定 domain 下所有存活宿主并编码为 JSON 字符串（含 hosts 与兼容 apps 字段） */
-inline std::string readLiveHostsJson(const std::string &domain = "default")
+/** 读取本机所有存活宿主并编码为 JSON 字符串 */
+inline std::string readLiveHostsJson()
 {
-    const std::string norm = normalizeDomain(domain);
-    const std::vector<HostRecord> hosts = listLiveHosts(norm);
+    const std::vector<HostRecord> hosts = listLiveHosts();
 
     std::string itemsJson;
     for (size_t i = 0U; i < hosts.size(); ++i)
@@ -952,10 +909,8 @@ inline std::string readLiveHostsJson(const std::string &domain = "default")
     }
 
     std::string out;
-    out.reserve(128U + itemsJson.size() * 2U);
-    out += "{\"magic\":\"RAPIDLINK_V1\",\"domain\":";
-    detail::appendJsonEscaped(out, norm.data(), norm.size());
-    out += ",\"hosts\":[";
+    out.reserve(64U + itemsJson.size());
+    out += "{\"magic\":\"RAPIDLINK_V1\",\"hosts\":[";
     out += itemsJson;
     out += "]}";
     return out;
@@ -963,15 +918,14 @@ inline std::string readLiveHostsJson(const std::string &domain = "default")
 
 /**
  * 宿主侧单实例注册表写入器：
- * 在 <temp>/rapidlink/<domain>/hosts/<pid>-<port>.json 上创建并持有操作系统文件句柄锁，
- * 支持运行期动态更新 hostType、domain 与自定义 hostData，析构或进程崩溃时自动释放锁。
+ * 在 <temp>/rapidlink/hosts/<pid>-<port>.json 上创建并持有操作系统文件句柄锁，
+ * 支持运行期动态更新 hostType 与自定义 hostData，析构或进程崩溃时自动释放锁。
  */
 class HostRegistryWriter
 {
 public:
     HostRegistryWriter()
-        : m_domain("default"),
-          m_port(0),
+        : m_port(0),
           m_envelopeVersion(1U),
           m_activePort(0)
 #ifdef _WIN32
@@ -991,19 +945,6 @@ public:
 
     HostRegistryWriter(const HostRegistryWriter &) = delete;
     HostRegistryWriter &operator=(const HostRegistryWriter &) = delete;
-
-    void setDomain(const std::string &domain)
-    {
-        std::lock_guard<std::mutex> lock(this->m_mutex);
-        this->m_domain = normalizeDomain(domain);
-        this->syncLocked();
-    }
-
-    std::string domain() const
-    {
-        std::lock_guard<std::mutex> lock(this->m_mutex);
-        return this->m_domain;
-    }
 
     void setHostType(const std::string &hostType)
     {
@@ -1084,19 +1025,18 @@ private:
             return false;
         }
 
-        const std::string targetDomain = normalizeDomain(this->m_domain);
         const bool needReopen =
 #ifdef _WIN32
             (this->m_handle == INVALID_HANDLE_VALUE)
 #else
             (this->m_fd < 0)
 #endif
-            || (this->m_activeDomain != targetDomain) || (this->m_activePort != this->m_port);
+            || (this->m_activePort != this->m_port);
 
         if (needReopen)
         {
             this->closeFileLocked(true);
-            const std::string dirPath = resolveHostsDirectory(targetDomain);
+            const std::string dirPath = resolveHostsDirectory();
             const uint32_t pid = detail::currentProcessId();
             const std::string fileName = std::to_string(pid) + "-" + std::to_string(this->m_port) + ".json";
 #ifdef _WIN32
@@ -1108,7 +1048,6 @@ private:
             {
                 return false;
             }
-            this->m_activeDomain = targetDomain;
             this->m_activePort = this->m_port;
             this->m_filePath = fullPath;
         }
@@ -1118,7 +1057,6 @@ private:
         rec.hostType = this->m_hostType;
         rec.processId = detail::currentProcessId();
         rec.envelopeProtoVersion = this->m_envelopeVersion;
-        rec.domain = targetDomain;
         rec.hostData = this->m_hostData;
 
         const std::string json = detail::serializeHostRecordJson(rec) + "\n";
@@ -1236,19 +1174,16 @@ private:
         }
 #endif
         this->m_filePath.clear();
-        this->m_activeDomain.clear();
         this->m_activePort = 0;
     }
 
 private:
     mutable std::mutex m_mutex;
-    std::string m_domain;
     std::string m_hostType;
     int32_t m_port;
     uint32_t m_envelopeVersion;
     std::vector<uint8_t> m_hostData;
 
-    std::string m_activeDomain;
     int32_t m_activePort;
     std::string m_filePath;
 #ifdef _WIN32

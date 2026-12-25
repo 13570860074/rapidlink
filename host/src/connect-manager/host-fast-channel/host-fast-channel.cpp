@@ -1,7 +1,7 @@
 #include "host-fast-channel.h"
 #include "application/application.h"
+#include "event-manager/event-manager.h"
 #include "system-manager/system-manager.h"
-#include "task-manager/task-manager.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -160,18 +160,7 @@ namespace runtime
 			{
 				break;
 			}
-			if (pApplication != NULL)
-			{
-				if (pApplication->taskManager() != NULL && pApplication->taskManager()->isInSyncWait())
-				{
-					pApplication->taskManager()->notifySyncWaiters();
-				}
-				if (pApplication->systemManager() != NULL &&
-					pApplication->systemManager()->threadDispatchService() != NULL)
-				{
-					pApplication->systemManager()->threadDispatchService()->post(onPollTimer, this);
-				}
-			}
+			pApplication->systemManager()->threadDispatchService()->post(onPollTimer, this);
 		} });
 
 		{
@@ -239,11 +228,7 @@ namespace runtime
 			client->transport->cancelSends();
 			client->transport->wakeRequestWaiter();
 		}
-		if (pApplication != NULL && pApplication->systemManager() != NULL &&
-			pApplication->systemManager()->threadDispatchService() != NULL)
-		{
-			pApplication->systemManager()->threadDispatchService()->post(onPollTimer, this);
-		}
+		pApplication->systemManager()->threadDispatchService()->post(onPollTimer, this);
 	}
 
 	FHostFastChannel::SendResult FHostFastChannel::trySend(unsigned int clientId, const uint8_t *data, uint32_t len)
@@ -300,10 +285,11 @@ namespace runtime
 		{
 			return;
 		}
-		if (pApplication != NULL && pApplication->taskManager() != NULL)
-		{
-			pApplication->taskManager()->onClientMessage(client.clientId, data, len);
-		}
+		pApplication->eventManager()->_emit(
+			EEventType::kConnect_RecvMsg,
+			static_cast<uint32_t>(client.clientId),
+			static_cast<const uint8_t *>(data),
+			static_cast<uint32_t>(len));
 	}
 
 	bool FHostFastChannel::poll()
@@ -418,18 +404,7 @@ namespace runtime
 	{
 		if (this->m_pollTimerDepth == 0U && this->setClientsRequestWaiting(true))
 		{
-			if (pApplication != NULL)
-			{
-				if (pApplication->taskManager() != NULL && pApplication->taskManager()->isInSyncWait())
-				{
-					pApplication->taskManager()->notifySyncWaiters();
-				}
-				if (pApplication->systemManager() != NULL &&
-					pApplication->systemManager()->threadDispatchService() != NULL)
-				{
-					pApplication->systemManager()->threadDispatchService()->post(onPollTimer, this);
-				}
-			}
+			pApplication->systemManager()->threadDispatchService()->post(onPollTimer, this);
 		}
 	}
 
@@ -560,17 +535,13 @@ namespace runtime
 	void FHostFastChannel::onRecvBinaryMsg(void *userData, const uint8_t *data, uint32_t len)
 	{
 		FHostFastChannelClient *pointer = static_cast<FHostFastChannelClient *>(userData);
-		if (pointer != NULL && pointer->service != NULL)
-		{
-			pointer->service->handleSharedMemoryMessage(*pointer, data, len);
-		}
+		pointer->service->handleSharedMemoryMessage(*pointer, data, len);
 	}
 
 	void FHostFastChannel::close()
 	{
 		this->m_closing.store(true, std::memory_order_release);
-		if (this->m_pollTimerId != 0U && pApplication != NULL && pApplication->systemManager() != NULL &&
-			pApplication->systemManager()->timehubService() != NULL)
+		if (this->m_pollTimerId != 0U)
 		{
 			pApplication->systemManager()->timehubService()->clearInterval(this->m_pollTimerId);
 			this->m_pollTimerId = 0U;

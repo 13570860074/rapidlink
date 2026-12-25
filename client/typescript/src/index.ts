@@ -16,7 +16,6 @@ export {
     coerceHostDataBytes,
     decodeBase64Bytes,
     decodeJsonHostRecord,
-    normalizeDomain,
     parseHostsDiscoveryJson,
 } from "./connection/host-discovery";
 export {

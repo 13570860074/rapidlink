@@ -60,7 +60,6 @@ class InitOptions:
     dispatch_mode: int = int(DispatchMode.PLATFORM)
     host_type: object = None
     on_wakeup: object = None
-    domain: object = None
     host_data: object = None
 
 
@@ -71,7 +70,6 @@ class HostInfo:
     process_id: int
     envelope_proto_version: int = ENVELOPE_VERSION
     host_type: str = ""
-    domain: str = "default"
     host_data: bytes = b""
 
     def __post_init__(self):
@@ -182,9 +180,23 @@ class EventOptions:
 
 @dataclass(frozen=True)
 class EventItem:
-    """查询到的单条活跃事件订阅快照（客户端 ID + 订阅时的 OPEN 信封）。"""
+    """查询到的单条活跃事件订阅快照（对齐 runtime_event_item_t）。"""
     client_id: int
-    envelope: Envelope
+    id: int
+    type: int = MESSAGE_EVENT
+    ctrl: int = int(EnvelopeCtrl.OPEN)
+    flag: int = 0
+    payload: bytes = b""
+    version: int = ENVELOPE_VERSION
+    seq: int = 0
+
+    def __post_init__(self):
+        object.__setattr__(self, "payload", bytes(self.payload))
+
+    @property
+    def payload_len(self):
+        """返回订阅参数载荷字节长度。"""
+        return len(self.payload)
 
 
 @dataclass(frozen=True)
@@ -254,7 +266,14 @@ class _NativeEventItem(ctypes.Structure):
     _pack_ = 8
     _fields_ = [
         ("clientId", c_uint32),
-        ("envelope", _NativeEnvelope),
+        ("version", c_uint32),
+        ("type", c_uint16),
+        ("ctrl", c_uint16),
+        ("id", c_uint64),
+        ("seq", c_uint64),
+        ("flag", c_uint32),
+        ("payloadLen", c_uint32),
+        ("payload", POINTER(c_uint8)),
     ]
 
 
@@ -266,7 +285,6 @@ class _NativeInitOptions(ctypes.Structure):
         ("hostType", c_char_p),
         ("onWakeup", c_void_p),
         ("wakeupUserData", c_void_p),
-        ("domain", c_char_p),
         ("hostData", POINTER(c_uint8)),
         ("hostDataLen", c_uint32),
         ("reserved", c_uint32),
@@ -281,7 +299,6 @@ class _NativeHostInfo(ctypes.Structure):
         ("envelopeProtoVersion", c_uint32),
         ("hostDataLen", c_uint32),
         ("hostType", c_char_p),
-        ("domain", c_char_p),
         ("hostData", POINTER(c_uint8)),
     ]
 
@@ -335,7 +352,7 @@ class RuntimeHost:
     """RapidLink Runtime 宿主侧 Python 封装（与 C++ / TypeScript / C# RuntimeHost 一一对应）。"""
 
     def __init__(self, path):
-        """按绝对路径加载 Runtime 动态库，绑定全部 31 个 C ABI 导出符号并校验 ABI 版本。"""
+        """按绝对路径加载 Runtime 动态库，绑定全部 30 个 C ABI 导出符号并校验 ABI 版本。"""
         if not path:
             raise ValueError("path must be an absolute library path")
         self._lib = ctypes.CDLL(path)
@@ -360,7 +377,6 @@ class RuntimeHost:
                 "runtime_stop": (None, []),
                 "runtime_is_in_sync_wait": (c_uint8, []),
                 "runtime_set_host_type": (c_uint8, [c_char_p]),
-                "runtime_set_domain": (c_uint8, [c_char_p]),
                 "runtime_set_host_data": (c_uint8, [POINTER(c_uint8), c_uint32]),
                 "runtime_get_bound_port": (c_int32, []),
                 "runtime_list_hosts": (c_uint8, [POINTER(POINTER(_NativeHostInfo)), POINTER(c_uint32)]),
@@ -430,7 +446,6 @@ class RuntimeHost:
             raise TypeError("expected InitOptions")
 
         host_type_bytes = _coerce_bytes(options.host_type) if options.host_type else None
-        domain_bytes = _coerce_bytes(options.domain) if options.domain is not None else None
         raw_host_data = _coerce_bytes(options.host_data)
         host_data_buf = None
         host_data_ptr = None
@@ -455,7 +470,6 @@ class RuntimeHost:
             hostType=host_type_bytes,
             onWakeup=wakeup_ptr,
             wakeupUserData=None,
-            domain=domain_bytes,
             hostData=host_data_ptr,
             hostDataLen=host_data_len,
             reserved=0,
@@ -517,11 +531,6 @@ class RuntimeHost:
             host_type = host_type.encode("utf-8")
         return self._lib.runtime_set_host_type(host_type) != 0
 
-    def set_domain(self, domain=None):
-        """设置多租户隔离域名称（None 或空串恢复为 'default'）。"""
-        domain_bytes = _coerce_bytes(domain)
-        return self._lib.runtime_set_domain(domain_bytes) != 0
-
     def set_host_data(self, data=None):
         """设置或更新宿主自定义元数据（支持 bytes 或 UTF-8 str；None 或空字节清空，最大 256 KB）。"""
         raw = _coerce_bytes(data)
@@ -532,7 +541,7 @@ class RuntimeHost:
         return self._lib.runtime_set_host_data(ptr, len(raw)) != 0
 
     def list_hosts(self):
-        """枚举当前隔离域下本机所有在线宿主列表（含各宿主自定义元数据）。"""
+        """枚举本机所有在线宿主列表（含各宿主自定义元数据）。"""
         if self._lib is None:
             return []
         items_ptr = POINTER(_NativeHostInfo)()
@@ -557,7 +566,6 @@ class RuntimeHost:
                         process_id=int(item.processId),
                         envelope_proto_version=int(item.envelopeProtoVersion),
                         host_type=item.hostType.decode("utf-8", errors="replace") if item.hostType else "",
-                        domain=item.domain.decode("utf-8", errors="replace") if item.domain else "default",
                         host_data=raw_data,
                     )
                 )
@@ -861,13 +869,27 @@ class RuntimeHost:
         if ok == 0:
             return []
         try:
-            return [
-                EventItem(
-                    client_id=items_ptr[i].clientId,
-                    envelope=self._envelope_from_native(items_ptr[i].envelope),
+            out = []
+            for i in range(count.value):
+                native_item = items_ptr[i]
+                payload = (
+                    ctypes.string_at(native_item.payload, native_item.payloadLen)
+                    if native_item.payloadLen and bool(native_item.payload)
+                    else b""
                 )
-                for i in range(count.value)
-            ]
+                out.append(
+                    EventItem(
+                        client_id=native_item.clientId,
+                        id=native_item.id,
+                        type=native_item.type,
+                        ctrl=native_item.ctrl,
+                        flag=native_item.flag,
+                        payload=payload,
+                        version=native_item.version,
+                        seq=native_item.seq,
+                    )
+                )
+            return out
         finally:
             if items_ptr:
                 self._lib.runtime_free(ctypes.cast(items_ptr, c_void_p))

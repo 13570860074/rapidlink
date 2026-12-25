@@ -2,29 +2,20 @@
 
 namespace runtime
 {
-    FHostManager::FHostManager(
-        const std::string &initialHostType,
-        const std::string &initialDomain,
-        const std::vector<uint8_t> &initialHostData)
-        : m_runtimeHostService(new FRuntimeHostService(initialHostType, initialDomain, initialHostData))
+    FHostManager::FHostManager()
+        : m_runtimeHostService(new FRuntimeHostService())
     {
     }
 
     FHostManager::~FHostManager()
     {
-        if (this->m_runtimeHostService != NULL)
-        {
-            delete this->m_runtimeHostService;
-            this->m_runtimeHostService = NULL;
-        }
+        delete this->m_runtimeHostService;
+        this->m_runtimeHostService = NULL;
     }
 
     void FHostManager::onInit()
     {
-        if (this->m_runtimeHostService != NULL)
-        {
-            this->m_runtimeHostService->onInit();
-        }
+        this->m_runtimeHostService->onInit();
     }
 
     FRuntimeHostService *FHostManager::runtimeHostService()
@@ -39,51 +30,31 @@ namespace runtime
 
     std::string FHostManager::hostType() const
     {
-        return this->m_runtimeHostService != NULL ? this->m_runtimeHostService->hostType() : std::string();
+        return this->m_runtimeHostService->hostType();
     }
 
     void FHostManager::setHostType(const char *type)
     {
-        if (this->m_runtimeHostService != NULL)
-        {
-            this->m_runtimeHostService->setHostType(type);
-        }
-    }
-
-    std::string FHostManager::domain() const
-    {
-        return this->m_runtimeHostService != NULL ? this->m_runtimeHostService->domain() : std::string("default");
-    }
-
-    void FHostManager::setDomain(const char *domain)
-    {
-        if (this->m_runtimeHostService != NULL)
-        {
-            this->m_runtimeHostService->setDomain(domain);
-        }
+        this->m_runtimeHostService->setHostType(type);
     }
 
     std::vector<uint8_t> FHostManager::hostData() const
     {
-        return this->m_runtimeHostService != NULL ? this->m_runtimeHostService->hostData() : std::vector<uint8_t>();
+        return this->m_runtimeHostService->hostData();
     }
 
     bool FHostManager::setHostData(const uint8_t *data, uint32_t len)
     {
-        return this->m_runtimeHostService != NULL && this->m_runtimeHostService->setHostData(data, len);
+        return this->m_runtimeHostService->setHostData(data, len);
     }
 
     std::vector<rapidlink::HostRecord> FHostManager::listHosts() const
     {
-        return this->m_runtimeHostService != NULL
-                   ? this->m_runtimeHostService->listHosts()
-                   : std::vector<rapidlink::HostRecord>();
+        return this->m_runtimeHostService->listHosts();
     }
 
     std::string FHostManager::readHostsJson() const
     {
-        return this->m_runtimeHostService != NULL
-                   ? this->m_runtimeHostService->readHostsJson()
-                   : std::string("{\"magic\":\"RAPIDLINK_V1\",\"domain\":\"default\",\"hosts\":[]}");
+        return this->m_runtimeHostService->readHostsJson();
     }
 } // namespace runtime

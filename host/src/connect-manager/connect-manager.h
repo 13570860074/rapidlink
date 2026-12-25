@@ -1,7 +1,7 @@
 #ifndef FCONNECTMANAGER_H
 #define FCONNECTMANAGER_H
 
-#include "host-connect-service.h"
+#include "host-connect/host-connect-service.h"
 #include <cstdint>
 
 namespace runtime

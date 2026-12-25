@@ -57,6 +57,7 @@ export class TaskManager extends Manager {
     private m_sendBuffer: Uint8Array = new Uint8Array(4096);
     private m_syncReplyBuffer: Uint8Array = new Uint8Array(64 * 1024);
     private m_syncInUse: boolean = false;
+    private m_syncBuffersRegistered: boolean = false;
 
     /** 当前线程处于同步请求阻塞等待栈的嵌套深度 */
     private m_syncWaitDepth: number = 0;
@@ -80,6 +81,10 @@ export class TaskManager extends Manager {
     }
 
     destroy(): void {
+        if (this.m_syncBuffersRegistered) {
+            this.m_application.connectManager().registerSyncBuffers(null, null);
+            this.m_syncBuffersRegistered = false;
+        }
         this.m_event.removeAllListeners();
         this.m_clientVersions.clear();
         this.m_cachedVersionClientId = 0;
@@ -250,11 +255,12 @@ export class TaskManager extends Manager {
         const totalLen = 32 + payloadLen;
 
         const acquiredShared = !this.m_syncInUse;
+        const useFastBuffer = acquiredShared && totalLen <= this.m_sendBuffer.byteLength;
         let reqBuf: Uint8Array;
         let replyBuf: Uint8Array;
         if (acquiredShared) {
             this.m_syncInUse = true;
-            reqBuf = totalLen <= this.m_sendBuffer.byteLength ? this.m_sendBuffer : new Uint8Array(totalLen);
+            reqBuf = useFastBuffer ? this.m_sendBuffer : new Uint8Array(totalLen);
             replyBuf = this.m_syncReplyBuffer;
         } else {
             reqBuf = new Uint8Array(totalLen);
@@ -270,7 +276,18 @@ export class TaskManager extends Manager {
                 reqBuf.set(payload, 32);
             }
             const connectManager = this.m_application.connectManager();
-            const written = connectManager.sendSyncInto(clientId, reqBuf, totalLen, replyBuf);
+            let written: number | undefined;
+            if (useFastBuffer) {
+                if (!this.m_syncBuffersRegistered) {
+                    this.m_syncBuffersRegistered = connectManager.registerSyncBuffers(this.m_sendBuffer, this.m_syncReplyBuffer);
+                }
+                if (this.m_syncBuffersRegistered) {
+                    written = connectManager.sendSyncFast(clientId, totalLen, id, version);
+                }
+            }
+            if (written === undefined) {
+                written = connectManager.sendSyncInto(clientId, reqBuf, totalLen, replyBuf);
+            }
             if (written === undefined) {
                 const fallbackReply = connectManager.sendSync(clientId, reqBuf.subarray(0, totalLen));
                 return fallbackReply !== null

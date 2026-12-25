@@ -121,17 +121,12 @@ export class RuntimeHost {
         return this.ensureBinding().setHostType(hostType);
     }
 
-    /** 设置多租户隔离域名称（null/undefined/空串恢复为 "default"） */
-    setDomain(domain?: string | null): boolean {
-        return this.ensureBinding().setDomain(domain ?? null);
-    }
-
     /** 设置或更新宿主自定义元数据（支持 Uint8Array 或 UTF-8 字符串，null/空字节清空，最大 256 KB） */
     setHostData(data?: Uint8Array | string | null): boolean {
         return this.ensureBinding().setHostData(data ?? null);
     }
 
-    /** 枚举当前隔离域下本机所有存活宿主记录（支持宿主间相互发现） */
+    /** 枚举本机所有存活宿主记录（支持宿主间相互发现） */
     listHosts(): Array<IRuntimeHostInfo> {
         return this.ensureBinding().listHosts();
     }

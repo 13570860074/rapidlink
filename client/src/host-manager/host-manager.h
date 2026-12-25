@@ -21,8 +21,8 @@ public:
 	RuntimeHostService *runtimeHostService() { return this->m_runtimeHostService; }
 	const RuntimeHostService *runtimeHostService() const { return this->m_runtimeHostService; }
 
-	/** 从本地文件锁宿主表只读获取指定隔离域下的在线宿主 JSON 字符串 */
-	std::string runHostAppsString(const std::string &domain = "default") const;
+	/** 从本地文件锁宿主表只读获取在线宿主 JSON 字符串 */
+	std::string runHostAppsString() const;
 
 private:
 	RuntimeHostService *m_runtimeHostService;

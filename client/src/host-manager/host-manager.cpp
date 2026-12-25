@@ -11,11 +11,11 @@ HostManager::~HostManager()
 	this->m_runtimeHostService = nullptr;
 }
 
-std::string HostManager::runHostAppsString(const std::string &domain) const
+std::string HostManager::runHostAppsString() const
 {
 	if (this->m_runtimeHostService == nullptr)
 	{
-		return "{\"magic\":\"RAPIDLINK_V1\",\"domain\":\"default\",\"hosts\":[]}";
+		return "{\"magic\":\"RAPIDLINK_V1\",\"hosts\":[]}";
 	}
-	return this->m_runtimeHostService->readHostsJson(domain);
+	return this->m_runtimeHostService->readHostsJson();
 }

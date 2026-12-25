@@ -84,12 +84,11 @@ class RuntimeSdkTest
             Check(GetEventBackingField(runtime, "TaskReceived") != null);
             runtime.TaskReceived += firstHandler;
 
-            /** 验证 External 模式重复调用 Init(options) + Domain + HostData + GC 回收安全 */
+            /** 验证 External 模式重复调用 Init(options) + HostData + GC 回收安全 */
             Check(runtime.Init(new RuntimeInitOptions
             {
                 DispatchMode = RuntimeDispatchMode.External,
                 HostType = "csharp-runtime-test",
-                Domain = "csharp-domain",
                 HostData = Encoding.UTF8.GetBytes("{\"project\":\"demo\"}"),
                 OnWakeup = delegate() { },
             }));
@@ -132,7 +131,6 @@ class RuntimeSdkTest
             Check(GetEventBackingField(runtime, "ReplyReceived") == null);
 
             runtime.TaskReceived += secondHandler;
-            Check(runtime.SetDomain(null));
             Check(runtime.Init());
             Check(runtime.NextTaskId() != 0);
             Check(runtime.Task(new RuntimeTaskOptions(1, 0)) == 0);

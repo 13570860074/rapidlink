@@ -12,10 +12,7 @@ namespace runtime
     class FHostManager
     {
     public:
-        FHostManager(
-            const std::string &initialHostType = std::string(),
-            const std::string &initialDomain = std::string("default"),
-            const std::vector<uint8_t> &initialHostData = std::vector<uint8_t>());
+        FHostManager();
         ~FHostManager();
 
         FHostManager(const FHostManager &) = delete;
@@ -28,9 +25,6 @@ namespace runtime
 
         std::string hostType() const;
         void setHostType(const char *type);
-
-        std::string domain() const;
-        void setDomain(const char *domain);
 
         std::vector<uint8_t> hostData() const;
         bool setHostData(const uint8_t *data, uint32_t len);

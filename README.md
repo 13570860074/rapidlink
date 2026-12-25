@@ -27,12 +27,12 @@
 ### 4. 零副作用多环境宿主发现与内核级崩溃自愈
 - **循环端口探测 + 同端口 WS/HTTP 复用（`12500..12529`）**：单机最多支持 30 个并发原生宿主，第三方占口自动顺延；每个监听端口同时承载 WebSocket 与同端口 HTTP 服务（连接层仅抛出纯传输层 `onHttpMsg`，`FRuntimeHostService` 仅响应 `GET /.rapidlink/v1/hosts` 与 `/.rapidlink/v1/info` 并附带 `Access-Control-Allow-Private-Network: true`，其余 HTTP 路由开放给业务层自由扩展）。
 - **OS 文件句柄存活锁宿主表（`3rdparty/utils/FHostRegistry.h`）**：
-  - 锁文件路径按平台与用户隔离：Windows `%TEMP%\rapidlink\<domain>\hosts\<pid>-<port>.json`、Linux `$XDG_RUNTIME_DIR/rapidlink/<domain>/hosts/<pid>-<port>.json`、macOS/POSIX `<TMPDIR|/tmp>/rapidlink-<uid>/<domain>/hosts/<pid>-<port>.json`（可通过 `RAPIDLINK_RUNTIME_DIR` 覆盖）；
+  - 锁文件路径按平台与用户隔离：Windows `%TEMP%\rapidlink\hosts\<pid>-<port>.json`、Linux `$XDG_RUNTIME_DIR/rapidlink/hosts/<pid>-<port>.json`、macOS/POSIX `<TMPDIR|/tmp>/rapidlink-<uid>/hosts/<pid>-<port>.json`（可通过 `RAPIDLINK_RUNTIME_DIR` 覆盖）；
   - 原生进程通过 POSIX `flock` / Windows `LockFileEx` 实现微秒级零网络探测发现与宿主互发现 `listHosts()`，绝不触发控制台报错或宿主伪 `onOpen`；进程崩溃（如 `SIGKILL`）后由内核自动释锁，并在下次枚举时自动清扫残留文件。
-- **多租户 `domain` 隔离与 256 KB 动态元数据**：支持按 `domain` 隔离宿主池，运行期通过 `setHostData` 实时更新 UTF-8 文本或任意二进制元数据（WASM Worker 宿主自动同步至主线程虚拟注册表）。
+- **256 KB 动态元数据**：运行期通过 `setHostData` 实时更新 UTF-8 文本或任意二进制元数据（WASM Worker 宿主自动同步至主线程虚拟注册表）。
 
 ### 5. 纯 C ABI v1 跨编译器基石与五语言对称 SDK
-- 动态库仅导出 **31 个纯 C 函数**（8 字节显式对齐结构体，零 STL / CRT 跨编译器耦合）；
+- 动态库仅导出 **30 个纯 C 函数**（8 字节显式对齐结构体，零 STL / CRT 跨编译器耦合）；
 - 提供 `host/loader/c` 与 `host/loader/cpp` 动态加载器，头文件严格兼容 **C99 与 C++98/03**（支持 VS2010+ 等老旧工业宿主按需加载）；
 - 在 **C、C++、TypeScript/Node.js、C#（.NET）、Python（纯标准库 `ctypes`）** 五种宿主语言上提供严格对称的 `RuntimeHost` 面向对象接口。
 

@@ -67,6 +67,14 @@ export class ConnectManager extends Manager {
         return this.resolveService(clientId)?.sendSyncInto?.(clientId, reqBuf, reqLen, replyBuf);
     }
 
+    registerSyncBuffers(reqBuf: Uint8Array | null, replyBuf: Uint8Array | null): boolean {
+        return this.m_connectService?.registerSyncBuffers?.(reqBuf, replyBuf) ?? false;
+    }
+
+    sendSyncFast(clientId: number, reqLen: number, taskId: number, frameVersion: number): number | undefined {
+        return this.resolveService(clientId)?.sendSyncFast?.(clientId, reqLen, taskId, frameVersion);
+    }
+
     takeSyncOverflow(clientId: number): Uint8Array | null {
         return this.resolveService(clientId)?.takeSyncOverflow?.() ?? null;
     }
@@ -135,13 +143,13 @@ export class ConnectManager extends Manager {
         this.resolveService(clientId)?.unrefChannel(clientId);
     }
 
-    /** 获取当前进程内已注册的本地 WASM 虚拟宿主列表（支持按 domain 过滤） */
-    localHostApps(domain?: string): Array<IRunHostApp> {
-        return this.m_wasmConnectService !== null ? this.m_wasmConnectService.localHostApps(domain) : [];
+    /** 获取当前进程内已注册的本地 WASM 虚拟宿主列表 */
+    localHostApps(): Array<IRunHostApp> {
+        return this.m_wasmConnectService !== null ? this.m_wasmConnectService.localHostApps() : [];
     }
 
-    /** 通过原生本地文件锁宿主表读取指定隔离域下的在线宿主 JSON 字符串（不支持时返回 null） */
-    runHostAppsString(domain?: string): string | null {
-        return this.m_connectService?.runHostAppsString(domain) ?? null;
+    /** 通过原生本地文件锁宿主表读取在线宿主 JSON 字符串（不支持时返回 null） */
+    runHostAppsString(): string | null {
+        return this.m_connectService?.runHostAppsString() ?? null;
     }
 }

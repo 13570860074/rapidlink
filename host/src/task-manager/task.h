@@ -5,88 +5,102 @@
 #define RAPIDJSON_HAS_STDSTRING 1
 #endif
 
-#include "envelope.h"
-#include "runtime-sdk.h"
 #include "rapidjson/document.h"
 #include "rapidjson/stringbuffer.h"
 #include "rapidjson/writer.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
-#include <vector>
 
 namespace runtime
 {
 
     /**
-     * 宿主侧内部控制任务基类：
-     * 每个核心协议任务（握手、宿主信息查询、64MB 共享内存通道创建/关闭）独立声明为一个派生类，
-     * 统一使用高保留段 flag（0xFFFF0000+）与标准 UTF-8 JSON 载荷。
+     * 宿主侧内部控制任务数据与编解码基类：
+     * 派生类通过重写 read / write 完成标准 UTF-8 JSON 字段读写，不包含业务状态或消息发送行为。
      */
     class FTask
     {
     public:
         static const uint32_t kMaxHostDataBytes = 256U * 1024U;
 
-        virtual ~FTask() {}
+        virtual ~FTask() = default;
 
         /** 返回当前任务绑定的控制帧 flag */
         virtual uint32_t flag() const = 0;
 
-        /** 执行客户端发来的控制请求 */
-        virtual void implement(uint32_t clientId, envelope_t *envelope) = 0;
-
-        /** 构造最小标准 JSON 空对象 "{}" 字节流 */
-        static inline std::vector<uint8_t> encodeEmptyObject()
+        /** 从 JSON 对象读取字段（校验失败返回 false） */
+        virtual bool read(const rapidjson::Value::ConstObject &obj)
         {
-            std::vector<uint8_t> out(2U);
-            out[0] = static_cast<uint8_t>('{');
-            out[1] = static_cast<uint8_t>('}');
-            return out;
+            (void)obj;
+            return true;
         }
 
-        /** 将 RapidJSON Document 序列化为紧凑 UTF-8 JSON 字节流 */
-        static inline std::vector<uint8_t> stringifyJson(const rapidjson::Document &doc)
+        /** 向 JSON Writer 写入字段 */
+        virtual void write(rapidjson::Writer<rapidjson::StringBuffer> &writer) const
         {
-            rapidjson::StringBuffer buffer;
-            rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
-            doc.Accept(writer);
-            const char *str = buffer.GetString();
-            const size_t size = buffer.GetSize();
-            return std::vector<uint8_t>(
-                reinterpret_cast<const uint8_t *>(str),
-                reinterpret_cast<const uint8_t *>(str) + size);
+            (void)writer;
         }
 
-        /** 解析并校验 UTF-8 标准 JSON 对象载荷（allowEmpty=true 时允许 0 字节视为空对象） */
-        static inline bool parseJsonObject(const uint8_t *data, uint32_t len, rapidjson::Document &outDoc, bool allowEmpty = false)
+        /** 解析字节缓冲区（allowEmpty=true 时允许 0 字节视为空 JSON 对象） */
+        bool parse(const uint8_t *data, uint32_t len, bool allowEmpty = false)
         {
+            rapidjson::Document doc;
             if (len == 0U)
             {
                 if (!allowEmpty)
                 {
                     return false;
                 }
-                outDoc.SetObject();
-                return true;
+                doc.SetObject();
             }
-            if (data == NULL)
+            else
             {
-                return false;
+                if (data == NULL)
+                {
+                    return false;
+                }
+                doc.Parse(reinterpret_cast<const char *>(data), static_cast<size_t>(len));
+                if (doc.HasParseError() || !doc.IsObject())
+                {
+                    return false;
+                }
             }
-            outDoc.Parse(reinterpret_cast<const char *>(data), static_cast<size_t>(len));
-            return !outDoc.HasParseError() && outDoc.IsObject();
+            const rapidjson::Value &root = doc;
+            return this->read(root.GetObject());
         }
 
-        /** 向指定客户端发送控制任务标准 JSON RESPONSE 回复 */
-        static inline bool sendReply(uint32_t clientId, uint64_t taskId, const std::vector<uint8_t> &payload)
+        /** 解析 UTF-8 JSON 字符串 */
+        bool parse(const std::string &data, bool allowEmpty = false)
         {
-            runtime_reply_options_t options = {};
-            options.clientId = clientId;
-            options.taskId = taskId;
-            options.payloadLen = static_cast<uint32_t>(payload.size());
-            options.payload = payload.empty() ? NULL : payload.data();
-            return runtime_reply(&options) == RUNTIME_SDK_TRUE;
+            return this->parse(
+                data.empty() ? NULL : reinterpret_cast<const uint8_t *>(data.data()),
+                static_cast<uint32_t>(data.size()),
+                allowEmpty);
+        }
+
+        /** 序列化为紧凑 UTF-8 JSON 字符串 */
+        std::string stringify() const
+        {
+            rapidjson::StringBuffer buffer;
+            rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+            writer.StartObject();
+            this->write(writer);
+            writer.EndObject();
+            return std::string(buffer.GetString(), buffer.GetSize());
+        }
+    };
+
+    /** 宿主侧内部控制任务回复基类 */
+    class FReply : public FTask
+    {
+    public:
+        FReply() = default;
+        ~FReply() override = default;
+
+        uint32_t flag() const override
+        {
+            return 0U;
         }
     };
 

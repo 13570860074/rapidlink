@@ -102,8 +102,6 @@ extern "C"
         runtime_wakeup_callback_t onWakeup;
         /** 传给 onWakeup 的用户上下文 */
         void *wakeupUserData;
-        /** 可选：多租户隔离域名称（NULL 或空串默认为 "default"） */
-        const char *domain;
         /** 可选：初始宿主自定义元数据字节指针 */
         const uint8_t *hostData;
         /** 初始宿主自定义元数据字节长度 */
@@ -125,8 +123,6 @@ extern "C"
         uint32_t hostDataLen;
         /** 宿主类型标识（UTF-8 以 '\0' 结尾） */
         const char *hostType;
-        /** 所属隔离域名称（UTF-8 以 '\0' 结尾） */
-        const char *domain;
         /** 自定义宿主数据指针（hostDataLen 为 0 时为 NULL） */
         const uint8_t *hostData;
     } runtime_host_info_t;
@@ -202,13 +198,27 @@ extern "C"
         const uint8_t *payload;
     } runtime_event_options_t;
 
-    /** 查询到的单个事件订阅快照（含订阅时携带的 OPEN 信封与参数载荷） */
+    /** 查询到的单个事件订阅快照（含订阅时携带的 OPEN 信封字段与参数载荷） */
     typedef struct runtime_event_item
     {
         /** 订阅所属客户端 id */
         uint32_t clientId;
-        /** 订阅时的 EVENT | OPEN 信封（id=eventId, flag=事件标识, payload=订阅过滤参数） */
-        runtime_envelope_t envelope;
+        /** Envelope 协议版本 */
+        uint32_t version;
+        /** 消息大类 */
+        runtime_message_type_t type;
+        /** 正交控制位图 */
+        runtime_envelope_ctrl_t ctrl;
+        /** 事件订阅唯一标识（eventId） */
+        uint64_t id;
+        /** 订阅帧序号 */
+        uint64_t seq;
+        /** 事件业务标识 */
+        uint32_t flag;
+        /** payload 的字节长度 */
+        uint32_t payloadLen;
+        /** 订阅过滤参数负载；payloadLen 为 0 时为 NULL */
+        const uint8_t *payload;
     } runtime_event_item_t;
 
     /** 异步任务回复回调（取消、断开或销毁时 envelope 为 NULL） */
@@ -287,16 +297,13 @@ extern "C"
     /** 设置宿主类型名称 */
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_set_host_type(const char *hostType);
 
-    /** 设置多租户隔离域名称（NULL 或空串恢复为 "default"） */
-    RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_set_domain(const char *domain);
-
     /** 设置或更新宿主自定义数据（data 为 NULL 且 dataLen 为 0 时清空；最大 256 KB） */
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_set_host_data(const uint8_t *data, uint32_t dataLen);
 
     /** 查询当前宿主已绑定的业务监听端口（未启动或未绑定时返回 0） */
     RUNTIME_SDK_EXPORT int32_t RUNTIME_SDK_CALL runtime_get_bound_port(void);
 
-    /** 查询当前隔离域下本机所有存活宿主列表（非空时须调用 runtime_free(outHosts) 释放） */
+    /** 查询本机所有存活宿主列表（非空时须调用 runtime_free(outHosts) 释放） */
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_list_hosts(runtime_host_info_t **outHosts, uint32_t *outCount);
 
     /** 注册监听回调，成功返回非零监听 id，空回调或失败返回 0 */

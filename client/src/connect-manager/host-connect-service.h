@@ -28,8 +28,6 @@ struct HostAppInfo
 	std::string hostType;
 	/** 宿主进程 ID */
 	uint32_t processId = 0U;
-	/** 宿主所属多租户隔离域 */
-	std::string domain = "default";
 	/** 宿主自定义元数据 */
 	std::vector<uint8_t> hostData;
 };

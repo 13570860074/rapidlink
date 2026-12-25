@@ -45,7 +45,6 @@ extern "C"
         void(RUNTIME_SDK_CALL *runtime_stop)(void);
         runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_is_in_sync_wait)(void);
         runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_set_host_type)(const char *hostType);
-        runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_set_domain)(const char *domain);
         runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_set_host_data)(const uint8_t *data, uint32_t dataLen);
         int32_t(RUNTIME_SDK_CALL *runtime_get_bound_port)(void);
         runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_list_hosts)(runtime_host_info_t **outHosts, uint32_t *outCount);
@@ -115,7 +114,6 @@ extern "C"
             {"runtime_stop", offsetof(runtime_sdk_api_t, runtime_stop), sizeof(((runtime_sdk_api_t *)NULL)->runtime_stop)},
             {"runtime_is_in_sync_wait", offsetof(runtime_sdk_api_t, runtime_is_in_sync_wait), sizeof(((runtime_sdk_api_t *)NULL)->runtime_is_in_sync_wait)},
             {"runtime_set_host_type", offsetof(runtime_sdk_api_t, runtime_set_host_type), sizeof(((runtime_sdk_api_t *)NULL)->runtime_set_host_type)},
-            {"runtime_set_domain", offsetof(runtime_sdk_api_t, runtime_set_domain), sizeof(((runtime_sdk_api_t *)NULL)->runtime_set_domain)},
             {"runtime_set_host_data", offsetof(runtime_sdk_api_t, runtime_set_host_data), sizeof(((runtime_sdk_api_t *)NULL)->runtime_set_host_data)},
             {"runtime_get_bound_port", offsetof(runtime_sdk_api_t, runtime_get_bound_port), sizeof(((runtime_sdk_api_t *)NULL)->runtime_get_bound_port)},
             {"runtime_list_hosts", offsetof(runtime_sdk_api_t, runtime_list_hosts), sizeof(((runtime_sdk_api_t *)NULL)->runtime_list_hosts)},
