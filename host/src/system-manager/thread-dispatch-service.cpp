@@ -1,7 +1,6 @@
 #include "thread-dispatch-service.h"
 #include "application/application.h"
 #include "task-manager/task-manager.h"
-#include <condition_variable>
 #include <stdexcept>
 #include <utility>
 #if !defined(__EMSCRIPTEN__)
@@ -87,138 +86,6 @@ private:
 	std::atomic_bool m_wakeupPending;
 	bool m_active;
 };
-
-/** OWNED 模式派发器：共享状态由 shared_ptr 持有，确保跨线程 runtime_stop 与 runtime_destroy 并发安全 */
-class FOwnedThreadDispatch : public FThreadDispatch
-{
-public:
-	struct FState
-	{
-		std::mutex mutex;
-		std::condition_variable cv;
-		bool active = false;
-		bool wakeupPending = false;
-		bool stopRequested = false;
-
-		void requestStop()
-		{
-			{
-				std::lock_guard<std::mutex> lock(this->mutex);
-				this->stopRequested = true;
-			}
-			this->cv.notify_all();
-		}
-	};
-
-	FOwnedThreadDispatch()
-		: m_state(std::make_shared<FState>())
-	{
-	}
-
-	static void requestActiveStop()
-	{
-		std::shared_ptr<FState> state;
-		{
-			std::lock_guard<std::mutex> lock(activeStateMutex());
-			state = activeStateSlot();
-		}
-		if (state)
-		{
-			state->requestStop();
-		}
-	}
-
-	bool start(std::function<void()> handler) override
-	{
-		if (!handler)
-		{
-			return false;
-		}
-		{
-			std::lock_guard<std::mutex> lock(this->m_state->mutex);
-			this->m_state->active = true;
-			this->m_state->wakeupPending = false;
-			this->m_state->stopRequested = false;
-		}
-		{
-			std::lock_guard<std::mutex> lock(activeStateMutex());
-			activeStateSlot() = this->m_state;
-		}
-		return true;
-	}
-
-	void stop() override
-	{
-		{
-			std::lock_guard<std::mutex> lock(activeStateMutex());
-			if (activeStateSlot() == this->m_state)
-			{
-				activeStateSlot().reset();
-			}
-		}
-		{
-			std::lock_guard<std::mutex> lock(this->m_state->mutex);
-			this->m_state->active = false;
-			this->m_state->stopRequested = true;
-			this->m_state->wakeupPending = false;
-		}
-		this->m_state->cv.notify_all();
-	}
-
-	void wakeup() override
-	{
-		{
-			std::lock_guard<std::mutex> lock(this->m_state->mutex);
-			if (!this->m_state->active)
-			{
-				return;
-			}
-			this->m_state->wakeupPending = true;
-		}
-		this->m_state->cv.notify_all();
-	}
-
-	bool waitForWakeup()
-	{
-		std::unique_lock<std::mutex> lock(this->m_state->mutex);
-		this->m_state->cv.wait(lock, [this]() {
-			return this->m_state->wakeupPending || this->m_state->stopRequested || !this->m_state->active;
-		});
-		if (this->m_state->stopRequested || !this->m_state->active)
-		{
-			return false;
-		}
-		this->m_state->wakeupPending = false;
-		return true;
-	}
-
-	void clearWakeupPending()
-	{
-		std::lock_guard<std::mutex> lock(this->m_state->mutex);
-		this->m_state->wakeupPending = false;
-	}
-
-	bool isStopRequested() const
-	{
-		std::lock_guard<std::mutex> lock(this->m_state->mutex);
-		return this->m_state->stopRequested || !this->m_state->active;
-	}
-
-private:
-	static std::mutex &activeStateMutex()
-	{
-		static std::mutex s_mutex;
-		return s_mutex;
-	}
-
-	static std::shared_ptr<FState> &activeStateSlot()
-	{
-		static std::shared_ptr<FState> s_state;
-		return s_state;
-	}
-
-	std::shared_ptr<FState> m_state;
-};
 #else
 /** 单线程 WASM 同步回环派发（带防重入队列收敛） */
 class FWasmThreadDispatch : public FThreadDispatch
@@ -276,7 +143,7 @@ private:
 #endif
 
 FThreadDispatchService::FThreadDispatchService(const FThreadDispatchConfig &config)
-	: m_config(config), m_accepting(false), m_runningLoop(false)
+	: m_config(config), m_accepting(false)
 {
 }
 
@@ -285,25 +152,16 @@ FThreadDispatchService::~FThreadDispatchService()
 	this->stop();
 }
 
-bool FThreadDispatchService::isModeSupported(runtime_dispatch_mode_t mode)
+bool FThreadDispatchService::isModeSupported(EDispatchMode mode)
 {
 #if defined(__EMSCRIPTEN__)
-	return mode == RUNTIME_DISPATCH_EXTERNAL;
+	return mode == EDispatchMode::External;
 #elif defined(_WIN32) || defined(__APPLE__)
-	return mode == RUNTIME_DISPATCH_PLATFORM ||
-		   mode == RUNTIME_DISPATCH_EXTERNAL ||
-		   mode == RUNTIME_DISPATCH_OWNED;
+	return mode == EDispatchMode::Platform ||
+		   mode == EDispatchMode::External;
 #else
-	/** Linux 无统一 OS 级主线程消息循环，仅支持 EXTERNAL 与 OWNED 模式 */
-	return mode == RUNTIME_DISPATCH_EXTERNAL ||
-		   mode == RUNTIME_DISPATCH_OWNED;
-#endif
-}
-
-void FThreadDispatchService::requestGlobalStop()
-{
-#if !defined(__EMSCRIPTEN__)
-	FOwnedThreadDispatch::requestActiveStop();
+	/** Linux 无统一 OS 级主线程消息循环，仅支持 External 模式 */
+	return mode == EDispatchMode::External;
 #endif
 }
 
@@ -322,7 +180,7 @@ void FThreadDispatchService::onInit()
 #if defined(__EMSCRIPTEN__)
 	this->m_dispatch.reset(new FWasmThreadDispatch());
 #else
-	if (this->m_config.mode == RUNTIME_DISPATCH_PLATFORM)
+	if (this->m_config.mode == EDispatchMode::Platform)
 	{
 #if defined(_WIN32)
 		this->m_dispatch.reset(new FWinThreadDispatch());
@@ -330,13 +188,9 @@ void FThreadDispatchService::onInit()
 		this->m_dispatch.reset(new FMacThreadDispatch());
 #endif
 	}
-	else if (this->m_config.mode == RUNTIME_DISPATCH_EXTERNAL)
+	else if (this->m_config.mode == EDispatchMode::External)
 	{
 		this->m_dispatch.reset(new FExternalThreadDispatch(this->m_config.onWakeup, this->m_config.wakeupUserData));
-	}
-	else if (this->m_config.mode == RUNTIME_DISPATCH_OWNED)
-	{
-		this->m_dispatch.reset(new FOwnedThreadDispatch());
 	}
 #endif
 
@@ -351,7 +205,6 @@ void FThreadDispatchService::onInit()
 void FThreadDispatchService::stop()
 {
 	this->m_accepting.store(false);
-	this->m_runningLoop.store(false);
 	if (this->m_dispatch)
 	{
 		this->m_dispatch->stop();
@@ -366,7 +219,7 @@ void FThreadDispatchService::stop()
 	}
 }
 
-runtime_dispatch_mode_t FThreadDispatchService::mode() const
+EDispatchMode FThreadDispatchService::mode() const
 {
 	return this->m_config.mode;
 }
@@ -450,7 +303,7 @@ bool FThreadDispatchService::process()
 
 bool FThreadDispatchService::poll()
 {
-	if (!this->isOwnerThread() || this->m_config.mode != RUNTIME_DISPATCH_EXTERNAL)
+	if (!this->isOwnerThread() || this->m_config.mode != EDispatchMode::External)
 	{
 		return false;
 	}
@@ -462,50 +315,5 @@ bool FThreadDispatchService::poll()
 	}
 #endif
 	return this->process();
-}
-
-bool FThreadDispatchService::beginRun()
-{
-#if !defined(__EMSCRIPTEN__)
-	if (!this->isOwnerThread() || this->m_config.mode != RUNTIME_DISPATCH_OWNED)
-	{
-		return false;
-	}
-	if (this->m_runningLoop.exchange(true))
-	{
-		return false;
-	}
-	auto *dispatch = static_cast<FOwnedThreadDispatch *>(this->m_dispatch.get());
-	if (dispatch != NULL)
-	{
-		dispatch->clearWakeupPending();
-	}
-	return true;
-#else
-	return false;
-#endif
-}
-
-void FThreadDispatchService::endRun()
-{
-	this->m_runningLoop.store(false);
-}
-
-bool FThreadDispatchService::waitForWakeup()
-{
-#if !defined(__EMSCRIPTEN__)
-	if (!this->isOwnerThread() || this->m_config.mode != RUNTIME_DISPATCH_OWNED)
-	{
-		return false;
-	}
-	auto *dispatch = static_cast<FOwnedThreadDispatch *>(this->m_dispatch.get());
-	if (dispatch == NULL)
-	{
-		return false;
-	}
-	return dispatch->waitForWakeup();
-#else
-	return false;
-#endif
 }
 } // namespace runtime

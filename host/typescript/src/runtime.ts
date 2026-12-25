@@ -111,19 +111,9 @@ export class RuntimeHost {
         return this.ensureBinding().isInSyncWait();
     }
 
-    /** 查询当前宿主已绑定的业务监听端口（未启动时返回 0） */
-    boundPort(): number {
-        return this.ensureBinding().boundPort();
-    }
-
-    /** 设置宿主类型标识 */
-    setHostType(hostType: string): boolean {
-        return this.ensureBinding().setHostType(hostType);
-    }
-
-    /** 设置或更新宿主自定义元数据（支持 Uint8Array 或 UTF-8 字符串，null/空字节清空，最大 256 KB） */
-    setHostData(data?: Uint8Array | string | null): boolean {
-        return this.ensureBinding().setHostData(data ?? null);
+    /** 查询当前宿主的运行信息快照（未启动时返回 null） */
+    hostInfo(): IRuntimeHostInfo | null {
+        return this.ensureBinding().hostInfo();
     }
 
     /** 枚举本机所有存活宿主记录（支持宿主间相互发现） */
@@ -142,11 +132,6 @@ export class RuntimeHost {
         if (g_sharedBinding !== null) {
             g_sharedBinding.destroy();
         }
-    }
-
-    /** 分配下一个偶数任务/流 ID */
-    nextTaskId(): number {
-        return this.ensureBinding().nextTaskId();
     }
 
     /* ============================== Task（普通请求） ============================== */

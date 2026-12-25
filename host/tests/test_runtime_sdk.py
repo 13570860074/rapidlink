@@ -37,7 +37,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 from runtime_sdk import (  # noqa: E402
     ABI_VERSION,
     CancelOptions,
-    DispatchMode,
     ENVELOPE_VERSION,
     EnvelopeCtrl,
     EventOptions,
@@ -231,7 +230,7 @@ class RuntimeHostTests(unittest.TestCase):
         self.assertEqual(self.host.abi_version(), ABI_VERSION)
         self.assertEqual(self.host.envelope_version(), ENVELOPE_VERSION)
         self.assertEqual(envelope_header_size(), 32)
-        self.assertEqual(self.host.bound_port(), 0)
+        self.assertIsNone(self.host.host_info())
         self.assertEqual(self.host.on(RuntimeCallbacks()), 0)
         self.assertEqual(self.host.on_task(None), 0)
 
@@ -259,26 +258,26 @@ class RuntimeHostTests(unittest.TestCase):
         self.assertGreater(self.listener_id, 0)
 
         self.host_name = f"python-runtime-test-{os.getpid()}"
-        self.initial_meta = '{"workspace":"assembly-A"}'
+        self.initial_meta = b"\x00\x01\xfe\xffrapidlink-bin"
         self.assertTrue(
-            self.host.init(
+            self.host.init_external(
                 InitOptions(
-                    dispatch_mode=DispatchMode.EXTERNAL,
                     host_type=self.host_name,
                     host_data=self.initial_meta,
-                    on_wakeup=self.wake_event.set,
-                )
+                ),
+                on_wakeup=self.wake_event.set,
             )
         )
-        self.assertGreater(self.host.bound_port(), 0)
+        self_info = self.host.host_info()
+        self.assertIsNotNone(self_info)
+        self.assertGreater(self_info.host_port, 0)
         self.assertTrue(
-            self.host.init_ex(
+            self.host.init_external(
                 InitOptions(
-                    dispatch_mode=DispatchMode.EXTERNAL,
                     host_type=self.host_name,
                     host_data=self.initial_meta,
-                    on_wakeup=self.wake_event.set,
-                )
+                ),
+                on_wakeup=self.wake_event.set,
             )
         )
         gc.collect()
@@ -312,7 +311,9 @@ class RuntimeHostTests(unittest.TestCase):
 
     def connect_peer(self, envelope_version=ENVELOPE_VERSION):
         before = len(self.opened)
-        port = self.host.bound_port()
+        info = self.host.host_info()
+        self.assertIsNotNone(info)
+        port = info.host_port
         self.assertGreater(port, 0)
         peer = Peer(port, envelope_version=envelope_version, expected_host_type=self.host_name)
         self.peers.append(peer)
@@ -320,27 +321,29 @@ class RuntimeHostTests(unittest.TestCase):
         return peer, self.opened[-1]
 
     def test_file_registry_http_beacon_and_host_data(self):
-        """验证本地文件锁宿主表、宿主互发现 list_hosts、set_host_data 及 HTTP 信标（含 PNA 跨域头且零伪造连接）。"""
-        port = self.host.bound_port()
+        """验证本地文件锁宿主表、自身信息 host_info、宿主互发现 list_hosts 及 HTTP 信标（含 PNA 跨域头且零伪造连接）。"""
+        self_info = self.host.host_info()
+        self.assertIsNotNone(self_info)
+        port = self_info.host_port
         pid = os.getpid()
+        self.assertEqual(self_info.process_id, pid)
+        self.assertEqual(self_info.host_type, self.host_name)
+        self.assertEqual(self_info.host_data, self.initial_meta)
+
         host_file = Path(_TEST_RUNTIME_DIR) / "hosts" / f"{pid}-{port}.json"
         self.assertTrue(host_file.is_file(), f"Expected host lock file at {host_file}")
 
-        # 1. list_hosts 读取 UTF-8 自定义数据
+        # 1. 验证二进制 hostData（包含 0x00 与非 UTF-8 字节）在 JSON 中自动使用 base64 编码，且 list_hosts 精确还原
+        raw_doc = json.loads(host_file.read_text(encoding="utf-8"))
+        self.assertEqual(raw_doc["hostDataEncoding"], "base64")
+        self.assertEqual(base64.b64decode(raw_doc["hostData"]), self.initial_meta)
+
         live = self.host.list_hosts()
         self.assertEqual(len(live), 1)
         self.assertEqual(live[0].host_port, port)
         self.assertEqual(live[0].process_id, pid)
         self.assertEqual(live[0].host_type, self.host_name)
-        self.assertEqual(live[0].host_data, self.initial_meta.encode("utf-8"))
-
-        # 2. 更新任意二进制 hostData（包含 0x00 与非 UTF-8 字节），验证 JSON 自动使用 base64 编码
-        binary_meta = b"\x00\x01\xfe\xffrapidlink-bin"
-        self.assertTrue(self.host.set_host_data(binary_meta))
-        raw_doc = json.loads(host_file.read_text(encoding="utf-8"))
-        self.assertEqual(raw_doc["hostDataEncoding"], "base64")
-        self.assertEqual(base64.b64decode(raw_doc["hostData"]), binary_meta)
-        self.assertEqual(self.host.list_hosts()[0].host_data, binary_meta)
+        self.assertEqual(live[0].host_data, self.initial_meta)
 
         # 3. 验证端口位于 12500..12529 区间，且每条 WebSocket 同端口提供 HTTP 发现接口（绝不触发宿主 on_open）
         self.assertGreaterEqual(port, HOST_PORT_START)
@@ -410,7 +413,7 @@ class RuntimeHostTests(unittest.TestCase):
         self.assertEqual(info_frame["id"], 77)
         queried = unpack_host_info(info_frame["payload"])
         self.assertEqual(queried["hostPort"], port)
-        self.assertEqual(queried["hostData"], binary_meta)
+        self.assertEqual(queried["hostData"], self.initial_meta)
 
         # 用户业务侧现可自由使用 flag=1 / flag=2 等低段位 flag，绝不被传输层拦截
         peer.send(pack_wire(MESSAGE_REQUEST, 79, flag=1, payload=b"user-flag-1"))
@@ -418,18 +421,10 @@ class RuntimeHostTests(unittest.TestCase):
         self.assertEqual(self.tasks[0][1].flag, 1)
         self.assertEqual(self.tasks[0][1].payload, b"user-flag-1")
 
-    def test_backward_compat_aliases_and_owned_loop(self):
-        """验证 runtime_sdk_open 兼容别名与 OWNED 阻塞事件循环的跨线程 stop 退出。"""
+    def test_backward_compat_aliases(self):
+        """验证 runtime_sdk_open 兼容别名与 destroy 重置状态。"""
         self.host.destroy()
-        self.assertEqual(self.host.bound_port(), 0)
-        self.assertTrue(
-            self.host.init(InitOptions(dispatch_mode=DispatchMode.OWNED, host_type=self.host_name))
-        )
-        stopper = threading.Thread(target=lambda: (time.sleep(0.03), self.host.stop()))
-        stopper.start()
-        self.assertTrue(self.host.run())
-        stopper.join(2)
-        self.assertFalse(stopper.is_alive())
+        self.assertIsNone(self.host.host_info())
 
         alias_check = runtime_sdk_open(LIBRARY)
         self.assertIsInstance(alias_check, RuntimeHost)
@@ -509,14 +504,13 @@ class RuntimeHostTests(unittest.TestCase):
         self.assertEqual(sync_states, [True, b"inner-ok"])
 
     def test_stream_and_event_sequential_seq_and_disconnect_cleanup(self):
-        """验证出站流与事件订阅统一通过 next_task_id 分配递增偶数 seq、重复订阅更新及断连清理。"""
+        """验证出站流与事件订阅统一分配递增偶数 seq、重复订阅更新及断连清理。"""
         peer, client_id = self.connect_peer()
 
-        id_before = self.host.next_task_id()
         stream_id = self.host.stream(
             StreamOptions(client_id=client_id, flag=500, payload=b"s-open", stream_type=StreamType.OPEN)
         )
-        self.assertEqual(stream_id, id_before + 2)
+        self.assertTrue(stream_id > 0 and stream_id % 2 == 0)
         self.assertEqual(
             self.host.stream(
                 StreamOptions(client_id=client_id, task_id=stream_id, payload=b"s-frame", stream_type=StreamType.FRAME)
@@ -534,7 +528,6 @@ class RuntimeHostTests(unittest.TestCase):
         f2 = unpack_wire(peer.receive())
         f3 = unpack_wire(peer.receive())
         self.assertEqual([f1["seq"], f2["seq"], f3["seq"]], [stream_id + 2, stream_id + 4, stream_id + 6])
-        self.assertEqual(self.host.next_task_id(), f3["seq"] + 2)
         self.assertEqual([f1["ctrl"], f2["ctrl"], f3["ctrl"]], [int(EnvelopeCtrl.OPEN), 0, int(EnvelopeCtrl.END)])
 
         peer.send(pack_wire(MESSAGE_EVENT, 901, flag=333, payload=b"filter-v1", ctrl=int(EnvelopeCtrl.OPEN), seq=1))

@@ -34,17 +34,7 @@ export enum RuntimeStreamType {
     End = 2,
 }
 
-/** 主线程事件循环派发模式（对应 C ABI runtime_dispatch_mode_t；Node/Electron 原生扩展自动绑定 libuv External 模式） */
-export enum RuntimeDispatchMode {
-    /** 平台原生主循环（Windows HWND_MESSAGE / macOS GCD） */
-    Platform = 0,
-    /** 外部事件循环托管（Node/Electron libuv 默认采用） */
-    External = 1,
-    /** Runtime 自管阻塞主循环 */
-    Owned = 2,
-}
-
-/** 运行时初始化参数（对应 C ABI runtime_init_options_t 在 Node/Electron 下的可用配置子集） */
+/** 运行时初始化参数（对应 C ABI runtime_init_options_t） */
 export interface IRuntimeInitOptions {
     /** 可选：宿主类型标识（非空时在初始化阶段一并写入本地宿主注册表） */
     hostType?: string;
@@ -146,13 +136,10 @@ export interface INativeRuntimeBinding {
     abiVersion(): number;
     envelopeVersion(): number;
     isInSyncWait(): boolean;
-    boundPort(): number;
-    setHostType(hostType: string): boolean;
-    setHostData(data?: Uint8Array | string | null): boolean;
+    hostInfo(): IRuntimeHostInfo | null;
     listHosts(): Array<IRuntimeHostInfo>;
     init(options?: IRuntimeInitOptions | null): boolean;
     destroy(): void;
-    nextTaskId(): number;
     task(clientId: number, flag: number, payload?: Uint8Array | null): number;
     taskAsync(clientId: number, flag: number, payload?: Uint8Array | null, callback?: RuntimeAsyncCallback | null): boolean;
     taskSync(clientId: number, flag: number, payload?: Uint8Array | null): IRuntimeEnvelope | null;

@@ -429,40 +429,34 @@ namespace
 		state->listenerId = runtime_on(&cbs);
 	}
 
+	napi_value hostInfoToJs(napi_env env, const runtime_host_info_t &item)
+	{
+		napi_value obj = nullptr;
+		napi_create_object(env, &obj);
+		napi_set_named_property(env, obj, "hostPort", int32Val(env, item.hostPort));
+		napi_set_named_property(env, obj, "processId", uint32Val(env, item.processId));
+		napi_set_named_property(env, obj, "envelopeProtoVersion", uint32Val(env, item.envelopeProtoVersion));
+		napi_set_named_property(env, obj, "hostType", stringVal(env, item.hostType));
+		napi_set_named_property(env, obj, "hostData", bytesToJs(env, item.hostData, item.hostDataLen));
+		return obj;
+	}
+
 	napi_value jsAbiVersion(napi_env env, napi_callback_info) { return uint32Val(env, runtime_abi_version()); }
 	napi_value jsEnvelopeVersion(napi_env env, napi_callback_info) { return uint32Val(env, runtime_envelope_version()); }
 	napi_value jsIsInSyncWait(napi_env env, napi_callback_info) { return boolVal(env, runtime_is_in_sync_wait() == RUNTIME_SDK_TRUE); }
-	napi_value jsBoundPort(napi_env env, napi_callback_info) { return int32Val(env, runtime_get_bound_port()); }
 
-	napi_value jsSetHostType(napi_env env, napi_callback_info info)
+	napi_value jsHostInfo(napi_env env, napi_callback_info)
 	{
-		size_t argc = 1;
-		napi_value argv[1] = {nullptr};
-		napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
-		if (argc < 1) return boolVal(env, false);
-		size_t len = 0U;
-		if (napi_get_value_string_utf8(env, argv[0], nullptr, 0, &len) != napi_ok || len == 0U)
+		runtime_host_info_t *info = nullptr;
+		if (runtime_host_info(&info) != RUNTIME_SDK_TRUE || info == nullptr)
 		{
-			return boolVal(env, false);
+			napi_value nullResult = nullptr;
+			napi_get_null(env, &nullResult);
+			return nullResult;
 		}
-		std::string hostType(len, '\0');
-		napi_get_value_string_utf8(env, argv[0], &hostType[0], len + 1U, &len);
-		return boolVal(env, runtime_set_host_type(hostType.c_str()) == RUNTIME_SDK_TRUE);
-	}
-
-	napi_value jsSetHostData(napi_env env, napi_callback_info info)
-	{
-		size_t argc = 1;
-		napi_value argv[1] = {nullptr};
-		napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
-		std::vector<uint8_t> bytes;
-		if (argc >= 1 && !extractBytesOrString(env, argv[0], bytes))
-		{
-			return boolVal(env, false);
-		}
-		return boolVal(env, runtime_set_host_data(
-								bytes.empty() ? nullptr : bytes.data(),
-								static_cast<uint32_t>(bytes.size())) == RUNTIME_SDK_TRUE);
+		napi_value obj = hostInfoToJs(env, *info);
+		runtime_free(info);
+		return obj;
 	}
 
 	napi_value jsListHosts(napi_env env, napi_callback_info)
@@ -477,14 +471,7 @@ namespace
 		}
 		for (uint32_t i = 0U; i < count; ++i)
 		{
-			napi_value obj = nullptr;
-			napi_create_object(env, &obj);
-			napi_set_named_property(env, obj, "hostPort", int32Val(env, items[i].hostPort));
-			napi_set_named_property(env, obj, "processId", uint32Val(env, items[i].processId));
-			napi_set_named_property(env, obj, "envelopeProtoVersion", uint32Val(env, items[i].envelopeProtoVersion));
-			napi_set_named_property(env, obj, "hostType", stringVal(env, items[i].hostType));
-			napi_set_named_property(env, obj, "hostData", bytesToJs(env, items[i].hostData, items[i].hostDataLen));
-			napi_set_element(env, arr, i, obj);
+			napi_set_element(env, arr, i, hostInfoToJs(env, items[i]));
 		}
 		runtime_free(items);
 		return arr;
@@ -561,18 +548,14 @@ namespace
 		registerNativeCallbacks(state);
 
 		runtime_init_options_t options = {};
-		options.size = static_cast<uint32_t>(sizeof(options));
-		options.dispatchMode = RUNTIME_DISPATCH_EXTERNAL;
 		options.hostType = hostType.empty() ? nullptr : hostType.c_str();
-		options.onWakeup = &onRuntimeNodeWakeup;
-		options.wakeupUserData = state->wakeupAsync;
 		if (hasHostData)
 		{
 			options.hostData = hostData.empty() ? nullptr : hostData.data();
 			options.hostDataLen = static_cast<uint32_t>(hostData.size());
 		}
 
-		const bool ok = runtime_init_ex(&options) == RUNTIME_SDK_TRUE;
+		const bool ok = runtime_init_external(&options, &onRuntimeNodeWakeup, state->wakeupAsync) == RUNTIME_SDK_TRUE;
 		if (!ok) state->closeWakeupAsync();
 		return boolVal(env, ok);
 	}
@@ -587,8 +570,6 @@ namespace
 		}
 		return undefinedVal(env);
 	}
-
-	napi_value jsNextTaskId(napi_env env, napi_callback_info) { return uint64Val(env, runtime_next_task_id()); }
 
 	napi_value jsTask(napi_env env, napi_callback_info info)
 	{
@@ -1037,13 +1018,10 @@ namespace
 			{"abiVersion", nullptr, jsAbiVersion, nullptr, nullptr, nullptr, napi_default, nullptr},
 			{"envelopeVersion", nullptr, jsEnvelopeVersion, nullptr, nullptr, nullptr, napi_default, nullptr},
 			{"isInSyncWait", nullptr, jsIsInSyncWait, nullptr, nullptr, nullptr, napi_default, nullptr},
-			{"boundPort", nullptr, jsBoundPort, nullptr, nullptr, nullptr, napi_default, nullptr},
-			{"setHostType", nullptr, jsSetHostType, nullptr, nullptr, nullptr, napi_default, nullptr},
-			{"setHostData", nullptr, jsSetHostData, nullptr, nullptr, nullptr, napi_default, nullptr},
+			{"hostInfo", nullptr, jsHostInfo, nullptr, nullptr, nullptr, napi_default, nullptr},
 			{"listHosts", nullptr, jsListHosts, nullptr, nullptr, nullptr, napi_default, nullptr},
 			{"init", nullptr, jsInit, nullptr, nullptr, nullptr, napi_default, nullptr},
 			{"destroy", nullptr, jsDestroy, nullptr, nullptr, nullptr, napi_default, nullptr},
-			{"nextTaskId", nullptr, jsNextTaskId, nullptr, nullptr, nullptr, napi_default, nullptr},
 			{"task", nullptr, jsTask, nullptr, nullptr, nullptr, napi_default, nullptr},
 			{"taskAsync", nullptr, jsTaskAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
 			{"taskSync", nullptr, jsTaskSync, nullptr, nullptr, nullptr, napi_default, nullptr},

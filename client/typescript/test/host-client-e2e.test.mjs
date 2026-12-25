@@ -112,7 +112,7 @@ test("12500..12529 循环判断端口占用顺延、每条 WebSocket 同端口 H
             hostType: "peer-cad-worker",
             hostData: JSON.stringify({ role: "worker", activeFile: "wing.step" }),
         });
-        process.stdout.write(JSON.stringify({ ok, port: runtime.boundPort(), pid: process.pid }) + "\\n");
+        process.stdout.write(JSON.stringify({ ok, port: runtime.hostInfo()?.hostPort ?? 0, pid: process.pid }) + "\\n");
         setInterval(() => {}, 1000);
     `;
     const childHost = spawn(process.execPath, ["--input-type=module", "-e", childCode], {
@@ -143,14 +143,17 @@ test("12500..12529 循环判断端口占用顺延、每条 WebSocket 同端口 H
         },
     });
     const localHostType = `native-cad-${process.pid}`;
+    const localMeta = JSON.stringify({ activeFile: "turbine.prt", ready: true });
     assert.equal(
         hostRuntime.init({
             hostType: localHostType,
-            hostData: "initial-host-meta",
+            hostData: localMeta,
         }),
         true,
     );
-    const localBoundPort = hostRuntime.boundPort();
+    const localHostInfo = hostRuntime.hostInfo();
+    assert.ok(localHostInfo !== null);
+    const localBoundPort = localHostInfo.hostPort;
     assert.ok(
         localBoundPort > HOST_PORT_START &&
         localBoundPort <= HOST_PORT_END &&
@@ -180,14 +183,11 @@ test("12500..12529 循环判断端口占用顺延、每条 WebSocket 同端口 H
             [localBoundPort, childInfo.port].sort((a, b) => a - b),
         );
 
-        // 动态修改本进程 hostData 后立即同步到宿主表
-        const updatedMeta = JSON.stringify({ activeFile: "turbine.prt", ready: true });
-        assert.equal(hostRuntime.setHostData(updatedMeta), true);
-        const listAfterUpdate = await nativeClient.runHostAppsAsync();
-        assert.equal(listAfterUpdate.length, 2);
-        const localEntry = listAfterUpdate.find((h) => h.hostPort === localBoundPort);
+        const discoveredList = await nativeClient.runHostAppsAsync();
+        assert.equal(discoveredList.length, 2);
+        const localEntry = discoveredList.find((h) => h.hostPort === localBoundPort);
         assert.ok(localEntry);
-        assert.equal(Buffer.from(localEntry.hostData).toString("utf8"), updatedMeta);
+        assert.equal(Buffer.from(localEntry.hostData).toString("utf8"), localMeta);
         assert.equal(localHostOpenEvents.length, 0, "Discovery must not trigger fake onOpen on Host");
 
         // 4. 模拟纯浏览器端（12500 被第三方占住时通过后续宿主同端口 HTTP 发现 + 纯 WebSocket 标准 JSON 握手 + 业务帧收发）
@@ -206,7 +206,7 @@ test("12500..12529 循环判断端口占用顺延、每条 WebSocket 同端口 H
             const wsConn = await browserClient.connectChannelAsync(localBoundPort);
             assert.ok(wsConn.clientId > 0);
             assert.equal(wsConn.app?.hostType, localHostType);
-            assert.equal(Buffer.from(wsConn.app?.hostData ?? []).toString("utf8"), updatedMeta);
+            assert.equal(Buffer.from(wsConn.app?.hostData ?? []).toString("utf8"), localMeta);
 
             const wsReply = await browserClient.sendAsync(wsConn.clientId, {
                 type: EnvelopeType.Request,

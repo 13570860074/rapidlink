@@ -46,27 +46,12 @@ namespace RapidLink.RuntimeSdk
         End = 2,
     }
 
-    /// <summary>主线程事件循环派发模式（对齐 runtime_dispatch_mode_t）。</summary>
-    public enum RuntimeDispatchMode : uint
-    {
-        /// <summary>默认：接入平台原生主循环自动派发（Windows HWND_MESSAGE / macOS GCD）。</summary>
-        Platform = 0,
-        /// <summary>外部主循环托管：后台有任务时触发 OnWakeup，由宿主在主线程调用 Poll() 排空。</summary>
-        External = 1,
-        /// <summary>Runtime 自管主循环：主线程调用 Run() 阻塞运行，跨线程调用 Stop() 退出。</summary>
-        Owned = 2,
-    }
-
     /// <summary>运行时初始化配置（对齐 runtime_init_options_t）。</summary>
     public sealed class RuntimeInitOptions
     {
-        /// <summary>主线程事件循环派发模式。</summary>
-        public RuntimeDispatchMode DispatchMode = RuntimeDispatchMode.Platform;
-        /// <summary>可选：宿主类型名（非空时在初始化阶段一并写入）。</summary>
+        /// <summary>可选：宿主类型名（UTF-8）。</summary>
         public string HostType;
-        /// <summary>仅 External 模式使用：跨线程唤醒通知回调（须保证线程安全）。</summary>
-        public Action OnWakeup;
-        /// <summary>可选：初始宿主自定义元数据字节数组。</summary>
+        /// <summary>可选：初始宿主自定义元数据字节数组（最大 256 KB）。</summary>
         public byte[] HostData;
     }
 
@@ -348,14 +333,9 @@ namespace RapidLink.RuntimeSdk
         [StructLayout(LayoutKind.Sequential, Pack = 8)]
         private struct FNativeInitOptions
         {
-            public uint Size;
-            public uint DispatchMode;
             public IntPtr HostType;
-            public IntPtr OnWakeup;
-            public IntPtr WakeupUserData;
-            public IntPtr HostData;
             public uint HostDataLen;
-            public uint Reserved;
+            public IntPtr HostData;
         }
 
         [StructLayout(LayoutKind.Sequential, Pack = 8)]
@@ -364,8 +344,8 @@ namespace RapidLink.RuntimeSdk
             public int HostPort;
             public uint ProcessId;
             public uint EnvelopeProtoVersion;
-            public uint HostDataLen;
             public IntPtr HostType;
+            public uint HostDataLen;
             public IntPtr HostData;
         }
 
@@ -389,17 +369,13 @@ namespace RapidLink.RuntimeSdk
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate uint FAbiVersionDelegate();
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate byte FInitDelegate();
+        private delegate byte FInitDelegate(IntPtr options);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate byte FInitExDelegate(ref FNativeInitOptions options);
+        private delegate byte FInitExternalDelegate(IntPtr options, IntPtr onWakeup, IntPtr userData);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void FDestroyDelegate();
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate byte FPollDelegate();
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate byte FRunDelegate();
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate void FStopDelegate();
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate byte FIsInSyncWaitDelegate();
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -407,11 +383,7 @@ namespace RapidLink.RuntimeSdk
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate uint FGetVersionDelegate();
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate byte FSetHostTypeDelegate(IntPtr hostType);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate byte FSetHostDataDelegate(IntPtr data, uint dataLen);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate int FGetBoundPortDelegate();
+        private delegate byte FHostInfoDelegate(out IntPtr outInfo);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate byte FListHostsDelegate(out IntPtr outHosts, out uint outCount);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -430,8 +402,6 @@ namespace RapidLink.RuntimeSdk
         private delegate byte FSyncEventDelegate(ref FNativeEventOptions options, out IntPtr outReply);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void FClientCallbackDelegate(IntPtr userData, uint clientId);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate ulong FNextIdDelegate();
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate ulong FAddTaskDelegate(ref FNativeTaskOptions options);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -470,18 +440,14 @@ namespace RapidLink.RuntimeSdk
         private IntPtr m_module;
         private FAbiVersionDelegate m_abiVersion;
         private FInitDelegate m_init;
-        private FInitExDelegate m_initEx;
+        private FInitExternalDelegate m_initExternal;
         private FDestroyDelegate m_destroy;
         private FPollDelegate m_poll;
-        private FRunDelegate m_run;
-        private FStopDelegate m_stop;
         private FIsInSyncWaitDelegate m_isInSyncWait;
         private FWakeupCallbackDelegate m_wakeupTrampoline;
         private volatile Action m_wakeupAction;
         private FGetVersionDelegate m_envelopeVersion;
-        private FSetHostTypeDelegate m_setHostType;
-        private FSetHostDataDelegate m_setHostData;
-        private FGetBoundPortDelegate m_getBoundPort;
+        private FHostInfoDelegate m_hostInfo;
         private FListHostsDelegate m_listHosts;
         private FOnDelegate m_on;
         private FOffDelegate m_off;
@@ -490,7 +456,6 @@ namespace RapidLink.RuntimeSdk
         private FEventDelegate m_event;
         private FAsyncEventDelegate m_eventAsync;
         private FSyncEventDelegate m_eventSync;
-        private FNextIdDelegate m_nextTaskId;
         private FAddTaskDelegate m_task;
         private FAsyncTaskDelegate m_taskAsync;
         private FWaitTaskDelegate m_taskSync;
@@ -514,7 +479,7 @@ namespace RapidLink.RuntimeSdk
 
         protected RuntimeHost() { }
 
-        /// <summary>按绝对路径加载 Runtime DLL，解析全部 30 个 C ABI 导出符号并校验 ABI 版本。</summary>
+        /// <summary>按绝对路径加载 Runtime DLL，解析全部 25 个 C ABI 导出符号并校验 ABI 版本。</summary>
         public static RuntimeHost Open(string absolutePath)
         {
             RuntimeHost host = new RuntimeHost();
@@ -541,16 +506,12 @@ namespace RapidLink.RuntimeSdk
                     throw new InvalidOperationException("Runtime ABI version mismatch");
                 }
                 m_init = load<FInitDelegate>("runtime_init");
-                m_initEx = load<FInitExDelegate>("runtime_init_ex");
+                m_initExternal = load<FInitExternalDelegate>("runtime_init_external");
                 m_destroy = load<FDestroyDelegate>("runtime_destroy");
                 m_poll = load<FPollDelegate>("runtime_poll");
-                m_run = load<FRunDelegate>("runtime_run");
-                m_stop = load<FStopDelegate>("runtime_stop");
                 m_isInSyncWait = load<FIsInSyncWaitDelegate>("runtime_is_in_sync_wait");
                 m_envelopeVersion = load<FGetVersionDelegate>("runtime_envelope_version");
-                m_setHostType = load<FSetHostTypeDelegate>("runtime_set_host_type");
-                m_setHostData = load<FSetHostDataDelegate>("runtime_set_host_data");
-                m_getBoundPort = load<FGetBoundPortDelegate>("runtime_get_bound_port");
+                m_hostInfo = load<FHostInfoDelegate>("runtime_host_info");
                 m_listHosts = load<FListHostsDelegate>("runtime_list_hosts");
                 m_on = load<FOnDelegate>("runtime_on");
                 m_off = load<FOffDelegate>("runtime_off");
@@ -559,7 +520,6 @@ namespace RapidLink.RuntimeSdk
                 m_event = load<FEventDelegate>("runtime_event");
                 m_eventAsync = load<FAsyncEventDelegate>("runtime_async_event");
                 m_eventSync = load<FSyncEventDelegate>("runtime_sync_event");
-                m_nextTaskId = load<FNextIdDelegate>("runtime_next_task_id");
                 m_task = load<FAddTaskDelegate>("runtime_task");
                 m_taskAsync = load<FAsyncTaskDelegate>("runtime_async_task");
                 m_taskSync = load<FWaitTaskDelegate>("runtime_sync_task");
@@ -584,12 +544,8 @@ namespace RapidLink.RuntimeSdk
         public uint GetAbiVersion() { return m_abiVersion(); }
         /// <summary>获取通信协议版本号。</summary>
         public uint EnvelopeVersion() { return m_envelopeVersion(); }
-        /// <summary>查询当前宿主已绑定的业务监听端口（未启动时返回 0）。</summary>
-        public int BoundPort() { return m_module != IntPtr.Zero ? m_getBoundPort() : 0; }
         /// <summary>查询当前主线程是否正在执行同步阻塞等待（TaskSync / StreamSync / EventSync）。</summary>
         public bool IsInSyncWait() { return m_initialized && m_isInSyncWait() != 0; }
-        /// <summary>分配下一个偶数任务或流 ID。</summary>
-        public ulong NextTaskId() { return m_nextTaskId(); }
 
         private static IntPtr allocUtf8Z(string value)
         {
@@ -623,50 +579,46 @@ namespace RapidLink.RuntimeSdk
             return Encoding.UTF8.GetString(bytes);
         }
 
-        /// <summary>设置宿主类型标识名称（UTF-8）。</summary>
-        public bool SetHostType(string hostType)
+        private static RuntimeHostInfo fromNativeHostInfo(FNativeHostInfo native)
         {
-            if (string.IsNullOrEmpty(hostType))
+            byte[] hostData = new byte[(int)native.HostDataLen];
+            if (native.HostDataLen != 0U && native.HostData != IntPtr.Zero)
             {
-                return false;
+                Marshal.Copy(native.HostData, hostData, 0, hostData.Length);
             }
-            IntPtr value = allocUtf8Z(hostType);
+            return new RuntimeHostInfo(
+                native.HostPort,
+                native.ProcessId,
+                native.EnvelopeProtoVersion,
+                readUtf8Z(native.HostType),
+                hostData);
+        }
+
+        /// <summary>查询当前宿主的运行信息快照（未启动时返回 null）。</summary>
+        public RuntimeHostInfo HostInfo()
+        {
+            if (m_module == IntPtr.Zero)
+            {
+                return null;
+            }
+            IntPtr infoPtr = IntPtr.Zero;
+            if (m_hostInfo(out infoPtr) == 0 || infoPtr == IntPtr.Zero)
+            {
+                if (infoPtr != IntPtr.Zero)
+                {
+                    m_free(infoPtr);
+                }
+                return null;
+            }
             try
             {
-                return m_setHostType(value) != 0;
+                FNativeHostInfo native = (FNativeHostInfo)Marshal.PtrToStructure(infoPtr, typeof(FNativeHostInfo));
+                return fromNativeHostInfo(native);
             }
             finally
             {
-                Marshal.FreeHGlobal(value);
+                m_free(infoPtr);
             }
-        }
-
-        /// <summary>设置或更新宿主自定义元数据（null 或空数组清空，最大 256 KB）。</summary>
-        public bool SetHostData(byte[] hostData)
-        {
-            if (hostData == null || hostData.Length == 0)
-            {
-                return m_setHostData(IntPtr.Zero, 0U) != 0;
-            }
-            GCHandle handle = GCHandle.Alloc(hostData, GCHandleType.Pinned);
-            try
-            {
-                return m_setHostData(handle.AddrOfPinnedObject(), (uint)hostData.Length) != 0;
-            }
-            finally
-            {
-                handle.Free();
-            }
-        }
-
-        /// <summary>按 UTF-8 字符串设置或更新宿主自定义元数据。</summary>
-        public bool SetHostData(string utf8Text)
-        {
-            if (string.IsNullOrEmpty(utf8Text))
-            {
-                return m_setHostData(IntPtr.Zero, 0U) != 0;
-            }
-            return SetHostData(Encoding.UTF8.GetBytes(utf8Text));
         }
 
         /// <summary>枚举本机所有在线宿主列表。</summary>
@@ -692,17 +644,7 @@ namespace RapidLink.RuntimeSdk
                     {
                         IntPtr itemPtr = new IntPtr(itemsPtr.ToInt64() + (long)i * itemSize);
                         FNativeHostInfo native = (FNativeHostInfo)Marshal.PtrToStructure(itemPtr, typeof(FNativeHostInfo));
-                        byte[] hostData = new byte[(int)native.HostDataLen];
-                        if (native.HostDataLen != 0U && native.HostData != IntPtr.Zero)
-                        {
-                            Marshal.Copy(native.HostData, hostData, 0, hostData.Length);
-                        }
-                        result.Add(new RuntimeHostInfo(
-                            native.HostPort,
-                            native.ProcessId,
-                            native.EnvelopeProtoVersion,
-                            readUtf8Z(native.HostType),
-                            hostData));
+                        result.Add(fromNativeHostInfo(native));
                     }
                 }
                 return result;
@@ -825,69 +767,52 @@ namespace RapidLink.RuntimeSdk
             }
         }
 
-        /// <summary>启动运行时服务（options 为 null 时默认使用 Platform 派发模式）。</summary>
-        public bool Init(RuntimeInitOptions options = null)
+        private bool initInternal(RuntimeInitOptions options, bool external, Action onWakeup)
         {
             bool wasInitialized = m_initialized;
             if (!ensureNativeListener())
             {
                 return false;
             }
-            if (options == null)
-            {
-                try
-                {
-                    bool ok = m_init() != 0;
-                    if (ok)
-                    {
-                        m_initialized = true;
-                    }
-                    else if (!wasInitialized)
-                    {
-                        unregisterNativeListener();
-                    }
-                    return ok;
-                }
-                catch
-                {
-                    if (!wasInitialized)
-                    {
-                        unregisterNativeListener();
-                    }
-                    throw;
-                }
-            }
 
             IntPtr hostTypePtr = IntPtr.Zero;
+            IntPtr optionsPtr = IntPtr.Zero;
             GCHandle hostDataHandle = default(GCHandle);
             Action prevWakeupAction = m_wakeupAction;
             try
             {
-                FNativeInitOptions native = new FNativeInitOptions();
-                native.Size = (uint)Marshal.SizeOf(typeof(FNativeInitOptions));
-                native.DispatchMode = (uint)options.DispatchMode;
-                if (!string.IsNullOrEmpty(options.HostType))
+                if (options != null)
                 {
-                    hostTypePtr = allocUtf8Z(options.HostType);
-                    native.HostType = hostTypePtr;
+                    FNativeInitOptions native = new FNativeInitOptions();
+                    if (!string.IsNullOrEmpty(options.HostType))
+                    {
+                        hostTypePtr = allocUtf8Z(options.HostType);
+                        native.HostType = hostTypePtr;
+                    }
+                    if (options.HostData != null && options.HostData.Length > 0)
+                    {
+                        hostDataHandle = GCHandle.Alloc(options.HostData, GCHandleType.Pinned);
+                        native.HostData = hostDataHandle.AddrOfPinnedObject();
+                        native.HostDataLen = (uint)options.HostData.Length;
+                    }
+                    optionsPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(FNativeInitOptions)));
+                    Marshal.StructureToPtr(native, optionsPtr, false);
                 }
-                if (options.HostData != null && options.HostData.Length > 0)
+
+                IntPtr wakeupPtr = IntPtr.Zero;
+                if (external && onWakeup != null)
                 {
-                    hostDataHandle = GCHandle.Alloc(options.HostData, GCHandleType.Pinned);
-                    native.HostData = hostDataHandle.AddrOfPinnedObject();
-                    native.HostDataLen = (uint)options.HostData.Length;
-                }
-                if (options.DispatchMode == RuntimeDispatchMode.External && options.OnWakeup != null)
-                {
-                    /** 始终复用与实例同生命周期的固定非托管跳板，杜绝重复 Init 时旧委托被 GC 回收导致本机悬空调用 */
                     if (m_wakeupTrampoline == null)
                     {
                         m_wakeupTrampoline = onNativeWakeup;
                     }
-                    m_wakeupAction = options.OnWakeup;
-                    native.OnWakeup = Marshal.GetFunctionPointerForDelegate(m_wakeupTrampoline);
+                    m_wakeupAction = onWakeup;
+                    wakeupPtr = Marshal.GetFunctionPointerForDelegate(m_wakeupTrampoline);
                 }
-                bool ok = m_initEx(ref native) != 0;
+
+                bool ok = external
+                    ? m_initExternal(optionsPtr, wakeupPtr, IntPtr.Zero) != 0
+                    : m_init(optionsPtr) != 0;
                 if (ok)
                 {
                     m_initialized = true;
@@ -913,6 +838,10 @@ namespace RapidLink.RuntimeSdk
             }
             finally
             {
+                if (optionsPtr != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(optionsPtr);
+                }
                 if (hostDataHandle.IsAllocated)
                 {
                     hostDataHandle.Free();
@@ -924,31 +853,22 @@ namespace RapidLink.RuntimeSdk
             }
         }
 
-        /// <summary>按指定配置启动运行时服务（等价于 Init(options)，保留向后兼容）。</summary>
-        public bool InitEx(RuntimeInitOptions options)
+        /// <summary>启动运行时服务（接入平台原生主循环：Windows HWND_MESSAGE / macOS GCD）。</summary>
+        public bool Init(RuntimeInitOptions options = null)
         {
-            return Init(options);
+            return initInternal(options, false, null);
         }
 
-        /// <summary>【External 模式】在主线程非阻塞排空一次就绪事件，有活动返回 true。</summary>
+        /// <summary>以【外部主循环托管模式】启动运行时服务（由宿主主线程调用 Poll() 排空）。</summary>
+        public bool InitExternal(RuntimeInitOptions options = null, Action onWakeup = null)
+        {
+            return initInternal(options, true, onWakeup);
+        }
+
+        /// <summary>【外部托管模式】在主线程非阻塞排空一次就绪事件，有活动返回 true。</summary>
         public bool Poll()
         {
             return m_initialized && m_poll() != 0;
-        }
-
-        /// <summary>【Owned 模式】在主线程运行阻塞事件循环，直至调用 Stop() 或 Destroy()。</summary>
-        public bool Run()
-        {
-            return m_initialized && m_run() != 0;
-        }
-
-        /// <summary>【Owned 模式】跨线程请求退出 Run() 并立即唤醒主线程。</summary>
-        public void Stop()
-        {
-            if (m_module != IntPtr.Zero && m_stop != null)
-            {
-                m_stop();
-            }
         }
 
         /// <summary>停止并销毁运行时服务，清空全部事件订阅并释放所有已固定的 GCHandle 回调句柄。</summary>

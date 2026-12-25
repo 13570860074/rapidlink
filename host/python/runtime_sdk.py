@@ -47,19 +47,10 @@ class StreamType(IntEnum):
     END = 2
 
 
-class DispatchMode(IntEnum):
-    """主线程事件循环派发模式（平台原生主循环 / 外部托管轮询 / Runtime 自管阻塞循环）。"""
-    PLATFORM = 0
-    EXTERNAL = 1
-    OWNED = 2
-
-
 @dataclass(frozen=True)
 class InitOptions:
     """运行时初始化配置（对齐 runtime_init_options_t）。"""
-    dispatch_mode: int = int(DispatchMode.PLATFORM)
     host_type: object = None
-    on_wakeup: object = None
     host_data: object = None
 
 
@@ -280,14 +271,9 @@ class _NativeEventItem(ctypes.Structure):
 class _NativeInitOptions(ctypes.Structure):
     _pack_ = 8
     _fields_ = [
-        ("size", c_uint32),
-        ("dispatchMode", c_uint32),
         ("hostType", c_char_p),
-        ("onWakeup", c_void_p),
-        ("wakeupUserData", c_void_p),
-        ("hostData", POINTER(c_uint8)),
         ("hostDataLen", c_uint32),
-        ("reserved", c_uint32),
+        ("hostData", POINTER(c_uint8)),
     ]
 
 
@@ -297,8 +283,8 @@ class _NativeHostInfo(ctypes.Structure):
         ("hostPort", c_int32),
         ("processId", c_uint32),
         ("envelopeProtoVersion", c_uint32),
-        ("hostDataLen", c_uint32),
         ("hostType", c_char_p),
+        ("hostDataLen", c_uint32),
         ("hostData", POINTER(c_uint8)),
     ]
 
@@ -352,7 +338,7 @@ class RuntimeHost:
     """RapidLink Runtime 宿主侧 Python 封装（与 C++ / TypeScript / C# RuntimeHost 一一对应）。"""
 
     def __init__(self, path):
-        """按绝对路径加载 Runtime 动态库，绑定全部 30 个 C ABI 导出符号并校验 ABI 版本。"""
+        """按绝对路径加载 Runtime 动态库，绑定全部 25 个 C ABI 导出符号并校验 ABI 版本。"""
         if not path:
             raise ValueError("path must be an absolute library path")
         self._lib = ctypes.CDLL(path)
@@ -369,22 +355,17 @@ class RuntimeHost:
             signatures = {
                 "runtime_abi_version": (c_uint32, []),
                 "runtime_envelope_version": (c_uint32, []),
-                "runtime_init": (c_uint8, []),
-                "runtime_init_ex": (c_uint8, [POINTER(_NativeInitOptions)]),
+                "runtime_init": (c_uint8, [POINTER(_NativeInitOptions)]),
+                "runtime_init_external": (c_uint8, [POINTER(_NativeInitOptions), c_void_p, c_void_p]),
                 "runtime_destroy": (None, []),
                 "runtime_poll": (c_uint8, []),
-                "runtime_run": (c_uint8, []),
-                "runtime_stop": (None, []),
                 "runtime_is_in_sync_wait": (c_uint8, []),
-                "runtime_set_host_type": (c_uint8, [c_char_p]),
-                "runtime_set_host_data": (c_uint8, [POINTER(c_uint8), c_uint32]),
-                "runtime_get_bound_port": (c_int32, []),
+                "runtime_host_info": (c_uint8, [POINTER(POINTER(_NativeHostInfo))]),
                 "runtime_list_hosts": (c_uint8, [POINTER(POINTER(_NativeHostInfo)), POINTER(c_uint32)]),
                 "runtime_on": (c_uint32, [POINTER(_NativeCallbacks)]),
                 "runtime_off": (c_uint8, [c_uint32]),
                 "runtime_event_count": (c_uint32, [c_uint32]),
                 "runtime_event_envelopes": (c_uint8, [c_uint32, POINTER(POINTER(_NativeEventItem)), POINTER(c_uint32)]),
-                "runtime_next_task_id": (c_uint64, []),
                 "runtime_task": (c_uint64, [POINTER(_NativeTaskOptions)]),
                 "runtime_async_task": (c_uint8, [POINTER(_NativeTaskOptions), POINTER(c_void_p), c_void_p]),
                 "runtime_sync_task": (c_uint8, [POINTER(_NativeTaskOptions), POINTER(POINTER(_NativeEnvelope))]),
@@ -435,13 +416,11 @@ class RuntimeHost:
             self._wakeup_trampoline_ref = WAKEUP_CALLBACK(_trampoline)
         return self._wakeup_trampoline_ref
 
-    def init(self, options=None):
-        """启动运行时服务（options 为 None 时默认使用 PLATFORM 派发模式）。"""
+    @staticmethod
+    def _build_native_init_options(options):
+        """校验并将 Python InitOptions 转换为 ctypes _NativeInitOptions（持有底层缓冲引用防 GC）。"""
         if options is None:
-            ok = self._lib.runtime_init() != 0
-            if ok:
-                self._initialized = True
-            return ok
+            return None, None, None
         if not isinstance(options, InitOptions):
             raise TypeError("expected InitOptions")
 
@@ -455,48 +434,45 @@ class RuntimeHost:
             host_data_buf = (c_uint8 * host_data_len).from_buffer_copy(raw_host_data)
             host_data_ptr = ctypes.cast(host_data_buf, POINTER(c_uint8))
 
+        native = _NativeInitOptions(
+            hostType=host_type_bytes,
+            hostDataLen=host_data_len,
+            hostData=host_data_ptr,
+        )
+        return native, host_type_bytes, host_data_buf
+
+    def init(self, options=None):
+        """启动运行时服务（接入平台原生主循环：Windows HWND_MESSAGE / macOS GCD）。"""
+        native, _ht, _hd = self._build_native_init_options(options)
+        opts_arg = ctypes.byref(native) if native is not None else None
+        ok = self._lib.runtime_init(opts_arg) != 0
+        if ok:
+            self._initialized = True
+        return ok
+
+    def init_external(self, options=None, on_wakeup=None):
+        """以【外部主循环托管模式】启动运行时服务（由宿主主线程调用 poll() 排空）。"""
+        native, _ht, _hd = self._build_native_init_options(options)
         prev_wakeup_cb = self._wakeup_cb
         wakeup_ptr = None
-        if int(options.dispatch_mode) == int(DispatchMode.EXTERNAL) and options.on_wakeup is not None:
-            if not callable(options.on_wakeup):
+        if on_wakeup is not None:
+            if not callable(on_wakeup):
                 raise TypeError("on_wakeup must be callable")
             trampoline = self._ensure_wakeup_trampoline()
-            self._wakeup_cb = options.on_wakeup
+            self._wakeup_cb = on_wakeup
             wakeup_ptr = ctypes.cast(trampoline, c_void_p).value
 
-        native = _NativeInitOptions(
-            size=ctypes.sizeof(_NativeInitOptions),
-            dispatchMode=int(options.dispatch_mode),
-            hostType=host_type_bytes,
-            onWakeup=wakeup_ptr,
-            wakeupUserData=None,
-            hostData=host_data_ptr,
-            hostDataLen=host_data_len,
-            reserved=0,
-        )
-        ok = self._lib.runtime_init_ex(ctypes.byref(native)) != 0
+        opts_arg = ctypes.byref(native) if native is not None else None
+        ok = self._lib.runtime_init_external(opts_arg, wakeup_ptr, None) != 0
         if ok:
             self._initialized = True
         else:
             self._wakeup_cb = prev_wakeup_cb
         return ok
 
-    def init_ex(self, options=None):
-        """按指定 InitOptions 启动运行时服务（等价于 init(options)，保留向后兼容）。"""
-        return self.init(options)
-
     def poll(self):
-        """【EXTERNAL 模式】在主线程非阻塞排空一次就绪消息，有活动返回 True。"""
+        """【外部托管模式】在主线程非阻塞排空一次就绪消息，有活动返回 True。"""
         return self._initialized and self._lib.runtime_poll() != 0
-
-    def run(self):
-        """【OWNED 模式】在主线程运行阻塞事件循环，直至调用 stop() 或 destroy()。"""
-        return self._initialized and self._lib.runtime_run() != 0
-
-    def stop(self):
-        """【OWNED 模式】线程安全地请求退出 run() 并唤醒主线程。"""
-        if self._lib is not None:
-            self._lib.runtime_stop()
 
     def is_in_sync_wait(self):
         """查询当前主线程是否正在执行 task_sync / stream_sync / event_sync 同步等待。"""
@@ -519,26 +495,35 @@ class RuntimeHost:
         """获取动态库支持的 Envelope 协议版本号。"""
         return self._lib.runtime_envelope_version()
 
-    def bound_port(self):
-        """查询当前宿主已绑定的业务监听端口（未启动时返回 0）。"""
-        return int(self._lib.runtime_get_bound_port()) if self._lib is not None else 0
+    @staticmethod
+    def _host_info_from_native(item):
+        raw_data = (
+            ctypes.string_at(item.hostData, item.hostDataLen)
+            if item.hostDataLen and item.hostData
+            else b""
+        )
+        return HostInfo(
+            host_port=int(item.hostPort),
+            process_id=int(item.processId),
+            envelope_proto_version=int(item.envelopeProtoVersion),
+            host_type=item.hostType.decode("utf-8", errors="replace") if item.hostType else "",
+            host_data=raw_data,
+        )
 
-    def set_host_type(self, host_type):
-        """设置宿主类型标识名称（UTF-8）。"""
-        if not host_type:
-            return False
-        if isinstance(host_type, str):
-            host_type = host_type.encode("utf-8")
-        return self._lib.runtime_set_host_type(host_type) != 0
-
-    def set_host_data(self, data=None):
-        """设置或更新宿主自定义元数据（支持 bytes 或 UTF-8 str；None 或空字节清空，最大 256 KB）。"""
-        raw = _coerce_bytes(data)
-        if not raw:
-            return self._lib.runtime_set_host_data(None, 0) != 0
-        buf = (c_uint8 * len(raw)).from_buffer_copy(raw)
-        ptr = ctypes.cast(buf, POINTER(c_uint8))
-        return self._lib.runtime_set_host_data(ptr, len(raw)) != 0
+    def host_info(self):
+        """查询当前宿主的运行信息快照（未启动时返回 None）。"""
+        if self._lib is None:
+            return None
+        info_ptr = POINTER(_NativeHostInfo)()
+        ok = self._lib.runtime_host_info(ctypes.byref(info_ptr))
+        if ok == 0 or not info_ptr:
+            if info_ptr:
+                self._lib.runtime_free(ctypes.cast(info_ptr, c_void_p))
+            return None
+        try:
+            return self._host_info_from_native(info_ptr.contents)
+        finally:
+            self._lib.runtime_free(ctypes.cast(info_ptr, c_void_p))
 
     def list_hosts(self):
         """枚举本机所有在线宿主列表（含各宿主自定义元数据）。"""
@@ -552,24 +537,7 @@ class RuntimeHost:
                 self._lib.runtime_free(ctypes.cast(items_ptr, c_void_p))
             return []
         try:
-            result = []
-            for i in range(count.value):
-                item = items_ptr[i]
-                raw_data = (
-                    ctypes.string_at(item.hostData, item.hostDataLen)
-                    if item.hostDataLen and item.hostData
-                    else b""
-                )
-                result.append(
-                    HostInfo(
-                        host_port=int(item.hostPort),
-                        process_id=int(item.processId),
-                        envelope_proto_version=int(item.envelopeProtoVersion),
-                        host_type=item.hostType.decode("utf-8", errors="replace") if item.hostType else "",
-                        host_data=raw_data,
-                    )
-                )
-            return result
+            return [self._host_info_from_native(items_ptr[i]) for i in range(count.value)]
         finally:
             self._lib.runtime_free(ctypes.cast(items_ptr, c_void_p))
 
@@ -690,10 +658,6 @@ class RuntimeHost:
     def on_reply(self, listener):
         """监听未指定专属回调的兜底回复。"""
         return 0 if not callable(listener) else self.on(RuntimeCallbacks(on_reply=listener))
-
-    def next_task_id(self):
-        """分配下一个偶数任务或流 ID。"""
-        return self._lib.runtime_next_task_id()
 
     @staticmethod
     def _envelope_from_native(view):

@@ -72,42 +72,20 @@ extern "C"
         RUNTIME_STREAM_END = 2
     };
 
-    /** 主线程事件循环派发模式 */
-    typedef uint32_t runtime_dispatch_mode_t;
-    enum
-    {
-        /** 默认：接入平台原生主循环自动派发（Windows HWND_MESSAGE / macOS GCD） */
-        RUNTIME_DISPATCH_PLATFORM = 0,
-        /** 外部主循环托管：后台有任务时触发 onWakeup，由宿主在主线程调用 runtime_poll() 排空 */
-        RUNTIME_DISPATCH_EXTERNAL = 1,
-        /** Runtime 自管主循环：主线程调用 runtime_run() 纯阻塞运行，跨线程调用 runtime_stop() 退出 */
-        RUNTIME_DISPATCH_OWNED = 2
-    };
-
-    /** EXTERNAL 模式下跨线程唤醒主循环的通知回调（可能从任意后台线程调用，须保证线程安全） */
+    /** 外部主循环托管模式下跨线程唤醒主循环的通知回调（可能从任意后台线程调用，须保证线程安全） */
     typedef void(RUNTIME_SDK_CALL *runtime_wakeup_callback_t)(void *userData);
 
 #pragma pack(push, 8)
 
-    /** 运行时初始化配置（通过 size 支持向后兼容扩展） */
+    /** 运行时初始化配置 */
     typedef struct runtime_init_options
     {
-        /** 结构体大小，固定填 sizeof(runtime_init_options_t) */
-        uint32_t size;
-        /** 主线程事件循环派发模式（默认 RUNTIME_DISPATCH_PLATFORM） */
-        runtime_dispatch_mode_t dispatchMode;
-        /** 可选：宿主类型名（非空时等价于提前调用 runtime_set_host_type） */
+        /** 可选：宿主类型标识（UTF-8 以 '\0' 结尾，可为 NULL） */
         const char *hostType;
-        /** 仅 EXTERNAL 模式使用：跨线程唤醒回调（可为 NULL，表示由宿主自行驱动 runtime_poll） */
-        runtime_wakeup_callback_t onWakeup;
-        /** 传给 onWakeup 的用户上下文 */
-        void *wakeupUserData;
-        /** 可选：初始宿主自定义元数据字节指针 */
-        const uint8_t *hostData;
-        /** 初始宿主自定义元数据字节长度 */
+        /** 可选：自定义宿主数据字节长度 */
         uint32_t hostDataLen;
-        /** 显式 8 字节对齐保留字段（置 0） */
-        uint32_t reserved;
+        /** 可选：自定义宿主数据字节指针（hostDataLen 为 0 时可为 NULL；最大 256 KB） */
+        const uint8_t *hostData;
     } runtime_init_options_t;
 
     /** 在线宿主发现记录快照（由 runtime_list_hosts 返回，调用 runtime_free 一次性释放） */
@@ -119,10 +97,10 @@ extern "C"
         uint32_t processId;
         /** 宿主支持的 Envelope 协议版本 */
         uint32_t envelopeProtoVersion;
-        /** 自定义宿主数据长度 */
-        uint32_t hostDataLen;
         /** 宿主类型标识（UTF-8 以 '\0' 结尾） */
         const char *hostType;
+        /** 自定义宿主数据长度 */
+        uint32_t hostDataLen;
         /** 自定义宿主数据指针（hostDataLen 为 0 时为 NULL） */
         const uint8_t *hostData;
     } runtime_host_info_t;
@@ -273,35 +251,23 @@ extern "C"
     /** 获取通信协议版本号 */
     RUNTIME_SDK_EXPORT uint32_t RUNTIME_SDK_CALL runtime_envelope_version(void);
 
-    /** 启动运行时服务（等价于 runtime_init_ex(NULL)，默认使用 RUNTIME_DISPATCH_PLATFORM 模式） */
-    RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_init(void);
+    /** 启动运行时服务（接入平台原生主循环：Windows HWND_MESSAGE / macOS GCD；options 可为 NULL） */
+    RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_init(const runtime_init_options_t *options);
 
-    /** 带配置启动运行时服务（options 为 NULL 时等价于 runtime_init） */
-    RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_init_ex(const runtime_init_options_t *options);
+    /** 以【外部主循环托管模式】启动运行时服务（options 与 onWakeup 均可为 NULL，由宿主主线程调用 runtime_poll() 排空） */
+    RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_init_external(const runtime_init_options_t *options, runtime_wakeup_callback_t onWakeup, void *userData);
 
-    /** 停止并销毁运行时服务（清空全部已注册监听，OWNED 模式下自动唤醒退出） */
+    /** 停止并销毁运行时服务（清空全部已注册监听） */
     RUNTIME_SDK_EXPORT void RUNTIME_SDK_CALL runtime_destroy(void);
 
-    /** 【EXTERNAL 模式】在主线程非阻塞排空一次就绪的连接/断开/入站消息；有活动返回 TRUE */
+    /** 【外部托管模式】在主线程非阻塞排空一次就绪的连接/断开/入站消息；有活动返回 TRUE */
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_poll(void);
-
-    /** 【OWNED 模式】在主线程运行纯阻塞事件循环，直至其他线程或回调调用 runtime_stop() / runtime_destroy() */
-    RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_run(void);
-
-    /** 【OWNED 模式】线程安全地请求退出 runtime_run() 并立即唤醒主线程 */
-    RUNTIME_SDK_EXPORT void RUNTIME_SDK_CALL runtime_stop(void);
 
     /** 查询当前主线程是否正在执行 runtime_sync_* 同步等待（处于等待期间时宿主不能调度切上下文异步回调） */
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_is_in_sync_wait(void);
 
-    /** 设置宿主类型名称 */
-    RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_set_host_type(const char *hostType);
-
-    /** 设置或更新宿主自定义数据（data 为 NULL 且 dataLen 为 0 时清空；最大 256 KB） */
-    RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_set_host_data(const uint8_t *data, uint32_t dataLen);
-
-    /** 查询当前宿主已绑定的业务监听端口（未启动或未绑定时返回 0） */
-    RUNTIME_SDK_EXPORT int32_t RUNTIME_SDK_CALL runtime_get_bound_port(void);
+    /** 查询当前宿主的运行信息快照（未启动返回 FALSE；*outInfo 非 NULL 时须调用 runtime_free 释放） */
+    RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_host_info(runtime_host_info_t **outInfo);
 
     /** 查询本机所有存活宿主列表（非空时须调用 runtime_free(outHosts) 释放） */
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_list_hosts(runtime_host_info_t **outHosts, uint32_t *outCount);
@@ -312,10 +278,7 @@ extern "C"
     /** 移除指定监听 */
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_off(uint32_t listenerId);
 
-    /** 分配一个新的偶数任务或流 id */
-    RUNTIME_SDK_EXPORT uint64_t RUNTIME_SDK_CALL runtime_next_task_id(void);
-
-#if true
+#if 1
     /** 发送任务（不等待回复），成功返回任务 id，失败返回 0 */
     RUNTIME_SDK_EXPORT uint64_t RUNTIME_SDK_CALL runtime_task(const runtime_task_options_t *options);
 
@@ -326,7 +289,7 @@ extern "C"
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_async_task(const runtime_task_options_t *options, const runtime_task_callback_t *callback, void *userData);
 #endif
 
-#if true
+#if 1
     /** 发送流消息（不等待回复），成功返回流 id，失败返回 0 */
     RUNTIME_SDK_EXPORT uint64_t RUNTIME_SDK_CALL runtime_stream(const runtime_stream_options_t *options);
 
@@ -337,7 +300,7 @@ extern "C"
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_sync_stream(const runtime_stream_options_t *options, runtime_envelope_t **outReply);
 #endif
 
-#if true
+#if 1
     /** 触发指定事件订阅（不等待回复） */
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_event(const runtime_event_options_t *options);
 
@@ -354,7 +317,7 @@ extern "C"
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_sync_event(const runtime_event_options_t *options, runtime_envelope_t **outReply);
 #endif
 
-    /** 释放 runtime_sync_task / runtime_sync_stream / runtime_sync_event / runtime_event_envelopes / runtime_list_hosts 输出的对象 */
+    /** 释放 runtime_sync_task / runtime_sync_stream / runtime_sync_event / runtime_event_envelopes / runtime_host_info / runtime_list_hosts 输出的对象 */
     RUNTIME_SDK_EXPORT void RUNTIME_SDK_CALL runtime_free(const void *ptr);
 
     /** 回复客户端的任务、流或事件消息 */

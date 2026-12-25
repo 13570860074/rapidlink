@@ -2,7 +2,6 @@
 export { loadNativeRuntimeBinding } from "./native-binding";
 export { RuntimeHost, runtimeHost, runtime } from "./runtime";
 export {
-    RuntimeDispatchMode,
     RuntimeEnvelopeCtrl,
     RuntimeMessageType,
     RuntimeStreamType,

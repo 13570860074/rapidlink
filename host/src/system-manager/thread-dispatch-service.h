@@ -13,10 +13,19 @@
 namespace runtime
 {
 
+/** 主线程事件循环派发模式（内部实现用） */
+enum class EDispatchMode : uint32_t
+{
+	/** 接入平台原生主循环自动派发（Windows HWND_MESSAGE / macOS GCD） */
+	Platform = 0,
+	/** 外部主循环托管：后台有任务时触发 onWakeup，由宿主主线程调用 runtime_poll() 排空 */
+	External = 1
+};
+
 /** 主线程派发配置（实例级，彻底无全局静态状态） */
 struct FThreadDispatchConfig
 {
-	runtime_dispatch_mode_t mode = RUNTIME_DISPATCH_PLATFORM;
+	EDispatchMode mode = EDispatchMode::Platform;
 	runtime_wakeup_callback_t onWakeup = NULL;
 	void *wakeupUserData = NULL;
 };
@@ -31,10 +40,7 @@ public:
 	~FThreadDispatchService();
 
 	/** 检查当前构建平台是否支持指定派发模式 */
-	static bool isModeSupported(runtime_dispatch_mode_t mode);
-
-	/** 线程安全地请求退出当前活跃的 OWNED 主循环（可跨线程、可与 runtime_destroy 并发调用） */
-	static void requestGlobalStop();
+	static bool isModeSupported(EDispatchMode mode);
 
 	/** 在初始化主线程启动派发服务 */
 	void onInit();
@@ -43,7 +49,7 @@ public:
 	void stop();
 
 	/** 当前派发模式 */
-	runtime_dispatch_mode_t mode() const;
+	EDispatchMode mode() const;
 
 	/** 当前调用线程是否为初始化主线程 */
 	bool isOwnerThread() const;
@@ -55,16 +61,12 @@ public:
 	/** 【EXTERNAL 模式】在主线程非阻塞排空一次任务队列（返回是否消费了任务） */
 	bool poll();
 
-	/** 【OWNED 模式】主循环进入/退出重入保护、排空与纯阻塞等待 */
-	bool beginRun();
-	void endRun();
-	bool waitForWakeup();
+	/** 在主线程排空当前待处理任务队列 */
 	bool process();
 
 private:
 	FThreadDispatchConfig m_config;
 	std::atomic_bool m_accepting;
-	std::atomic_bool m_runningLoop;
 	std::thread::id m_ownerThread;
 	std::unique_ptr<FThreadDispatch> m_dispatch;
 

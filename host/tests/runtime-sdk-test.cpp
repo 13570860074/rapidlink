@@ -149,6 +149,8 @@ static void checkWaitTasks()
     CHECK(context.count == 1);
 }
 
+static const uint8_t kOoBinaryMeta[] = {0x00, 0x7F, 0x80, 0xFE, 0xFF, 'R', 'L'};
+
 /** 验证 C++ 面向对象封装 RuntimeHost 在动态加载函数表下的生命周期、本地宿主表与异常参数行为 */
 static void checkOoHostLive()
 {
@@ -156,11 +158,18 @@ static void checkOoHostLive()
     CHECK(rt.abiVersion() == RUNTIME_SDK_ABI_VERSION);
     CHECK(rt.envelopeVersion() == envelope_proto_version());
     CHECK(!rt.isInSyncWait());
-    CHECK(rt.boundPort() > 0);
 
-    CHECK(rt.setHostType("cpp-oo-host"));
-    const uint8_t binaryMeta[] = {0x00, 0x7F, 0x80, 0xFE, 0xFF, 'R', 'L'};
-    CHECK(rt.setHostData(binaryMeta, static_cast<uint32_t>(sizeof(binaryMeta))));
+    runtime_host_info_t *selfInfo = rt.hostInfo();
+    CHECK(selfInfo != NULL);
+    const int32_t boundPort = selfInfo != NULL ? selfInfo->hostPort : 0;
+    CHECK(boundPort > 0);
+    if (selfInfo != NULL)
+    {
+        CHECK(selfInfo->hostType != NULL && std::strcmp(selfInfo->hostType, "cpp-oo-host") == 0);
+        CHECK(selfInfo->hostDataLen == sizeof(kOoBinaryMeta) && selfInfo->hostData != NULL &&
+              std::memcmp(selfInfo->hostData, kOoBinaryMeta, sizeof(kOoBinaryMeta)) == 0);
+        rt.free(selfInfo);
+    }
 
     runtime_host_info_t *hosts = NULL;
     uint32_t hostCount = 0U;
@@ -169,12 +178,12 @@ static void checkOoHostLive()
     bool foundSelf = false;
     for (uint32_t i = 0U; i < hostCount; ++i)
     {
-        if (hosts[i].hostPort == rt.boundPort() &&
+        if (hosts[i].hostPort == boundPort &&
             hosts[i].hostType != NULL &&
             std::strcmp(hosts[i].hostType, "cpp-oo-host") == 0 &&
-            hosts[i].hostDataLen == sizeof(binaryMeta) &&
+            hosts[i].hostDataLen == sizeof(kOoBinaryMeta) &&
             hosts[i].hostData != NULL &&
-            std::memcmp(hosts[i].hostData, binaryMeta, sizeof(binaryMeta)) == 0)
+            std::memcmp(hosts[i].hostData, kOoBinaryMeta, sizeof(kOoBinaryMeta)) == 0)
         {
             foundSelf = true;
             break;
@@ -183,19 +192,14 @@ static void checkOoHostLive()
     CHECK(foundSelf);
     rt.free(hosts);
 
-    // 清空自定义数据
-    CHECK(rt.setHostData(NULL, 0U));
-    CHECK(!rt.setHostData(NULL, 4U));
-    std::vector<uint8_t> oversized(300U * 1024U, 0x41U);
-    CHECK(!rt.setHostData(oversized.data(), static_cast<uint32_t>(oversized.size())));
+    runtime_callbacks_t emptyCbs = {};
+    emptyCbs.size = static_cast<uint32_t>(sizeof(emptyCbs));
+    CHECK(rt.on(emptyCbs) == 0U);
 
-    CHECK(rt.on(runtime::RuntimeCallbacks{}) == 0U);
-    CHECK(rt.onOpen(nullptr) == 0U);
-    const uint32_t singleId = rt.onOpen([](uint32_t) {});
-    CHECK(singleId != 0U && rt.off(singleId));
-    runtime::RuntimeCallbacks batchCbs;
-    batchCbs.onTask = [](uint32_t, const runtime_envelope_t *) {};
-    const uint32_t batchId = rt.on(std::move(batchCbs));
+    runtime_callbacks_t ooCbs = {};
+    ooCbs.size = static_cast<uint32_t>(sizeof(ooCbs));
+    ooCbs.onTask = [](void *, uint32_t, const runtime_envelope_t *) {};
+    const uint32_t batchId = rt.on(ooCbs);
     CHECK(batchId != 0U && rt.off(batchId));
 
     runtime_event_item_t *items = NULL;
@@ -206,11 +210,11 @@ static void checkOoHostLive()
 
     runtime_task_options_t badTask = {};
     CHECK(rt.taskSync(badTask) == NULL);
-    CHECK(!rt.taskAsync(badTask, [](uint32_t, const runtime_envelope_t *) {}));
+    CHECK(!rt.taskAsync(badTask, [](void *, uint32_t, const runtime_envelope_t *) {}));
     runtime_stream_options_t badStream = {};
-    CHECK(!rt.streamAsync(badStream, [](uint32_t, const runtime_envelope_t *) {}));
+    CHECK(!rt.streamAsync(badStream, [](void *, uint32_t, const runtime_envelope_t *) {}));
     runtime_event_options_t badEvent = {};
-    CHECK(!rt.eventAsync(badEvent, [](uint32_t, const runtime_envelope_t *) {}));
+    CHECK(!rt.eventAsync(badEvent, [](void *, uint32_t, const runtime_envelope_t *) {}));
 }
 
 int main(int argc, char **argv)
@@ -226,7 +230,7 @@ int main(int argc, char **argv)
         return 2;
     }
     CHECK(runtime_abi_version() == 0U);
-    CHECK(runtime_init() == RUNTIME_SDK_FALSE);
+    CHECK(runtime_init(NULL) == RUNTIME_SDK_FALSE);
     CHECK(runtime_sdk_loader::open(NULL, argv[1]) == RUNTIME_SDK_INVALID_ARGUMENT);
     CHECK(runtime_sdk_loader::open(&library, NULL) == RUNTIME_SDK_INVALID_ARGUMENT);
     CHECK(runtime_sdk_loader::open(&library, "no_such_runtime.dll") == RUNTIME_SDK_INVALID_STATE);
@@ -242,14 +246,13 @@ int main(int argc, char **argv)
     CHECK(runtime_sdk_loader::open(&library, argv[1]) == RUNTIME_SDK_INVALID_STATE);
     CHECK(library.api.runtime_abi_version() == RUNTIME_SDK_ABI_VERSION);
     CHECK(runtime_abi_version() == RUNTIME_SDK_ABI_VERSION);
-    CHECK(runtime_get_bound_port() == 0);
-    CHECK(runtime_next_task_id() == 0);
+    runtime_host_info_t *preInfo = reinterpret_cast<runtime_host_info_t *>(0x1);
+    CHECK(!runtime_host_info(NULL));
+    CHECK(!runtime_host_info(&preInfo) && preInfo == NULL);
     CHECK(runtime_envelope_version() == envelope_proto_version());
-    CHECK(!runtime_set_host_type(NULL));
     CHECK(!runtime_list_hosts(NULL, NULL));
     CHECK(runtime_on(static_cast<const runtime_callbacks_t *>(NULL)) == 0U);
     CHECK(!runtime_off(0U));
-    CHECK(runtime_set_host_type("runtime-sdk-test"));
 
     runtime_callbacks_t badCbs = {};
     CHECK(runtime_on(&badCbs) == 0U);
@@ -275,69 +278,59 @@ int main(int argc, char **argv)
     CHECK(disposeCount == 1);
     CHECK(runtime_off(listener2) == RUNTIME_SDK_FALSE);
 
-    /** 验证 runtime_init_ex 参数校验与三种派发模式（PLATFORM / EXTERNAL / OWNED） */
+    /** 验证 runtime_init / runtime_init_external 参数校验与两种派发模式 */
     runtime_init_options_t badInit = {};
-    CHECK(runtime_init_ex(&badInit) == RUNTIME_SDK_FALSE);
-    badInit.size = static_cast<uint32_t>(sizeof(badInit));
-    badInit.dispatchMode = 99U;
-    CHECK(runtime_init_ex(&badInit) == RUNTIME_SDK_FALSE);
+    badInit.hostData = NULL;
+    badInit.hostDataLen = 4U;
+    CHECK(runtime_init_external(&badInit, NULL, NULL) == RUNTIME_SDK_FALSE);
+    std::vector<uint8_t> oversized(300U * 1024U, 0x41U);
+    badInit.hostData = oversized.data();
+    badInit.hostDataLen = static_cast<uint32_t>(oversized.size());
+    CHECK(runtime_init_external(&badInit, NULL, NULL) == RUNTIME_SDK_FALSE);
     CHECK(runtime_poll() == RUNTIME_SDK_FALSE);
-    CHECK(runtime_run() == RUNTIME_SDK_FALSE);
 
-    /** 1. EXTERNAL 模式：支持 onWakeup、hostData 与动态端口绑定 */
+    /** 1. 外部托管模式：支持 onWakeup、hostData 与动态端口绑定 */
     std::atomic<int> wakeupCount(0);
     const char *initMeta = "{\"doc\":\"part-01.step\"}";
     runtime_init_options_t externalInit = {};
-    externalInit.size = static_cast<uint32_t>(sizeof(externalInit));
-    externalInit.dispatchMode = RUNTIME_DISPATCH_EXTERNAL;
     externalInit.hostType = "runtime-sdk-test-external";
-    externalInit.onWakeup = [](void *ud) {
-        static_cast<std::atomic<int> *>(ud)->fetch_add(1, std::memory_order_relaxed);
-    };
-    externalInit.wakeupUserData = &wakeupCount;
     externalInit.hostData = reinterpret_cast<const uint8_t *>(initMeta);
     externalInit.hostDataLen = static_cast<uint32_t>(std::strlen(initMeta));
-    CHECK(runtime_init_ex(&externalInit) == RUNTIME_SDK_TRUE);
-    CHECK(runtime_get_bound_port() > 0);
-    CHECK(runtime_init_ex(&externalInit) == RUNTIME_SDK_TRUE);
-    CHECK(runtime_run() == RUNTIME_SDK_FALSE);
+    const runtime_wakeup_callback_t wakeupCb = [](void *ud) {
+        static_cast<std::atomic<int> *>(ud)->fetch_add(1, std::memory_order_relaxed);
+    };
+    CHECK(runtime_init_external(&externalInit, wakeupCb, &wakeupCount) == RUNTIME_SDK_TRUE);
+    runtime_host_info_t *extInfo = NULL;
+    CHECK(runtime_host_info(&extInfo) == RUNTIME_SDK_TRUE && extInfo != NULL);
+    if (extInfo != NULL)
+    {
+        CHECK(extInfo->hostPort > 0);
+        CHECK(extInfo->hostType != NULL && std::strcmp(extInfo->hostType, "runtime-sdk-test-external") == 0);
+        CHECK(extInfo->hostDataLen == std::strlen(initMeta) && extInfo->hostData != NULL &&
+              std::memcmp(extInfo->hostData, initMeta, extInfo->hostDataLen) == 0);
+        runtime_free(extInfo);
+    }
+    CHECK(runtime_init_external(&externalInit, wakeupCb, &wakeupCount) == RUNTIME_SDK_TRUE);
     CHECK(runtime_poll() == RUNTIME_SDK_FALSE);
-    runtime_init_options_t conflictInit = {};
-    conflictInit.size = static_cast<uint32_t>(sizeof(conflictInit));
-    conflictInit.dispatchMode = RUNTIME_DISPATCH_OWNED;
-    CHECK(runtime_init_ex(&conflictInit) == RUNTIME_SDK_FALSE);
+    CHECK(runtime_init(NULL) == RUNTIME_SDK_FALSE);
     runtime_destroy();
-    CHECK(runtime_get_bound_port() == 0);
+    CHECK(runtime_host_info(&extInfo) == RUNTIME_SDK_FALSE && extInfo == NULL);
 
-    /** 2. OWNED 模式：runtime_run 纯阻塞，跨线程 runtime_stop 立即唤醒退出 */
-    runtime_init_options_t ownedInit = {};
-    ownedInit.size = static_cast<uint32_t>(sizeof(ownedInit));
-    ownedInit.dispatchMode = RUNTIME_DISPATCH_OWNED;
-    ownedInit.hostType = "runtime-sdk-test-owned";
-    CHECK(runtime_init_ex(&ownedInit) == RUNTIME_SDK_TRUE);
-    CHECK(runtime_get_bound_port() > 0);
-    CHECK(runtime_poll() == RUNTIME_SDK_FALSE);
-    std::thread stopper([]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        runtime_stop();
-    });
-    CHECK(runtime_run() == RUNTIME_SDK_TRUE);
-    stopper.join();
-    runtime_destroy();
-
-    /** 3. PLATFORM 模式（Windows / macOS 成功，Linux 显式返回 FALSE） */
+    /** 2. 平台原生主循环模式（Windows / macOS 成功，Linux 显式返回 FALSE） */
+    runtime_init_options_t ooInit = {};
+    ooInit.hostType = "cpp-oo-host";
+    ooInit.hostData = kOoBinaryMeta;
+    ooInit.hostDataLen = static_cast<uint32_t>(sizeof(kOoBinaryMeta));
 #if defined(_WIN32) || defined(__APPLE__)
-    CHECK(runtime_init() == RUNTIME_SDK_TRUE);
-    CHECK(runtime_init() == RUNTIME_SDK_TRUE);
+    CHECK(runtime_init(&ooInit) == RUNTIME_SDK_TRUE);
+    CHECK(runtime_init(&ooInit) == RUNTIME_SDK_TRUE);
+    CHECK(runtime_init_external(&ooInit, NULL, NULL) == RUNTIME_SDK_FALSE);
     CHECK(runtime_poll() == RUNTIME_SDK_FALSE);
-    CHECK(runtime_run() == RUNTIME_SDK_FALSE);
 #else
-    CHECK(runtime_init() == RUNTIME_SDK_FALSE);
-    CHECK(runtime_init_ex(&externalInit) == RUNTIME_SDK_TRUE);
+    CHECK(runtime_init(&ooInit) == RUNTIME_SDK_FALSE);
+    CHECK(runtime_init_external(&ooInit, NULL, NULL) == RUNTIME_SDK_TRUE);
 #endif
     CHECK(runtime_is_in_sync_wait() == RUNTIME_SDK_FALSE);
-    const uint64_t first = runtime_next_task_id();
-    CHECK(first != 0ULL && (first % 2ULL) == 0ULL && runtime_next_task_id() == first + 2ULL);
 
     CHECK(!runtime_task(NULL));
     CHECK(!runtime_async_task(NULL, NULL, NULL));
@@ -375,8 +368,8 @@ int main(int argc, char **argv)
     checkOoHostLive();
 
     runtime_destroy();
-    CHECK(runtime_get_bound_port() == 0);
-    CHECK(runtime_next_task_id() == 0);
+    runtime_host_info_t *postInfo = reinterpret_cast<runtime_host_info_t *>(0x1);
+    CHECK(runtime_host_info(&postInfo) == RUNTIME_SDK_FALSE && postInfo == NULL);
     runtime_sdk_loader::close(&library);
     CHECK(!runtime_sdk_loader::is_loaded(&library));
     CHECK(runtime_abi_version() == 0U);

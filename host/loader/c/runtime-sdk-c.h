@@ -37,22 +37,17 @@ extern "C"
     {
         uint32_t(RUNTIME_SDK_CALL *runtime_abi_version)(void);
         uint32_t(RUNTIME_SDK_CALL *runtime_envelope_version)(void);
-        runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_init)(void);
-        runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_init_ex)(const runtime_init_options_t *options);
+        runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_init)(const runtime_init_options_t *options);
+        runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_init_external)(const runtime_init_options_t *options, runtime_wakeup_callback_t onWakeup, void *userData);
         void(RUNTIME_SDK_CALL *runtime_destroy)(void);
         runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_poll)(void);
-        runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_run)(void);
-        void(RUNTIME_SDK_CALL *runtime_stop)(void);
         runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_is_in_sync_wait)(void);
-        runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_set_host_type)(const char *hostType);
-        runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_set_host_data)(const uint8_t *data, uint32_t dataLen);
-        int32_t(RUNTIME_SDK_CALL *runtime_get_bound_port)(void);
+        runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_host_info)(runtime_host_info_t **outInfo);
         runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_list_hosts)(runtime_host_info_t **outHosts, uint32_t *outCount);
         uint32_t(RUNTIME_SDK_CALL *runtime_on)(const runtime_callbacks_t *callbacks);
         runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_off)(uint32_t listenerId);
         uint32_t(RUNTIME_SDK_CALL *runtime_event_count)(uint32_t flag);
         runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_event_envelopes)(uint32_t flag, runtime_event_item_t **outItems, uint32_t *outCount);
-        uint64_t(RUNTIME_SDK_CALL *runtime_next_task_id)(void);
         uint64_t(RUNTIME_SDK_CALL *runtime_task)(const runtime_task_options_t *options);
         uint64_t(RUNTIME_SDK_CALL *runtime_stream)(const runtime_stream_options_t *options);
         runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_reply)(const runtime_reply_options_t *options);
@@ -107,21 +102,16 @@ extern "C"
             {"runtime_abi_version", offsetof(runtime_sdk_api_t, runtime_abi_version), sizeof(((runtime_sdk_api_t *)NULL)->runtime_abi_version)},
             {"runtime_envelope_version", offsetof(runtime_sdk_api_t, runtime_envelope_version), sizeof(((runtime_sdk_api_t *)NULL)->runtime_envelope_version)},
             {"runtime_init", offsetof(runtime_sdk_api_t, runtime_init), sizeof(((runtime_sdk_api_t *)NULL)->runtime_init)},
-            {"runtime_init_ex", offsetof(runtime_sdk_api_t, runtime_init_ex), sizeof(((runtime_sdk_api_t *)NULL)->runtime_init_ex)},
+            {"runtime_init_external", offsetof(runtime_sdk_api_t, runtime_init_external), sizeof(((runtime_sdk_api_t *)NULL)->runtime_init_external)},
             {"runtime_destroy", offsetof(runtime_sdk_api_t, runtime_destroy), sizeof(((runtime_sdk_api_t *)NULL)->runtime_destroy)},
             {"runtime_poll", offsetof(runtime_sdk_api_t, runtime_poll), sizeof(((runtime_sdk_api_t *)NULL)->runtime_poll)},
-            {"runtime_run", offsetof(runtime_sdk_api_t, runtime_run), sizeof(((runtime_sdk_api_t *)NULL)->runtime_run)},
-            {"runtime_stop", offsetof(runtime_sdk_api_t, runtime_stop), sizeof(((runtime_sdk_api_t *)NULL)->runtime_stop)},
             {"runtime_is_in_sync_wait", offsetof(runtime_sdk_api_t, runtime_is_in_sync_wait), sizeof(((runtime_sdk_api_t *)NULL)->runtime_is_in_sync_wait)},
-            {"runtime_set_host_type", offsetof(runtime_sdk_api_t, runtime_set_host_type), sizeof(((runtime_sdk_api_t *)NULL)->runtime_set_host_type)},
-            {"runtime_set_host_data", offsetof(runtime_sdk_api_t, runtime_set_host_data), sizeof(((runtime_sdk_api_t *)NULL)->runtime_set_host_data)},
-            {"runtime_get_bound_port", offsetof(runtime_sdk_api_t, runtime_get_bound_port), sizeof(((runtime_sdk_api_t *)NULL)->runtime_get_bound_port)},
+            {"runtime_host_info", offsetof(runtime_sdk_api_t, runtime_host_info), sizeof(((runtime_sdk_api_t *)NULL)->runtime_host_info)},
             {"runtime_list_hosts", offsetof(runtime_sdk_api_t, runtime_list_hosts), sizeof(((runtime_sdk_api_t *)NULL)->runtime_list_hosts)},
             {"runtime_on", offsetof(runtime_sdk_api_t, runtime_on), sizeof(((runtime_sdk_api_t *)NULL)->runtime_on)},
             {"runtime_off", offsetof(runtime_sdk_api_t, runtime_off), sizeof(((runtime_sdk_api_t *)NULL)->runtime_off)},
             {"runtime_event_count", offsetof(runtime_sdk_api_t, runtime_event_count), sizeof(((runtime_sdk_api_t *)NULL)->runtime_event_count)},
             {"runtime_event_envelopes", offsetof(runtime_sdk_api_t, runtime_event_envelopes), sizeof(((runtime_sdk_api_t *)NULL)->runtime_event_envelopes)},
-            {"runtime_next_task_id", offsetof(runtime_sdk_api_t, runtime_next_task_id), sizeof(((runtime_sdk_api_t *)NULL)->runtime_next_task_id)},
             {"runtime_task", offsetof(runtime_sdk_api_t, runtime_task), sizeof(((runtime_sdk_api_t *)NULL)->runtime_task)},
             {"runtime_stream", offsetof(runtime_sdk_api_t, runtime_stream), sizeof(((runtime_sdk_api_t *)NULL)->runtime_stream)},
             {"runtime_reply", offsetof(runtime_sdk_api_t, runtime_reply), sizeof(((runtime_sdk_api_t *)NULL)->runtime_reply)},

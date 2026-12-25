@@ -12,7 +12,6 @@ const TEST_RUNTIME_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "rapidlink-ts-hos
 process.env.RAPIDLINK_RUNTIME_DIR = TEST_RUNTIME_DIR;
 
 const {
-    RuntimeDispatchMode,
     RuntimeEnvelopeCtrl,
     RuntimeHost,
     RuntimeMessageType,
@@ -325,11 +324,10 @@ test("WASM Worker 引导脚本导出完整、含宿主元数据同步钩子且�
 
 test("RuntimeHost 循环端口探测、本地锁文件宿主表、同端口 HTTP 发现、core 标准 JSON 控制握手与收发生命周期", async () => {
     assert.equal(runtime, runtimeHost);
-    assert.equal(RuntimeDispatchMode.External, 1);
     assert.equal(runtime.abiVersion(), 1);
     assert.equal(runtime.envelopeVersion(), 1);
     assert.equal(runtime.isInSyncWait(), false);
-    assert.equal(runtime.boundPort(), 0);
+    assert.equal(runtime.hostInfo(), null);
     assert.equal(runtime.on({}), 0);
     assert.equal(runtime.onOpen(null), 0);
 
@@ -359,25 +357,25 @@ test("RuntimeHost 循环端口探测、本地锁文件宿主表、同端口 HTTP
     assert.ok(id1 > 0 && id2 > 0 && id1 !== id2);
 
     const hostType = `ts-host-${process.pid}`;
-    const initialMeta = JSON.stringify({ scene: "wing-spar.cad", pid: process.pid });
-    assert.equal(runtime.init({ hostType, hostData: initialMeta }), true);
+    const binaryMeta = new Uint8Array([0x00, 0x42, 0xff, 0x10]);
+    assert.equal(runtime.init({ hostType, hostData: binaryMeta }), true);
 
-    const boundPort = runtime.boundPort();
+    const selfInfo = runtime.hostInfo();
+    assert.ok(selfInfo !== null);
+    const boundPort = selfInfo.hostPort;
     assert.ok(boundPort > 0);
+    assert.equal(selfInfo.processId, process.pid);
+    assert.equal(selfInfo.hostType, hostType);
+    assert.deepEqual(Array.from(selfInfo.hostData), [0x00, 0x42, 0xff, 0x10]);
     const lockFilePath = path.join(TEST_RUNTIME_DIR, "hosts", `${process.pid}-${boundPort}.json`);
     assert.equal(fs.existsSync(lockFilePath), true);
 
-    // 验证宿主互发现 listHosts() 与动态更新二进制 hostData
+    // 验证宿主互发现 listHosts() 与二进制 hostData
     const hosts1 = runtime.listHosts();
     assert.equal(hosts1.length, 1);
     assert.equal(hosts1[0].hostPort, boundPort);
     assert.equal(hosts1[0].hostType, hostType);
-    assert.equal(Buffer.from(hosts1[0].hostData).toString("utf8"), initialMeta);
-
-    const updatedBinaryMeta = new Uint8Array([0x00, 0x42, 0xff, 0x10]);
-    assert.equal(runtime.setHostData(updatedBinaryMeta), true);
-    const hosts2 = runtime.listHosts();
-    assert.deepEqual(Array.from(hosts2[0].hostData), [0x00, 0x42, 0xff, 0x10]);
+    assert.deepEqual(Array.from(hosts1[0].hostData), [0x00, 0x42, 0xff, 0x10]);
 
     // 验证宿主绑定在 12500..12529 区间，且同端口承载 HTTP 发现接口（无伪 WebSocket 连接、带 PNA 跨域头）
     assert.ok(boundPort >= HOST_PORT_START && boundPort <= HOST_PORT_END);
@@ -565,7 +563,7 @@ test("RuntimeHost 循环端口探测、本地锁文件宿主表、同端口 HTTP
         await peer.nextFrame();
         runtime.destroy();
         assert.equal(await hangingPromise, null);
-        assert.equal(runtime.boundPort(), 0);
+        assert.equal(runtime.hostInfo(), null);
         assert.equal(fs.existsSync(lockFilePath), false);
         assert.equal(runtime.off(id1), false);
         assert.equal(secondHost.off(id2), false);

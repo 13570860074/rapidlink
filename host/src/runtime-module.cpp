@@ -22,12 +22,9 @@ BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID lpReserved)
 
 int main()
 {
-    if (!runtime_set_host_type("runtime-debug-host"))
-    {
-        std::fprintf(stderr, "runtime_set_host_type failed\n");
-        return 1;
-    }
-    if (!runtime_init())
+    runtime_init_options_t options = {};
+    options.hostType = "runtime-debug-host";
+    if (!runtime_init(&options))
     {
         std::fprintf(stderr, "runtime_init failed\n");
         runtime_destroy();

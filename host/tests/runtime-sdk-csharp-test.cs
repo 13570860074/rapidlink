@@ -84,31 +84,29 @@ class RuntimeSdkTest
             Check(GetEventBackingField(runtime, "TaskReceived") != null);
             runtime.TaskReceived += firstHandler;
 
-            /** 验证 External 模式重复调用 Init(options) + HostData + GC 回收安全 */
-            Check(runtime.Init(new RuntimeInitOptions
-            {
-                DispatchMode = RuntimeDispatchMode.External,
-                HostType = "csharp-runtime-test",
-                HostData = Encoding.UTF8.GetBytes("{\"project\":\"demo\"}"),
-                OnWakeup = delegate() { },
-            }));
-            Check(runtime.BoundPort() > 0);
-            Check(runtime.SetHostData("{\"project\":\"demo-v2\"}"));
+            /** 验证 InitExternal + HostInfo + HostData + GC 回收安全 */
+            Check(runtime.HostInfo() == null);
+            Check(runtime.InitExternal(
+                new RuntimeInitOptions
+                {
+                    HostType = "csharp-runtime-test",
+                    HostData = Encoding.UTF8.GetBytes("{\"project\":\"demo\"}"),
+                },
+                delegate() { }));
+            RuntimeHostInfo selfInfo = runtime.HostInfo();
+            Check(selfInfo != null && selfInfo.HostPort > 0 && selfInfo.HostType == "csharp-runtime-test");
             List<RuntimeHostInfo> liveHosts = runtime.ListHosts();
             Check(liveHosts.Count >= 1);
 
-            Check(runtime.Init(new RuntimeInitOptions
-            {
-                DispatchMode = RuntimeDispatchMode.External,
-                HostType = "csharp-runtime-test-updated",
-                OnWakeup = delegate() { },
-            }));
+            Check(runtime.InitExternal(
+                new RuntimeInitOptions
+                {
+                    HostType = "csharp-runtime-test",
+                },
+                delegate() { }));
             GC.Collect();
             GC.WaitForPendingFinalizers();
             Check(!runtime.Poll());
-
-            ulong firstTaskId = runtime.NextTaskId();
-            Check(firstTaskId != 0 && (firstTaskId % 2UL) == 0UL && runtime.NextTaskId() == firstTaskId + 2UL);
 
             /** 无外部客户端连接时，单向/异步 Task 应安全返回 0、false 或 null，绝不挂起 */
             Check(runtime.Task(new RuntimeTaskOptions(7, envelope.Flag, envelope.Payload)) == 0);
@@ -121,7 +119,7 @@ class RuntimeSdkTest
 
             Check(GetEventBackingField(runtime, "TaskReceived") != null);
             runtime.Destroy();
-            Check(runtime.BoundPort() == 0);
+            Check(runtime.HostInfo() == null);
             Check(GetEventBackingField(runtime, "Opened") == null);
             Check(GetEventBackingField(runtime, "Closed") == null);
             Check(GetEventBackingField(runtime, "TaskReceived") == null);
@@ -132,7 +130,7 @@ class RuntimeSdkTest
 
             runtime.TaskReceived += secondHandler;
             Check(runtime.Init());
-            Check(runtime.NextTaskId() != 0);
+            Check(runtime.HostInfo() != null && runtime.HostInfo().HostPort > 0);
             Check(runtime.Task(new RuntimeTaskOptions(1, 0)) == 0);
             Check(callbacks == 0 && firstCount == 0 && secondCount == 0);
         }
