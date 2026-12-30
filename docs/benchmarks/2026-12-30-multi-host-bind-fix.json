@@ -1,0 +1,299 @@
+{
+  "platform": "darwin",
+  "arch": "arm64",
+  "node": "v24.22.1",
+  "connections": [
+    {
+      "type": "acad2024",
+      "pid": 19780,
+      "port": 12501,
+      "clientId": 1,
+      "fastAtBind": true
+    },
+    {
+      "type": "acad2024",
+      "pid": 19781,
+      "port": 12500,
+      "clientId": 2,
+      "fastAtBind": true
+    },
+    {
+      "type": "acad2026",
+      "pid": 19782,
+      "port": 12502,
+      "clientId": 3,
+      "fastAtBind": true
+    },
+    {
+      "type": "revit",
+      "pid": 19783,
+      "port": 12503,
+      "clientId": 4,
+      "fastAtBind": true
+    }
+  ],
+  "traffic": {
+    "sync": 4000,
+    "async": 4000,
+    "nestedABCDtoA": 100
+  },
+  "borrowed": {
+    "copy": [
+      0,
+      42
+    ],
+    "firstAfterSecond": [
+      1,
+      43
+    ],
+    "second": [
+      1,
+      43
+    ]
+  },
+  "idle": {
+    "baseline": {
+      "data": [
+        1
+      ]
+    },
+    "trace": [
+      [
+        "await",
+        1,
+        false
+      ],
+      [
+        "lateReply",
+        1,
+        true
+      ]
+    ]
+  },
+  "sendAsync": {
+    "rounds": 120,
+    "ms": 20,
+    "waitingAtEntry": 0,
+    "handledBeforeA": 120,
+    "errors": 0,
+    "lateRepliesRejected": 0,
+    "syncReentry": 0,
+    "asyncReentry": 0,
+    "noticeReentry": 0,
+    "firstRound": {
+      "awaited": {
+        "data": [
+          1
+        ]
+      },
+      "immediate": {
+        "data": [
+          2
+        ]
+      },
+      "notice": {
+        "data": [
+          3
+        ]
+      },
+      "deferred": {
+        "data": [
+          2
+        ]
+      },
+      "trace": [
+        [
+          "await",
+          1,
+          false
+        ],
+        [
+          "lateReply",
+          1,
+          true
+        ],
+        [
+          "notice",
+          3,
+          false
+        ],
+        [
+          "sync",
+          3,
+          false
+        ],
+        [
+          "async",
+          2,
+          false
+        ],
+        [
+          "lateReply",
+          2,
+          true
+        ],
+        [
+          "sync",
+          2,
+          false
+        ],
+        [
+          "return",
+          0,
+          0
+        ]
+      ]
+    }
+  },
+  "sendSync": {
+    "rounds": 120,
+    "ms": 20,
+    "waitingAtEntry": 120,
+    "handledBeforeA": 120,
+    "errors": 120,
+    "lateRepliesRejected": 120,
+    "syncReentry": 240,
+    "asyncReentry": 0,
+    "noticeReentry": 120,
+    "firstRound": {
+      "awaited": {
+        "error": "Error: Async handler is not supported during synchronous reentrant wait; reply synchronously"
+      },
+      "immediate": {
+        "data": [
+          2
+        ]
+      },
+      "notice": {
+        "data": [
+          3
+        ]
+      },
+      "deferred": {
+        "data": [
+          2
+        ]
+      },
+      "trace": [
+        [
+          "await",
+          1,
+          true
+        ],
+        [
+          "notice",
+          3,
+          true
+        ],
+        [
+          "sync",
+          2,
+          true
+        ],
+        [
+          "sync",
+          3,
+          true
+        ],
+        [
+          "return",
+          0,
+          0
+        ],
+        [
+          "lateReply",
+          1,
+          false
+        ],
+        [
+          "async",
+          2,
+          false
+        ],
+        [
+          "lateReply",
+          2,
+          true
+        ]
+      ]
+    }
+  },
+  "disconnects": [
+    {
+      "victim": 1,
+      "results": [
+        0,
+        null,
+        2,
+        3
+      ],
+      "trace": [
+        [
+          "return",
+          0,
+          0
+        ],
+        [
+          "close",
+          1,
+          false
+        ]
+      ],
+      "next": {
+        "type": "acad2024",
+        "pid": 19790,
+        "port": 12500,
+        "clientId": 5,
+        "fastAtBind": true
+      }
+    },
+    {
+      "victim": 0,
+      "results": [
+        null,
+        1,
+        2,
+        3
+      ],
+      "trace": [
+        [
+          "return",
+          0,
+          null
+        ],
+        [
+          "close",
+          0,
+          false
+        ]
+      ],
+      "next": {
+        "type": "acad2024",
+        "pid": 19791,
+        "port": 12501,
+        "clientId": 6,
+        "fastAtBind": true
+      }
+    }
+  ],
+  "firstCalls": {
+    "parallel": {
+      "rounds": 1000,
+      "attempts": 4000,
+      "bindFailed": 0,
+      "notFastAtBind": 0,
+      "nullWhenFast": 0,
+      "nullWhenSlow": 0,
+      "retryOk": 0
+    },
+    "serial": {
+      "rounds": 1000,
+      "attempts": 4000,
+      "bindFailed": 0,
+      "notFastAtBind": 0,
+      "nullWhenFast": 0,
+      "nullWhenSlow": 0,
+      "retryOk": 0
+    }
+  }
+}

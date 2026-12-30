@@ -1,70 +1,58 @@
 #include "connect-manager.h"
+#include "host-connect/host-connect-service.h"
 
-ConnectManager::ConnectManager()
-	: FManager()
+ConnectManager::ConnectManager(const ConnectionDispatch &dispatch)
+	: m_hostService(std::make_unique<HostConnectionService>(dispatch))
 {
-	this->m_hostservice.reset(new HostConnectionService());
 }
 
-ConnectManager::~ConnectManager()
-{
-	this->destroy();
-}
+ConnectManager::~ConnectManager() = default;
 
 /** 初始化连接服务 */
 void ConnectManager::onInit()
 {
-	this->m_hostservice->init();
+	this->m_hostService->init();
 }
 
 /** 关闭连接服务并清理会话 */
 void ConnectManager::destroy()
 {
-	if (this->m_hostservice != nullptr)
-	{
-		this->m_hostservice->destroy();
-	}
+	this->m_hostService->destroy();
 }
 
 /** 轮询连接服务 */
-size_t ConnectManager::poll(size_t maxEvents, HostFastChannel::DirectMessageFn tryDirect, void *userData)
+size_t ConnectManager::poll(size_t maxEvents, DirectMessageFn tryDirect, void *userData)
 {
-	if (maxEvents == 0U || this->m_hostservice == nullptr)
-	{
-		return 0U;
-	}
-	return this->m_hostservice->poll(maxEvents, tryDirect, userData);
+	return this->m_hostService->poll(maxEvents, tryDirect, userData);
 }
 
 void ConnectManager::beginSyncWait()
 {
-	if (this->m_hostservice != nullptr)
-	{
-		this->m_hostservice->beginSyncWait();
-	}
+	this->m_hostService->beginSyncWait();
 }
 
 void ConnectManager::endSyncWait()
 {
-	if (this->m_hostservice != nullptr)
-	{
-		this->m_hostservice->endSyncWait();
-	}
+	this->m_hostService->endSyncWait();
 }
 
 bool ConnectManager::isFastChannelDispatching() const
 {
-	return this->m_hostservice != nullptr && this->m_hostservice->isFastChannelDispatching();
+	return this->m_hostService->isFastChannelDispatching();
 }
 
-/** 获取宿主连接服务 */
-HostConnectionService *ConnectManager::hostConnectService()
+void ConnectManager::bind(uint32_t port, uintptr_t token, bool probe, const std::vector<uint8_t> &metadata)
 {
-	return this->m_hostservice.get();
+	this->m_hostService->bind(port, token, probe, metadata);
+}
+
+void ConnectManager::close(uint32_t clientId)
+{
+	this->m_hostService->close(clientId);
 }
 
 /** 向宿主发送二进制消息 */
-bool ConnectManager::sendBinaryMsg(uint32_t clientId, const uint8_t *data, uint32_t len)
+bool ConnectManager::sendBinary(uint32_t clientId, const uint8_t *data, uint32_t len)
 {
-	return this->m_hostservice != nullptr && this->m_hostservice->send(clientId, data, len);
+	return this->m_hostService->send(clientId, data, len);
 }

@@ -1,33 +1,30 @@
 #include "host-connect-service.h"
-#include "FSystem.h"
 #include "application/application.h"
+#include "connect-manager/connection-types.h"
 #include "event-manager/event-manager.h"
-#include "task-manager/core/init-client-task.h"
-#include "task-manager/core/init-host-task.h"
+#include "host-manager/host-manager.h"
+#include "protocol/core/init-client-task.h"
+#include "protocol/core/init-host-task.h"
 #include "runtime-sdk.h"
 #include "envelope.h"
+#include <algorithm>
 
-namespace runtime
+namespace rapidlink
 {
 
-	FHostConnectService::FHostConnectService() = default;
+	FHostConnectionService::FHostConnectionService() = default;
 
-	FHostConnectService::~FHostConnectService() = default;
+	FHostConnectionService::~FHostConnectionService() = default;
 
-	void FHostConnectService::beginSyncWait()
+	void FHostConnectionService::beginSyncWait()
 	{
 	}
 
-	void FHostConnectService::endSyncWait()
+	void FHostConnectionService::endSyncWait()
 	{
 	}
 
-	bool FHostConnectService::sendBinaryMsg(unsigned int client, const uint8_t *data, uint32_t len)
-	{
-		return this->sendBinaryParts(client, data, len, nullptr, 0U);
-	}
-
-	bool FHostConnectService::createFastChannel(unsigned int clientId, uint32_t envelopeVersion, std::string &channelName)
+	bool FHostConnectionService::createFastChannel(uint32_t clientId, uint32_t envelopeVersion, std::string &channelName)
 	{
 		(void)clientId;
 		(void)envelopeVersion;
@@ -35,38 +32,49 @@ namespace runtime
 		return false;
 	}
 
-	bool FHostConnectService::activateFastChannel(unsigned int clientId)
+	bool FHostConnectionService::activateFastChannel(uint32_t clientId)
 	{
 		(void)clientId;
 		return false;
 	}
 
-	bool FHostConnectService::waitForRequest()
+	bool FHostConnectionService::waitForRequest()
 	{
 		return false;
 	}
 
-	void FHostConnectService::handleHttpMsg(const FHttpRequest &req, FHttpResponse &resp)
+	bool FHostConnectionService::hasClient(uint32_t clientId) const
+	{
+		std::lock_guard<std::mutex> lock(this->m_mutex);
+		return std::find(this->m_clientIds.begin(), this->m_clientIds.end(), clientId) != this->m_clientIds.end();
+	}
+
+	bool FHostConnectionService::disconnectClient(uint32_t clientId)
+	{
+		if (clientId == 0U || !this->hasClient(clientId))
+		{
+			return false;
+		}
+		this->closeClient(clientId);
+		this->handleDisconnected(clientId);
+		return true;
+	}
+
+	void FHostConnectionService::handleHttpMsg(const FHttpRequest &req, FHttpResponse &resp)
 	{
 		pApplication->eventManager()->_emit(EEventType::kConnect_HttpMsg, &req, &resp);
 	}
 
-	bool FHostConnectService::sendInitHost(uint32_t clientId, uint32_t envelopeVersion)
+	bool FHostConnectionService::sendInitHost(uint32_t clientId, uint32_t version)
 	{
 		FInitHostTask task;
-		task.hostPort = this->port();
-		task.processId = FSystem::GetCurrentProcessId();
-		task.envelopeProtoVersion = envelopeVersion;
-		task.hostType = pApplication->hostManager()->hostType();
-		task.hostData = pApplication->hostManager()->hostData();
-		if (task.hostData.size() > FTask::kMaxHostDataBytes)
-		{
-			return false;
-		}
+		task.host = pApplication->hostManager()->hostInfo();
+		task.host.envelopeProtoVersion = version;
+		task.clientId = clientId;
 
 		const std::string payload = task.stringify();
 		envelope_t envelope = {};
-		envelope.version = envelopeVersion;
+		envelope.version = version;
 		envelope.type = ENVELOPE_MESSAGE_REQUEST;
 		envelope.flag = FInitHostTask::kFlag;
 		envelope.payloadLen = static_cast<uint32_t>(payload.size());
@@ -83,58 +91,38 @@ namespace runtime
 				   envelope.payloadLen);
 	}
 
-	void FHostConnectService::handleConnection(uint32_t clientId)
+	void FHostConnectionService::handleConnected(uint32_t clientId)
 	{
 		this->sendInitHost(clientId, runtime_envelope_version());
 	}
 
-	void FHostConnectService::handleDisconnected(uint32_t clientId)
+	void FHostConnectionService::handleDisconnected(uint32_t clientId)
 	{
 		if (clientId == 0U)
 		{
 			return;
 		}
-		bool bInitialized = false;
 		{
 			std::lock_guard<std::mutex> lock(this->m_mutex);
-			for (int i = static_cast<int>(this->m_clientIds.size()) - 1; i >= 0; --i)
+			const auto it = std::find(this->m_clientIds.begin(), this->m_clientIds.end(), clientId);
+			if (it == this->m_clientIds.end())
 			{
-				if (clientId == this->m_clientIds[static_cast<size_t>(i)])
-				{
-					bInitialized = true;
-					this->m_clientIds.erase(this->m_clientIds.begin() + i);
-					break;
-				}
+				return;
 			}
+			this->m_clientIds.erase(it);
 		}
-		if (bInitialized)
-		{
-			this->closeFastChannel(clientId);
-			pApplication->eventManager()->_emit(EEventType::kConnect_Close, static_cast<uint32_t>(clientId));
-		}
+		this->closeFastChannel(clientId);
+		pApplication->eventManager()->_emit(EEventType::kConnect_Close, clientId);
 	}
 
-	void FHostConnectService::handleRecvBinaryMsg(uint32_t clientId, const uint8_t *msg, uint32_t len)
+	void FHostConnectionService::handleBinaryMessage(uint32_t clientId, const uint8_t *msg, uint32_t len)
 	{
 		if (clientId == 0U || msg == NULL)
 		{
 			return;
 		}
 
-		bool bInitialized = false;
-		{
-			std::lock_guard<std::mutex> lock(this->m_mutex);
-			for (int i = static_cast<int>(this->m_clientIds.size()) - 1; i >= 0; --i)
-			{
-				if (clientId == this->m_clientIds[static_cast<size_t>(i)])
-				{
-					bInitialized = true;
-					break;
-				}
-			}
-		}
-
-		if (bInitialized)
+		if (this->hasClient(clientId))
 		{
 			if (envelope_payload_flag(msg, len) == FInitClientTask::kFlag)
 			{
@@ -144,31 +132,34 @@ namespace runtime
 			return;
 		}
 
+		/** 高版本首包由对端按我们的版本补发，等待期间不注册连接。 */
+		const uint32_t localVersion = runtime_envelope_version();
 		envelope_t envelope = {};
-		if (envelope_decode(msg, len, &envelope) != ENVELOPE_TRUE)
+		if (envelope_payload_version(msg, len) > localVersion ||
+			envelope_decode(msg, len, &envelope) != ENVELOPE_TRUE)
 		{
 			return;
 		}
 		FInitClientTask initClientTask;
+		/** 先验证身份，再按较低版本重发 InitHost，确保业务首包排在握手之后。 */
 		if (envelope.flag != FInitClientTask::kFlag ||
-			!initClientTask.parse(envelope.payload, envelope.payloadLen))
+			!initClientTask.parse(envelope.payload, envelope.payloadLen) ||
+			(envelope.version < localVersion && !this->sendInitHost(clientId, envelope.version)))
 		{
 			this->closeClient(clientId);
 			return;
-		}
-
-		if (envelope.version < runtime_envelope_version())
-		{
-			if (!this->sendInitHost(clientId, envelope.version))
-			{
-				return;
-			}
 		}
 
 		{
 			std::lock_guard<std::mutex> lock(this->m_mutex);
 			this->m_clientIds.push_back(clientId);
 		}
-		pApplication->eventManager()->_emit(EEventType::kConnect_Open, static_cast<uint32_t>(clientId), static_cast<uint32_t>(envelope.version));
+		FClientRecord record;
+		record.clientId = clientId;
+		record.processId = initClientTask.processId;
+		record.envelopeProtoVersion = envelope.version;
+		record.syncFlag = initClientTask.syncFlag;
+		record.metadata = std::move(initClientTask.metadata);
+		pApplication->eventManager()->_emit(EEventType::kConnect_Open, static_cast<const FClientRecord *>(&record));
 	}
 }

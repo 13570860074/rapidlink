@@ -1,6 +1,6 @@
 #include "event-manager.h"
 
-namespace runtime
+namespace rapidlink
 {
 
 FEventManager::FEventManager() = default;
@@ -11,4 +11,4 @@ void FEventManager::onInit()
 {
 }
 
-} // namespace runtime
+} // namespace rapidlink

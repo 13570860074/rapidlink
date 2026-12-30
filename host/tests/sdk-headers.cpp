@@ -7,9 +7,9 @@ namespace
     /** 编译期验证 runtime-sdk.hpp 在 C++98/03 标准模式下仍可无错编译与调用 */
     inline void verifyCxx98RuntimeSdkHpp()
     {
-        runtime::RuntimeHost rt;
+        rapidlink::RuntimeHost rt;
         (void)rt.abiVersion();
         (void)rt.envelopeVersion();
-        (void)runtime::host().eventCount();
+        (void)rapidlink::host().eventCount();
     }
 }

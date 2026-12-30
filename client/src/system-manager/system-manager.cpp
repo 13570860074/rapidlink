@@ -1,7 +1,7 @@
 #include "system-manager.h"
 
 SystemManager::SystemManager(uv_loop_t *loop)
-	: FManager(), m_loop(loop)
+	: m_loop(loop)
 {
 }
 

@@ -1,4 +1,4 @@
-export { InitHostTask, encodeHostWireInfo, parseHostWireInfo } from "./init-host.task";
+export { InitHostTask } from "./init-host.task";
 export type { IHostWireInfo } from "./init-host.task";
 export { InitClientTask } from "./init-client.task";
 export { QueryHostInfoTask } from "./query-host-info.task";

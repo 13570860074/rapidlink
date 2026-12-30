@@ -91,10 +91,14 @@ All versions reserve bytes `[0..4)` for `version` (`uint32`). In `EEnvelopeProto
 
 Encoding and decoding strictly enforce protocol invariants and return `null` (or `false` for `writeEnvelopeHeader`) on invalid combinations:
 
+- `EnvelopeCtrl.ExpectReply` (`0x0010`) requests a reply. Combined with `Sync`, its value is `0x0018`.
+- `EnvelopeCtrl.Sync` (`0x0008`) indicates a blocked sender. It requires `ExpectReply` on a request, stream or event. RapidLink SDKs set it automatically when both peers advertise `syncFlag` during the handshake.
 - **`EnvelopeType.Request` (`1`)**: `Open` and `End` bits are forbidden. When `ExpectReply` is set, `id` must be non-zero (`id === 0` is allowed only for fire-and-forget notifications with `ctrl === None`).
-- **`EnvelopeType.Response` (`2`)**: `id` must be non-zero and `ctrl` must be `EnvelopeCtrl.None`.
-- **`EnvelopeType.Stream` (`3`) & `EnvelopeType.Event` (`5`)**: `id` must be non-zero; `Open` and `End` cannot be set simultaneously on the same frame (`ExpectReply` may combine with either `Open`, `None`, or `End`).
-- **`EnvelopeType.Cancel` (`4`)**: `id` must be non-zero and `ctrl` must be `EnvelopeCtrl.None`.
+- **`EnvelopeType.Response` (`2`)** requires a non-zero `id`. Use `EnvelopeCtrl.None` for a successful response or `EnvelopeCtrl.Error` (`0x0004`) for an error response. Only responses may set the `Error` bit.
+- **`EnvelopeType.Stream` (`3`) & `EnvelopeType.Event` (`4`)**: `id` must be non-zero; `Open` and `End` cannot be set simultaneously on the same frame (`ExpectReply` may combine with either `Open`, `None`, or `End`).
+- **`EnvelopeType.Cancel` (`5`)**: `id` must be non-zero and `ctrl` must be `EnvelopeCtrl.None`.
+
+**Upgrade Host, Client and Envelope together.** The V1 handshake cannot distinguish peers using the previous message numbers and control bits.
 
 ### Numeric Bounds & Buffer Lifetimes
 

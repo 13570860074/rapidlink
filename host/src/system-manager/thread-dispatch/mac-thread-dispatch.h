@@ -6,28 +6,27 @@
 #include <memory>
 #include "thread-dispatch.h"
 
-namespace runtime
+namespace rapidlink
 {
 
-/** macOS 主线程任务派发器（基于 GCD main queue） */
-class FMacThreadDispatch : public FThreadDispatch
-{
-public:
-	FMacThreadDispatch();
-	~FMacThreadDispatch() override;
+	/** macOS 主线程任务派发器（基于 GCD main queue） */
+	class FMacThreadDispatch : public FThreadDispatch
+	{
+	public:
+		FMacThreadDispatch();
+		~FMacThreadDispatch() override;
 
-	bool start(std::function<void()> handler) override;
-	void stop() override;
-	void wakeup() override;
+		bool start(std::function<void()> handler) override;
+		void stop() override;
+		void wakeup() override;
 
-private:
-	struct FState;
-	std::shared_ptr<FState> m_state;
+	private:
+		struct FState;
+		std::shared_ptr<FState> m_state;
 
-	static void invoke(void *context);
-};
-} // namespace runtime
-
+		static void invoke(void *context);
+	};
+} // namespace rapidlink
 
 #endif
 

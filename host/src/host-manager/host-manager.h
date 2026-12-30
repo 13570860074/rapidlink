@@ -1,14 +1,17 @@
 #ifndef FHOST_MANAGER_H
 #define FHOST_MANAGER_H
 
-#include "runtime-host-service.h"
-#include <cstdint>
-#include <string>
-#include <vector>
+#include "protocol/host-info.h"
+#include <memory>
+#include <mutex>
 
-namespace runtime
+namespace rapidlink
 {
-    /** 宿主领域管理器（纯容器层，具体宿主注册与发现业务由 FRuntimeHostService 承载） */
+    struct FHttpRequest;
+    struct FHttpResponse;
+    class HostRegistryWriter;
+
+    /** 维护宿主信息，监听端口就绪后发布注册记录并响应宿主发现请求。 */
     class FHostManager
     {
     public:
@@ -20,21 +23,34 @@ namespace runtime
 
         void onInit();
 
-        FRuntimeHostService *runtimeHostService();
-        const FRuntimeHostService *runtimeHostService() const;
+        /** 在同一把锁下读取宿主身份和元数据。 */
+        HostRecord hostInfo() const;
+        void setHostType(const char *hostType);
+        bool setMetadata(const uint8_t *metadata, uint32_t metadataSize);
 
-        std::string hostType() const;
-        void setHostType(const char *type);
-
-        std::vector<uint8_t> hostData() const;
-        bool setHostData(const uint8_t *data, uint32_t len);
-
-        std::vector<rapidlink::HostRecord> listHosts() const;
-        std::string readHostsJson() const;
+        /** 按端口列出存活的宿主，必要时补写自身的注册记录。 */
+        std::vector<HostRecord> listHosts();
 
     private:
-        FRuntimeHostService *m_runtimeHostService;
+        static void onListeningEvent(void *userData, int boundPort);
+        static void onHttpMsgEvent(void *userData, const FHttpRequest *req, FHttpResponse *resp);
+        void handleHttpMsg(const FHttpRequest &req, FHttpResponse &resp);
+        void publishLocked();
+#ifndef __EMSCRIPTEN__
+        static void retryRegistration(void *userData);
+#endif
+
+        mutable std::mutex m_mutex;
+        HostRecord m_self;
+        int m_listeningEventId = -1;
+        int m_httpMsgEventId = -1;
+#ifndef __EMSCRIPTEN__
+        std::unique_ptr<HostRegistryWriter> m_writer;
+        bool m_registered = false;
+        uint32_t m_retryTimer = 0U;
+        unsigned m_retryCount = 0U;
+#endif
     };
-} // namespace runtime
+} // namespace rapidlink
 
 #endif

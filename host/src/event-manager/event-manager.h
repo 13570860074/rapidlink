@@ -3,7 +3,7 @@
 
 #include "FEvent.h"
 
-namespace runtime
+namespace rapidlink
 {
 
     /**
@@ -16,7 +16,7 @@ namespace runtime
         kConnect_Listening = 0,
         /** 连接层收到同端口 HTTP 请求并交由业务模块路由处理（参数: const FHttpRequest *req, FHttpResponse *resp） */
         kConnect_HttpMsg,
-        /** 客户端完成握手上线，同步协商后的信封协议版本（参数: uint32_t clientId, uint32_t envelopeVersion） */
+        /** 客户端完成握手，传递含协商版本的身份记录（const FClientRecord *record） */
         kConnect_Open,
         /** 已完成握手的客户端连接关闭（参数: uint32_t clientId） */
         kConnect_Close,
@@ -37,6 +37,6 @@ namespace runtime
         void onInit();
     };
 
-} // namespace runtime
+} // namespace rapidlink
 
 #endif

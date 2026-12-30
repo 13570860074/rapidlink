@@ -1,73 +1,65 @@
 #include "application.h"
 
-namespace runtime
+#include "connect-manager/connect-manager.h"
+#include "event-manager/event-manager.h"
+#include "host-manager/host-manager.h"
+#include "script-manager/script-manager.h"
+#include "system-manager/system-manager.h"
+#include "task-manager/task-manager.h"
+
+namespace rapidlink
 {
-	FApplication *pApplication = NULL;
+	FApplication *pApplication = nullptr;
+
+	FApplication::FApplication() : FApplication(FThreadDispatchConfig())
+	{
+	}
 
 	FApplication::FApplication(const FThreadDispatchConfig &dispatchConfig)
-		: m_systemManager(NULL),
-		  m_eventManager(NULL),
-		  m_hostManager(NULL),
-		  m_scriptManager(NULL),
-		  m_taskManager(NULL),
-		  m_connectManager(NULL)
+		: m_systemManager(new FSystemManager(dispatchConfig)),
+		  m_eventManager(new FEventManager()),
+		  m_hostManager(new FHostManager()),
+		  m_scriptManager(new FScriptManager()),
+		  m_taskManager(new FTaskManager()),
+		  m_connectManager(new FConnectManager())
 	{
-		try
-		{
-			this->m_systemManager = new FSystemManager(dispatchConfig);
-			this->m_eventManager = new FEventManager();
-			this->m_hostManager = new FHostManager();
-			this->m_scriptManager = new FScriptManager();
-			this->m_taskManager = new FTaskManager();
-			this->m_connectManager = new FConnectManager();
-		}
-		catch (...)
-		{
-			delete this->m_connectManager;
-			delete this->m_taskManager;
-			delete this->m_scriptManager;
-			delete this->m_hostManager;
-			delete this->m_eventManager;
-			delete this->m_systemManager;
-			throw;
-		}
 	}
 
 	FApplication::~FApplication()
 	{
-		delete this->m_connectManager;
-		this->m_connectManager = NULL;
-
-		delete this->m_taskManager;
-		this->m_taskManager = NULL;
-
-		delete this->m_scriptManager;
-		this->m_scriptManager = NULL;
-
-		delete this->m_hostManager;
-		this->m_hostManager = NULL;
-
-		delete this->m_eventManager;
-		this->m_eventManager = NULL;
-
-		delete this->m_systemManager;
-		this->m_systemManager = NULL;
+		/** 先停止连接线程，再解除对任务管理器的唤醒通知。 */
+		this->m_connectManager.reset();
+		if (auto *dispatch = this->m_systemManager->threadDispatchService())
+		{
+			dispatch->setWaitNotifier(nullptr);
+		}
 	}
 
-	void FApplication::onInit()
+	bool FApplication::onInit()
 	{
-		this->m_systemManager->onInit();
+		if (!this->m_systemManager->onInit())
+		{
+			return false;
+		}
 		this->m_eventManager->onInit();
 		this->m_hostManager->onInit();
 		this->m_scriptManager->onInit();
 		this->m_taskManager->onInit();
+		/** 在启动连接线程之前接好同步等待唤醒，派发服务无需依赖任务管理器。 */
+		this->m_systemManager->threadDispatchService()->setWaitNotifier([this]() {
+			if (this->m_taskManager->isInSyncWait())
+			{
+				this->m_taskManager->notifySyncWaiters();
+			}
+		});
 		this->m_connectManager->onInit();
+		return this->m_connectManager->port() > 0;
 	}
 
-	FConnectManager *FApplication::connectManager() { return this->m_connectManager; }
-	FTaskManager *FApplication::taskManager() { return this->m_taskManager; }
-	FSystemManager *FApplication::systemManager() { return this->m_systemManager; }
-	FEventManager *FApplication::eventManager() { return this->m_eventManager; }
-	FHostManager *FApplication::hostManager() { return this->m_hostManager; }
-	FScriptManager *FApplication::scriptManager() { return this->m_scriptManager; }
-} // namespace runtime
+	FConnectManager *FApplication::connectManager() { return this->m_connectManager.get(); }
+	FTaskManager *FApplication::taskManager() { return this->m_taskManager.get(); }
+	FSystemManager *FApplication::systemManager() { return this->m_systemManager.get(); }
+	FEventManager *FApplication::eventManager() { return this->m_eventManager.get(); }
+	FHostManager *FApplication::hostManager() { return this->m_hostManager.get(); }
+	FScriptManager *FApplication::scriptManager() { return this->m_scriptManager.get(); }
+}

@@ -1,16 +1,146 @@
 # RapidLink 性能基准测试报告
 
-> **测试日期**：2026-12-24（本地基准运行时间戳 `2026-12-24T16:55:34Z`）  
-> **目标版本**：`RapidLink v1.0.0`（Envelope v1 / Host ABI v1）
+## 2026-12-30 快通道实测
+
+**60 Hz 每次执行一条嵌套同步调用链，Host 占 2.30% CPU，Client 占 2.42%，整条链 P99 为 616.542 µs。** 持续发送时每秒完成 291,767 条链，Host 接近占满一个逻辑核，Client 使用约 1.83 个逻辑核。两组数据分别用于估算间歇交互开销和持续满载开销。
+
+测试机为 Apple M4（10 核、16 GiB），macOS 26.6.2 arm64。独立 C++ Release Host 使用 `runtime_init` 驱动主循环，Node.js v24.22.1 Client 通过 N-API 使用本机共享内存。协议为 Envelope v1，Host C ABI v2。除特别注明的场景外，两端只做消息处理与回显，未加载 CAD、图纸或插件业务逻辑。Windows 仅做了交叉编译。
+
+- **CPU** 按各进程所有线程的用户态和内核态 CPU 时间之和除以实际经过时间计算。100% 表示一个逻辑核，多线程进程可以超过 100%。限频数据包含批次间的空闲时间。
+- **延迟** 从 Client 发起最外层调用计到收到最终回复，含嵌套调用和人为等待，不含两批之间的限频间隔。P50、P99 分别取各轮相应分位数的中位数。CPU 和吞吐按所有轮次的总时间计算。
+- [逐轮数据 CSV](docs/benchmarks/2026-12-30.csv) 收录 116 条采样。`before` 和 `after` 对应该次快通道修复前后。可按 `phase / suite / case / bytes` 分组，分别用 `1000 × Σn / Σwall_ms` 和 `Σhost_cpu_us / (10 × Σwall_ms)` 复算每秒完成次数与 Host CPU 百分比。Client 同理。
+
+### 嵌套调用与 CPU
+
+普通同步只发起一次请求。嵌套用例模拟插件调用宿主、宿主反调插件、插件在回调里再次查询宿主。下图中的三个请求和相应回复全部完成，吞吐量才记一次。
+
+```text
+Client  sendRequestSync                     ① 发起请求
+└─ Host    onTask → runtime_sync_task       ② 同步反调插件
+   └─ Client  onTask → sendRequestSync      ③ 再次查询宿主
+      └─ Host    回复 ③
+      Client  回复 ②
+   Host    回复 ①
+Client  收到最终结果
+```
+
+`nested-paced` 使用 64 B 载荷。先预热 2,000 条嵌套链，再在同一连接上交替运行下列五个场景，每项 3 轮，每轮约 4 秒。合计完成 17,040 条嵌套链和 720 次普通同步调用，回调次数、返回载荷抽查、快通道状态和退栈检查均通过。
+
+| 场景 | 完成次数 | P50（µs） | P99（µs） | Host CPU | Client CPU |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 普通同步，60 Hz | 720 | 114.625 | 287.083 | 1.66% | 1.74% |
+| 嵌套，60 Hz | 720 | 230.375 | 616.542 | 2.30% | 2.42% |
+| 嵌套，100 Hz | 1,200 | 194.041 | 509.292 | 3.55% | 3.33% |
+| 嵌套，60 Hz 每批 20 次 | 14,400 | 16.750 | 244.625 | 4.35% | 5.48% |
+| 嵌套，60 Hz 反调内等待约 1 ms | 720 | 1,521.875 | 1,746.333 | 5.17% | 2.73% |
+
+- 每批 20 条时约完成 1,200 条链/秒。每批首条 P50 / P99 为 207.416 / 565.000 µs，后续 19 条为 16.583 / 83.333 µs。表中 16.750 µs 是单条调用的中位数，不能用来估算整批耗时。
+- 等待场景在 Client 反调中、发起第 ③ 次请求前调用 `Atomics.wait`，设置 1 ms 超时。实际唤醒受系统调度影响。这里测量整条链的耗时，未模拟 1 ms 的计算工作。
+
+### 空闲与普通限频负载
+
+下表给出 `native` 和 `ws` 的空闲采样。8 连接使用 8 个独立 Client 进程，Client 列为合计。低占用读数受计时精度和采样开销影响。
+
+| 场景 | 采样时长 | Host CPU | Client CPU |
+| --- | ---: | ---: | ---: |
+| 初始化后未连接 | 10 秒 | 0.0005% | 0.0062% |
+| 单连接空闲 | 15 秒 | 0.0002% | 0.0040% |
+| 压测结束后空闲 | 12 秒 | 0.0004% | 0.0045% |
+| 8 连接空闲 | 15 秒 | 0.0003% | 0.0557% |
+| 单连接 WebSocket 空闲 | 8 秒 | 0.0008% | 0.0185% |
+
+以下为另一组普通同步回显的修复后复测结果（`paced`，64 B，每项 3 × 4 秒）。不同进程启动轮次的唤醒延迟有波动。比较普通和嵌套调用时，优先使用上方同一进程内的 `nested-paced` 对照组。
+
+| 普通同步 | 完成次数 | P50（µs） | P99（µs） | Host CPU | Client CPU |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 60 Hz | 720 | 54.250 | 177.667 | 1.42% | 0.95% |
+| 100 Hz | 1,200 | 52.750 | 117.000 | 2.35% | 1.40% |
+| 60 Hz 每批 20 次 | 14,400 | 1.000 | 59.417 | 1.61% | 0.96% |
+
+首次 `native` 单轮 8 秒测试中，60 Hz、100 Hz 的 P99 分别为 655.041 和 1,155.041 µs。后续三轮普通限频复测没有重现超过 1 ms 的 P99。样本不足以保证单次唤醒的最长时间。
+
+### 持续满载与大包
+
+每项每轮预热约 220 ms，连续请求约 1.2 秒，测 3 轮。异步测试逐次等待 `sendAsync` 返回，最多一条请求在途。WebSocket 对照在 Node.js 中加载浏览器入口，确认未使用快通道。
+
+| 修复后负载 | 完成次数/秒 | P50（µs） | P99（µs） | Host CPU | Client CPU |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 共享内存同步 64 B | 2,316,604 | 0.416 | 0.500 | 99.82% | 99.97% |
+| 共享内存异步 64 B | 996,400 | 0.917 | 1.250 | 99.11% | 107.71% |
+| 共享内存嵌套 64 B | 291,767 | 2.375 | 22.667 | 98.39% | 182.82% |
+| WebSocket 异步 64 B | 32,654 | 30.167 | 41.208 | 62.47% | 43.88% |
+| WebSocket 异步 64 KiB | 4,954 | 194.167 | 383.125 | 29.44% | 64.86% |
+
+共享内存每个方向的槽位容量为 1 MiB。扣除 32 B 包头，单槽载荷上限为 1,048,544 B。超过单槽的信封分片传输，含包头的完整信封最大为 64 MiB。下表给出同一台机器、同一驱动的修复前后对照（`native`）。
+
+| 共享内存负载 | 完成次数/秒，前 → 后 | 吞吐变化 | P99（µs），前 → 后 | Host CPU %，前 → 后 | Client CPU %，前 → 后 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 同步 64 B | 2,317,493 → 2,316,604 | -0.04% | 0.500 → 0.500 | 99.82 → 99.82 | 100.04 → 99.97 |
+| 异步 64 B | 981,207 → 996,400 | +1.55% | 1.416 → 1.250 | 99.16 → 99.11 | 107.96 → 107.71 |
+| 嵌套 64 B | 232,036 → 291,767 | +25.74% | 26.125 → 22.667 | 83.31 → 98.39 | 156.82 → 182.82 |
+| 同步 0 B | 2,815,837 → 2,839,964 | +0.86% | 0.417 → 0.375 | 99.99 → 99.26 | 99.91 → 99.43 |
+| 同步 1 KiB | 1,423,992 → 1,452,353 | +1.99% | 0.833 → 0.750 | 99.33 → 99.55 | 99.49 → 99.61 |
+| 同步 64 KiB | 77,568 → 77,404 | -0.21% | 46.583 → 44.875 | 95.26 → 94.78 | 148.02 → 145.09 |
+| 同步 1,048,544 B | 6,008 → 5,933 | -1.25% | 533.500 → 535.125 | 95.08 → 91.12 | 166.49 → 160.47 |
+| 同步 4 MiB | 137 → 126 | -7.79% | 9525.792 → 10735.291 | 27.71 → 21.81 | 41.55 → 38.84 |
+
+满载嵌套吞吐提高 25.74%，两端进程的 CPU 占用也上升。将两端累计 CPU 时间相加再除以完成链数，每条链的 CPU 时间从 10.349 µs 降至 9.638 µs，约下降 6.9%。多个线程可以同时运行，因此累计 CPU 时间可以大于一次调用的往返时间。
+
+4 MiB 同步吞吐在整组测试中下降 7.79%。另按新、旧、旧、新顺序启动独立进程复测（`large`，每个进程两轮），每秒 123.9 → 120.2 次，下降 2.94%。Host CPU 为 23.40% → 21.14%，Client 为 32.60% → 33.43%。两次测试均有下降，幅度仍需更多样本确认。
+
+### 嵌套等待与主线程响应
+
+**延迟回复测试**单独计量 Host 发起同步请求到收到 Client 回复的时间。Client 在回复前等待约 1 ms，每种场景 7 轮，每轮 32 次，取各轮中位数的中位数。计时范围只包含这次 Host 调用，不含外层请求和再次查询。
+
+| 驱动方式 | 普通调用前后 ms | 回调内嵌套调用前后 ms |
+|---|---:|---:|
+| macOS 原生主循环 | 1.487 → 1.279 | 2.981 → 1.276 |
+| 外部 runtime_poll | 1.484 → 1.279 | 1.482 → 1.276 |
+
+[同步等待循环](host/src/task-manager/task-sync.cpp)在约 500 µs 无活动后启用通知并复查槽位。嵌套等待也会独立启用通知，回复到达即可唤醒。条件变量的 2 ms 等待用于兜底复查，不限制业务耗时。
+
+独立测试在 Host 原生主循环中设置 **16 ms 定时器**，每轮持续约 2.5 秒。同步满载测三轮，其他场景各一轮。最长间隔包含采样开始到首次触发、末次触发到采样结束的时间，表中列出各轮最大值。
+
+| 负载 | 修复前触发次数 | 修复后触发次数 | 修复前最长间隔 ms | 修复后最长间隔 ms | 修复后超过 33 ms 次数 |
+|---|---:|---:|---:|---:|---:|
+| 空闲 | 156 | 156 | 19.84 | 19.94 | 0 |
+| 60 Hz 每批 20 次 | 155 | 157 | 32.60 | 19.71 | 0 |
+| 同步满载 | 2、3、0 | 156、156、156 | 2500.03 | 20.26 | 0 |
+| 异步满载 | 20 | 155 | 163.72 | 38.70 | 1 |
+| 每千次休息约 1 ms | 156 | 156 | 20.11 | 20.08 | 0 |
+
+[普通快通道派发](host/src/connect-manager/host-fast-channel/host-fast-channel.cpp)保留 200 µs 空闲探测窗口，首轮处理后及后续每批最多 16 次轮询后检查 2 ms 时间预算。同步等待中的派发每次通知最多轮询一轮。持续同步满载下主循环恢复了调度机会，异步满载仍出现一次 38.70 ms 间隔。预算不会抢占正在运行的回调，也不保证 CAD 的帧率、输入延迟或同步阻塞期间的重绘。
+
+### 正确性验证与复测
+
+[同步与异步交错测试](client/typescript/test/sync-async.stress.mjs)用同一进程内的 Node.js Host 和 Worker 插件验证执行顺序。插件同步设置红色，Host 在处理该请求时异步通知插件改蓝。三种入口都要求插件接下来的三次同步查询读到红色，异步改蓝在查询后完成。此处只验证顺序，CPU 数据来自上面的独立进程测试。
+
+| 命令入口 | 轮数 | 三次均读到红色 | 最终变蓝 | 改蓝时意外重入 Host / Client 同步等待 |
+| --- | ---: | ---: | ---: | ---: |
+| Host 同步 `taskSync` | 1,000 | 1,000 | 1,000 | 0 / 0 |
+| Host 异步 `taskAsync` | 1,000 | 1,000 | 1,000 | 0 / 0 |
+| 插件 UI 发起 | 1,000 | 1,000 | 1,000 | 0 / 0 |
+
+- [双向唤醒](client/typescript/test/sync-async.stress.mjs)各 10,000 轮通过。[快通道反调](client/typescript/test/fast-channel-backpressure.test.mjs)覆盖立即回复与延迟回复交替、退栈后继续收发。另测 16 种嵌套断连与背压顺序，均通过。
+- [Host](host/tests/test_runtime_sdk.py) 和 [Client](client/typescript/test/sdk-features.test.mjs) 各自允许 64 层尚未返回的同步调用。双进程实测中，第 65 层在发送前失败，已有调用逐层完成，随后同一连接的新请求成功。平台栈大小和业务回调自身的栈占用仍会影响可用深度。
+- 在 macOS 上解压源码验证包并执行 `verify.py --full`。根目录 CTest 5/5、两个 npm 安装包测试通过。Host 独立 CTest 4/4（含 58 项 Python 测试），Host Node 4/4，Client 严格集成 66/66。
+- Windows x64 已交叉编译并链接 Host 动态库、静态库、调试宿主及两个 Node 扩展。MSVC 构建、原生消息循环、C# 和 CAD 内的输入、重绘及 CPU 负载尚待实机验证。
+
+Windows 源码验证包随附独立驱动。按包内 `WINDOWS-CHECK.md` 先运行 `verify.py --full` 和 `performance.py`，再运行 `perf/nested.mjs` 补测限频嵌套调用。常规源码树中的功能测试与性能驱动分开维护。复测时使用相同的载荷、批次、采样时长和进程数，并记录机器、电源模式、系统与 Node.js 版本。
 
 ---
 
-## 核心性能指标速览（Executive Summary）
+## 历史基准（2026-12-24）
+
+以下为 Host C ABI v1、Node.js v26.13.0 的独立采样（`2026-12-24T16:55:34Z`），保留信封编解码、多语言、发现与建连、WebSocket 和 WASM 等结果。当前快通道的修复前后比较仅使用上方 12 月 30 日的同环境数据。
+
+### 历史指标速览
 
 - **32 字节定长信封编解码（`envelope/`）**：
   - C++ 原生 `RapidLink::EnvelopeStatic`：纯包头编码 `envelope_encode_header` 仅 **2.810 ns/op**（**355.9M ops/s**），字段直读 **1.529 ns/op**（**653.9M ops/s**），零拷贝解码 `envelope_decode` 恒定 **2.10 ~ 2.27 ns/op**（**440M ~ 476M ops/s**），64 KiB 载荷复用缓冲编码带宽达 **71,732.55 MiB/s**（~70.05 GiB/s）。
   - TypeScript `@rapidlink/envelope`：零对象分配写头 `writeEnvelopeHeader` **17.375 ns/op**（**57.55M ops/s**），零拷贝视图读载荷 `readEnvelopePayload` **37.669 ns/op**（**26.55M ops/s**），64 KiB 载荷启用 `reuseBuffer` 编码吞吐 **68,488.15 MiB/s**（较每次新分配 `Uint8Array` 提速 **2.59x**）。
 - **跨进程 64MB Fast Track 共享内存 RPC（Node.js N-API Client ↔ C++ Native Host）**：
+  - 当前实现的请求槽和回复槽各承载 1 MiB，完整信封上限为 64 MiB。下文的 64MB 通道描述沿用采样时的名称。
   - **亚微秒级往返延迟**：`sendRequestSync`（零对象分配热路径）在 `0 B` 与 `64 B` 载荷下的 **P50 RTT 分别为 0.333 µs 与 0.375 µs**（均值 `0.404 µs`，峰值 **2,475,931.5 QPS**）。
   - **>12 GiB/s 峰值有效载荷带宽**：在单槽 1 MiB 零分片满载上限（`1,048,544 B`）下，双向 Echo 往返总吞吐达 **12,148.29 MiB/s**（~11.86 GiB/s），单向上行极限带宽达 **12,659.28 MiB/s**（~12.36 GiB/s，平均 **78.991 µs**）。
   - **相比同机纯 WebSocket 通道**：`64 B` 小包 P50 延迟降低 **79.6x**（`0.375 µs` vs `29.834 µs`），QPS 提升 **81.4x**；`1 MiB - 32 B` 大包串行延迟降低 **17.0x**（`152.0 µs` vs `2,590.3 µs`），双向总吞吐高出 **16.1x**（对比 16 并发 WebSocket 流水线仍高出 **8.3x**）。
@@ -19,14 +149,14 @@
   - `1 MiB - 32 B` 双向总吞吐：C++ **11,906.48 MiB/s**、Node.js **8,801.62 MiB/s**、Python **7,389.85 MiB/s**。
 - **WASM `SharedArrayBuffer` 跨线程通道（`WasmSabHub` + Node `worker_threads`）**：
   - `64 B` 跨线程 `sendSync` P50 RTT **2.667 µs**（`sendAsync` **4.375 µs**），`1 MiB - 32 B` 双向吞吐 **7,148.53 MiB/s**；跨槽 4 MiB 分片重组 P50 仅 **1,559.292 µs**（`4,958.22 MiB/s`）。
-- **零网络副作用本地宿主发现（`FHostRegistry`）**：
+- **零网络副作用本地宿主发现**
   - C++ 原生 `runtime_list_hosts`（1 / 4 / 8 台在线宿主）耗时 **21.55 µs / 62.49 µs / 107.27 µs**；Node.js `runHostAppsAsync` 枚举 1 台宿主 P50 **26.583 µs**（~36,211 ops/s），`SIGKILL` 崩溃残留锁文件自动清扫均值 **98.758 µs**；冷启动建连 + 标准 JSON 握手 + 64MB 共享内存升级全流程 P50 **419.25 µs**。
 
 ---
 
-## 测试环境与方法论
+### 测试环境与方法论
 
-### 软硬件环境
+#### 软硬件环境
 
 | 项目 | 规格 / 版本 |
 | :--- | :--- |
@@ -38,7 +168,7 @@
 | **Node.js / V8** | `v26.13.0`（`V8 14.6.202.34-node.40`） |
 | **Python** | `3.15.2`（`ctypes` 加载 `runtime_macos_arm64_v1.0.0.dylib`） |
 
-### 统计口径与隔离说明
+#### 统计口径与隔离说明
 
 1. **隔离运行时目录**：所有测试均通过独立临时 `RAPIDLINK_RUNTIME_DIR` 运行，互不干扰且不污染系统环境。
 2. **预热与防优化**：C++ 微基准采用 `std::chrono::steady_clock` 计时，`volatile uint64_t sink` 累加校验防止死代码消除；JS/Node.js 基准采用高精度 `performance.now()`，全部测试在正式采样前先执行充分预热（JIT 稳态与共享内存双端自旋窗激活）。
@@ -48,11 +178,11 @@
 
 ---
 
-## 一、32 字节定长信封（`envelope/`）编解码性能
+### 一、32 字节定长信封（`envelope/`）编解码性能
 
-### 1.1 C++ 原生库（`RapidLink::EnvelopeStatic`）
+#### 1.1 C++ 原生库（`RapidLink::EnvelopeStatic`）
 
-基于 [envelope.cpp](file:///Users/liao/Project/rapidlink/envelope/src/envelope.cpp) 编译的静态库 `envelope_static_macos_arm64_v1.0.0.a`（`-O3 -DNDEBUG`）：
+基于 [envelope.cpp](envelope/src/envelope.cpp) 编译的静态库 `envelope_static_macos_arm64_v1.0.0.a`（`-O3 -DNDEBUG`）：
 
 | 接口 / 操作 | 载荷大小 | 迭代次数 | 单次耗时 (ns/op) | 吞吐 (ops/s) | 有效带宽 (MiB/s) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
@@ -71,9 +201,9 @@
 
 > **关键观察**：`envelope_decode` 仅校验 32 字节小端定长头并借用原始缓冲区指针，时间复杂度严格为 $O(1)$（与载荷大小无关，恒定约 `2.2 ns`）。
 
-### 1.2 TypeScript 包（`@rapidlink/envelope`）
+#### 1.2 TypeScript 包（`@rapidlink/envelope`）
 
-基于 [envelope.ts](file:///Users/liao/Project/rapidlink/envelope/typescript/src/envelope.ts)（零 `DataView`、纯位运算读写）：
+基于 [envelope.ts](envelope/typescript/src/envelope.ts)（零 `DataView`、纯位运算读写）：
 
 | 接口 / 操作 | 载荷大小 | 迭代次数 | 单次耗时 (ns/op) | 吞吐 (ops/s) | 带宽 (MiB/s) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
@@ -88,9 +218,9 @@
 
 ---
 
-## 二、多环境宿主发现、动态元数据与建连生命周期性能
+### 二、多环境宿主发现、动态元数据与建连生命周期性能
 
-### 2.1 本地文件句柄锁宿主表（`FHostRegistry`）
+#### 2.1 本地文件句柄锁宿主表
 
 | 测试场景 | 环境 / 接口 | 规模 / 载荷 | P50 / 平均耗时 (µs) | P95 / P99 (µs) | 吞吐 (ops/s) |
 | :--- | :--- | :--- | ---: | ---: | ---: |
@@ -100,30 +230,30 @@
 | 宿主枚举（跨 N-API JSON 解析） | Node `runHostAppsAsync` | 1 台在线宿主 | **26.583** / 27.616 | 31.750 / 45.958 | 36,211.2 |
 | 宿主枚举（跨 N-API JSON 解析） | Node `runHostAppsAsync` | 4 台在线宿主 | **68.708** / 70.159 | 75.667 / 93.875 | 14,253.3 |
 | 崩溃僵尸文件自动清扫 | Node `runHostAppsAsync`（`SIGKILL` 后） | 1 活 + 1 死文件 | **98.041** / 98.758 | 124.709 / 124.709 | 10,125.7 |
-| 动态更新二进制元数据 | C++ `runtime_set_host_data` | 64 B | 2.663 (avg) | - | 375,451.8 |
-| 动态更新二进制元数据 | C++ `runtime_set_host_data` | 4 KiB | 37.002 (avg) | - | 27,025.4 |
-| 动态更新二进制元数据 | C++ `runtime_set_host_data` | 64 KiB | 552.783 (avg) | - | 1,809.0 |
-| 动态更新二进制元数据 | C++ `runtime_set_host_data` | 256 KiB（上限） | 2,205.640 (avg) | - | 453.4 |
+| 动态更新二进制元数据 | C++ 宿主元数据更新（历史测试） | 64 B | 2.663 (avg) | - | 375,451.8 |
+| 动态更新二进制元数据 | C++ 宿主元数据更新（历史测试） | 4 KiB | 37.002 (avg) | - | 27,025.4 |
+| 动态更新二进制元数据 | C++ 宿主元数据更新（历史测试） | 64 KiB | 552.783 (avg) | - | 1,809.0 |
+| 动态更新二进制元数据 | C++ 宿主元数据更新（历史测试） | 256 KiB（上限） | 2,205.640 (avg) | - | 453.4 |
 
-### 2.2 浏览器同端口 HTTP 发现、WASM 虚拟宿主表与建连升级
+#### 2.2 浏览器同端口 HTTP 发现、WASM 虚拟宿主表与建连升级
 
 | 测试场景 | 细节 | 迭代次数 | Min (µs) | P50 (µs) | P95 (µs) | P99 (µs) | Avg (µs) | 吞吐 (ops/s) |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | **浏览器同端口 HTTP 发现** | 首端口 `12500` 直接命中（1 次 `GET /.rapidlink/v1/hosts`） | 100 | 200.875 | **273.250** | 498.458 | 555.125 | 287.870 | 3,473.8 |
 | **浏览器端口占用并发回退** | `12500` 被第三方占住，并发探测 `12501..12529` 命中 `12501` | 50 | 1,641.500 | **2,108.583** | 4,286.875 | 4,384.334 | 2,358.238 | 424.0 |
 | **WASM 本地虚拟宿主发现** | `registerLocalHost` + `runHostAppsAsync`（`100001+`） | 10,000 | 2.125 | **2.333** | 2.791 | 3.000 | 2.439 | 409,968.9 |
-| **WASM 动态更新 `hostData`** | `reg.setHostData(64B)` | 50,000 | 0.000 | **0.042** | 0.084 | 0.125 | 0.056 | 17,968,289.6 |
+| **WASM 动态更新 `metadata`** | `reg.setMetadata(64B)` | 50,000 | 0.000 | **0.042** | 0.084 | 0.125 | 0.056 | 17,968,289.6 |
 | **冷启动建连 + Fast Track 升级** | TCP/WS 建连 + JSON 握手 + 64MB POSIX SHM 映射打开 | 30 | 379.417 | **419.250** | 524.792 | 568.250 | 435.681 | 2,295.3 |
 
 > 即使首端口 `12500` 被第三方应用占用，浏览器并发回退探测整个 `12501..12529` 端口段并拿到在线宿主表的中位耗时也仅 **2.11 ms**；正常首端口命中时仅需 **0.27 ms**，且全程零伪 WebSocket 连接、零宿主侧 `onOpen` 误触发。
 
 ---
 
-## 三、跨进程端到端 RPC 延迟与吞吐（64MB Fast Track 共享内存 vs WebSocket）
+### 三、跨进程端到端 RPC 延迟与吞吐（64MB Fast Track 共享内存 vs WebSocket）
 
-### 3.1 `sendRequestSync`（零对象分配热路径）全载荷 Echo 矩阵
+#### 3.1 `sendRequestSync`（零对象分配热路径）全载荷 Echo 矩阵
 
-测试链路：Node.js N-API Client（[task.manager.ts](file:///Users/liao/Project/rapidlink/client/typescript/src/task/task.manager.ts) `sendRequestSync`）↔ C++ `cpp_echo_host`（`RUNTIME_DISPATCH_OWNED` + `runtime_reply` 零拷贝散聚直写）。
+测试链路：Node.js N-API Client（[task.manager.ts](client/typescript/src/task/task.manager.ts) `sendRequestSync`）↔ C++ `cpp_echo_host`（`runtime_init` 平台原生主循环 + `runtime_reply` 零拷贝散聚直写）。
 
 | 载荷大小 | 迭代次数 | Min (µs) | P50 (µs) | P95 (µs) | P99 (µs) | Avg (µs) | QPS (ops/s) | 单向有效带宽 (MiB/s) | 双向总吞吐 (MiB/s) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -138,7 +268,7 @@
 | **16 MiB**（跨槽分片） | 80 | 22,072.833 | **27,361.708** | 32,764.958 | 34,039.084 | 27,411.802 | 36.5 | 583.69 | 1,167.38 |
 | **32 MiB**（跨槽分片） | 40 | 46,635.625 | **51,843.333** | 60,631.083 | 61,553.750 | 52,518.268 | 19.0 | 609.31 | 1,218.62 |
 
-### 3.2 单向上行大包极限吞吐（4 字节 ACK）
+#### 3.2 单向上行大包极限吞吐（4 字节 ACK）
 
 | 载荷大小 | 迭代次数 | Min (µs) | P50 (µs) | P95 (µs) | Avg (µs) | QPS (ops/s) | 单向上行带宽 (MiB/s) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -148,7 +278,7 @@
 
 > **单槽 vs 跨槽边界解析**：底层共享内存单槽容量 `kChunkCapacity` 为 `1 MiB`（`1,048,576 B`），减去 32 B 信封头后，单帧最大 **1,048,544 B** 可走无锁直写 + `DirectConsumed` 零中间拷贝快路径，带宽高达 **12.36 GiB/s**；超过 `1 MiB` 后触发按 1 MiB 切分 + `std::vector` 流式重组与 `sched_yield` / `nanotime_sleep` 槽位流控，吞吐稳定在 **1.1 ~ 1.24 GiB/s**。
 
-### 3.3 客户端调用原语对比（Fast Track 共享内存）
+#### 3.3 客户端调用原语对比（Fast Track 共享内存）
 
 | 载荷大小 | 调用原语 | P50 (µs) | P99 (µs) | Avg (µs) | QPS (ops/s) | 双向总吞吐 (MiB/s) |
 | ---: | :--- | ---: | ---: | ---: | ---: | ---: |
@@ -168,9 +298,9 @@
 | **64 KiB** | `sendAsync`（流水线 `c=16`） | - | - | 13.462 | **74,281.5** | **9,285.18** |
 | **64 KiB** | `sendAsync`（流水线 `c=64`） | - | - | 16.220 | 61,653.0 | 7,706.62 |
 
-### 3.4 纯 WebSocket 通道实测 & Fast Track 共享内存加速比对比
+#### 3.4 纯 WebSocket 通道实测 & Fast Track 共享内存加速比对比
 
-纯 WebSocket 使用 `client/typescript/dist/browser.js` 连接同一 `cpp_echo_host` 同端口 WebSocket 服务（`websocketpp` 默认单帧上限 `32,000,000 B`，故测试范围覆盖 `0 B .. 16 MiB`）：
+纯 WebSocket 使用 `client/typescript/dist/browser.js` 连接同一 `cpp_echo_host` 同端口 WebSocket 服务（当前双端 WebSocket 单帧上限已统一对齐为 `64 MiB`，本轮基准采样范围覆盖 `0 B .. 16 MiB`）：
 
 | 载荷大小 | WS 串行 P50 (µs) | WS 串行 QPS | WS 串行总吞吐 (MiB/s) | WS 16 并发总吞吐 (MiB/s) | SHM 串行 P50 (µs) | **P50 延迟加速比 (WS / SHM)** | **吞吐提升 (SHM vs WS 串行 / 16 并发)** |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -186,29 +316,29 @@
 
 ---
 
-## 四、多语言宿主运行时横向对比（C++ vs Node.js N-API vs Python `ctypes`）
+### 四、多语言宿主运行时横向对比（C++ vs Node.js N-API vs Python `ctypes`）
 
 使用同一 Node.js N-API 客户端 `sendRequestSync` 对接三种语言的独立子进程宿主（均运行在 64MB Fast Track 共享内存通道上）：
 
 | 载荷大小 | 宿主语言 & 派发模式 | Min (µs) | P50 (µs) | P95 (µs) | P99 (µs) | Avg (µs) | QPS (ops/s) | 双向总吞吐 (MiB/s) |
 | ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **64 B** | **C++ Native**（`OWNED`） | 0.333 | **0.416** | 1.250 | 7.042 | 0.733 | **1,364,305.2** | 166.54 |
-| **64 B** | **Node.js N-API**（`EXTERNAL` + `uv_async_t`） | 1.125 | **1.250** | 1.459 | 3.042 | 1.454 | 687,564.2 | 83.93 |
-| **64 B** | **Python `ctypes`**（`OWNED`） | 3.250 | **3.417** | 3.625 | 5.125 | 3.860 | 259,089.2 | 31.63 |
-| **4 KiB** | **C++ Native**（`OWNED`） | 1.041 | **1.250** | 2.250 | 4.958 | 1.596 | **626,373.7** | 4,893.54 |
-| **4 KiB** | **Node.js N-API**（`EXTERNAL`） | 1.875 | **2.125** | 6.917 | 9.458 | 3.002 | 333,163.6 | 2,602.84 |
-| **4 KiB** | **Python `ctypes`**（`OWNED`） | 4.208 | **4.625** | 5.584 | 11.125 | 5.029 | 198,851.1 | 1,553.52 |
-| **1 MiB - 32 B** | **C++ Native**（`OWNED`） | 139.666 | **153.250** | 262.041 | 313.833 | 167.971 | **5,953.4** | **11,906.48** |
-| **1 MiB - 32 B** | **Node.js N-API**（`EXTERNAL`） | 182.417 | **202.542** | 354.625 | 606.041 | 227.224 | 4,400.9 | 8,801.62 |
-| **1 MiB - 32 B** | **Python `ctypes`**（`OWNED`） | 214.583 | **267.917** | 333.500 | 549.750 | 270.633 | 3,695.0 | 7,389.85 |
+| **64 B** | **C++ Native**（`runtime_init`） | 0.333 | **0.416** | 1.250 | 7.042 | 0.733 | **1,364,305.2** | 166.54 |
+| **64 B** | **Node.js N-API**（`runtime_init_external` + `uv_async_t`） | 1.125 | **1.250** | 1.459 | 3.042 | 1.454 | 687,564.2 | 83.93 |
+| **64 B** | **Python `ctypes`**（`runtime_init`） | 3.250 | **3.417** | 3.625 | 5.125 | 3.860 | 259,089.2 | 31.63 |
+| **4 KiB** | **C++ Native**（`runtime_init`） | 1.041 | **1.250** | 2.250 | 4.958 | 1.596 | **626,373.7** | 4,893.54 |
+| **4 KiB** | **Node.js N-API**（`runtime_init_external`） | 1.875 | **2.125** | 6.917 | 9.458 | 3.002 | 333,163.6 | 2,602.84 |
+| **4 KiB** | **Python `ctypes`**（`runtime_init`） | 4.208 | **4.625** | 5.584 | 11.125 | 5.029 | 198,851.1 | 1,553.52 |
+| **1 MiB - 32 B** | **C++ Native**（`runtime_init`） | 139.666 | **153.250** | 262.041 | 313.833 | 167.971 | **5,953.4** | **11,906.48** |
+| **1 MiB - 32 B** | **Node.js N-API**（`runtime_init_external`） | 182.417 | **202.542** | 354.625 | 606.041 | 227.224 | 4,400.9 | 8,801.62 |
+| **1 MiB - 32 B** | **Python `ctypes`**（`runtime_init`） | 214.583 | **267.917** | 333.500 | 549.750 | 270.633 | 3,695.0 | 7,389.85 |
 
 > **跨语言开销剖析**：C++ Host 在 `onTask` 中可直接传递 `envelope->payload` 指针至 `runtime_reply` 实现零堆分配散聚发送；Node.js Host 需跨越 N-API 创建/拷贝 V8 `Uint8Array`（小包固定增加 ~`0.8 µs`）；Python `ctypes` Host 需构造 `bytes`、`Envelope` dataclass 与 `from_buffer_copy`（小包固定增加 ~`3.0 µs`），即便如此在 `1 MiB` 载荷下 Python 仍可达到 **7.22 GiB/s** 双向总吞吐。
 
 ---
 
-## 五、WASM `SharedArrayBuffer` 跨线程通道与 `STREAM` / `EVENT` 连续推送
+### 五、WASM `SharedArrayBuffer` 跨线程通道与 `STREAM` / `EVENT` 连续推送
 
-### 5.1 WASM `SharedArrayBuffer` 多槽通道（`WasmSabHub` + `worker_threads`）
+#### 5.1 WASM `SharedArrayBuffer` 多槽通道（`WasmSabHub` + `worker_threads`）
 
 在允许 `Atomics.wait` 的 `worker_threads` 环境（对应浏览器 Web Worker 运行模式）下测试跨线程 Echo：
 
@@ -229,7 +359,7 @@
 
 另测单线程 `WasmSabChannel.pump()` 槽位拆包交付基线：`64 B` 单次 P50 **0.250 µs**（**3,853,448 frames/s**），`64 KiB` 单次 P50 **5.917 µs**（**9,487.35 MiB/s**）。
 
-### 5.2 `STREAM` 连续流帧与 `EVENT` 订阅广播突发吞吐（64MB Fast Track 共享内存）
+#### 5.2 `STREAM` 连续流帧与 `EVENT` 订阅广播突发吞吐（64MB Fast Track 共享内存）
 
 | 传输语义 | 帧数 × 单帧载荷 | 总有效载荷 | 总耗时 (ms) | 吞吐帧率 (frames/s 或 events/s) | 有效带宽 (MiB/s) |
 | :--- | :--- | ---: | ---: | ---: | ---: |
@@ -238,42 +368,36 @@
 | `EVENT`（`OPEN` 订阅 → 连续推送） | `10,000 × 64 B` | 625.0 KiB | 10,460.97 | 955.9 | 0.06 |
 | `EVENT`（`OPEN` 订阅 → 连续推送） | `800 × 16 KiB` | 12.5 MiB | **9.08** | **88,073.8** | **1,376.15** |
 
-> **说明**：在宿主单次 `onTask` 回调中同步连续调用数百/上万次 `runtime_stream` / `runtime_event` 时，`FSharedMemoryTransport` 采用 **单槽直写 + 16 MiB 非阻塞 FIFO 待发队列**（`kMaxPendingBytes = 16 MiB`），每次仅在 `poll()` 轮询时从待发队列刷出一帧。一旦突发速率超过客户端消费速率导致入队积压，后续帧需等待定时/唤醒 `poll()` 逐帧排空；而在 `64 B` `STREAM`（5.34 ms / 1.87M frames/s）及 `16 KiB` `EVENT`（9.08 ms / 1.38 GiB/s）保持节奏均衡的消费窗口内，可实现近两百万帧/秒与超 GiB/s 级推送。
+> **说明**：在宿主单次 `onTask` 回调中同步连续调用数百/上万次 `runtime_stream` / `runtime_event` 时，`FSharedMemoryTransport` 采用 **单槽直写 + 非阻塞 FIFO 待发队列**（当前版本已移除字节上限，免除业务层背压重试状态机；上表采样期间为早期 `16 MiB` 缓冲配置），槽位繁忙入队后每次在 `poll()` 轮询时刷出一帧。一旦突发速率超过客户端消费速率导致入队积压，后续帧需等待定时/唤醒 `poll()` 逐帧排空；而在 `64 B` `STREAM`（5.34 ms / 1.87M frames/s）及 `16 KiB` `EVENT`（9.08 ms / 1.38 GiB/s）保持节奏均衡的消费窗口内，可实现近两百万帧/秒与超 GiB/s 级推送。
 
 ---
 
-## 六、架构性能机制剖析与复现指引
+### 六、架构性能机制剖析与构建验证
 
-### 6.1 实测数据背后的关键架构设计
+#### 6.1 实测数据背后的关键架构设计
 
-1. **128 字节缓存行隔离与 16 字节载荷对齐（[posix-shared-memory-server.cpp](file:///Users/liao/Project/rapidlink/host/src/connect-manager/shared-memory/posix-shared-memory-server.cpp)）**：
-   `request`、`reply` 槽位及 `requestWaiting` / `replyWaiting` 双侧休眠门控各自独占 128 B 缓存行（匹配 Apple Silicon 128 B Cache Line），彻底消除多核并发访问时的伪共享（False Sharing）；`FChunkSlot::data` 16 字节对齐，使 32 字节信封头后的业务载荷同样保持 16 B 对齐，利于 `memcpy` SIMD 矢量化。
-2. **Futex / Dekker 双态门控与突发续期自旋（[host-fast-channel.cpp](file:///Users/liao/Project/rapidlink/host/src/connect-manager/host-fast-channel/host-fast-channel.cpp)）**：
-   在连续突发请求期间，服务端与客户端均清零 `Waiting` 门控位并保持微秒级短窗口自旋探测，期间**完全零内核系统调用**（解释了 `64 B` 跨进程 RTT 低至 `0.375 µs` 的原因）；突发窗口结束后通过 `SEQ_CST` 全屏障 Dekker 复查再挂起至 `sem_wait`，实现 **空闲 0% CPU 占用**。
+1. **128 字节缓存行隔离与 16 字节载荷对齐**（[native-layout.h](common/shared-memory/native-layout.h)）
+   `request`、`reply` 槽位和 `requestWaiting`、`replyWaiting` 休眠标记分别按 128 B 对齐，减少伪共享。`ChunkSlot::data` 按 16 B 对齐，32 字节信封头后的业务载荷也保持 16 B 对齐。
+2. **快通道空闲等待与唤醒**（[host-fast-channel.cpp](host/src/connect-manager/host-fast-channel/host-fast-channel.cpp)）
+   突发请求期间短暂轮询。准备休眠时先启用通知并重新检查槽位，避免漏掉同时到达的请求。空闲时仍可能有少量进程开销，实测数据见[空闲与普通限频负载](#空闲与普通限频负载)。
 3. **零对象分配热路径（`sendRequestSync` + `sendParts` + `DirectConsumed`）**：
    客户端 `sendRequestSync` 复用固定 `m_sendBuffer` 与 `m_syncReplyBuffer`，配合 `writeEnvelopeHeader` 和 `readEnvelopePayload` 返回零拷贝视图，N-API 同步返回直接把共享内存槽位字节 `memcpy` 进 `replyBuf`，跳过中间 `std::vector` 堆分配与 V8 GC 压力。
 4. **单槽 1 MiB 边界与跨槽流式分片**：
    `<= 1,048,544 B`（1 MiB - 32 B）消息单次即可写入 1 MiB 槽位，延迟仅百微秒级、带宽突破 **12 GiB/s**；`> 1 MiB` 消息自动切分并由对端流式重组（支持最高 **64 MiB** 单帧），受单槽乒乓同步往返与流式缓存重分配影响，带宽维持在 **1.1 ~ 1.24 GiB/s**（WASM SAB 跨线程 4 MiB 分片因同进程零内核映射拷贝开销，可达 **4.96 ~ 5.10 GiB/s**）。
 
-### 6.2 复现构建与运行步骤
+#### 6.2 Release 构建与端到端校验步骤
+
+> 注：上表使用的本地微基准驱动脚本（原置于本地忽略目录 `build/bench/`）未随运行库分发；可通过以下标准 Release 构建与集成测试套件验证各通道（原生共享内存、WebSocket、多语言绑定及 WASM SAB）的实际运行表现。
 
 ```bash
-# 1. 构建 Release 原生库并运行基础单元测试
+# 1. 构建 Release 原生库与双端 Node-API 扩展并运行 CTest
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
-  -DRAPIDLINK_BUILD_HOST=ON -DRAPIDLINK_BUILD_HOST_NODE=OFF -DRAPIDLINK_BUILD_CLIENT_NODE=OFF
+  -DRAPIDLINK_BUILD_HOST=ON -DRAPIDLINK_BUILD_HOST_NODE=ON -DRAPIDLINK_BUILD_CLIENT_NODE=ON
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 
-# 2. 编译并运行 C++ 原生微基准与测试宿主（假设 benchmark 源码位于 build/bench/）
-clang++ -std=c++17 -O3 -DNDEBUG -Ienvelope/include -Ihost/include -I3rdparty/utils \
-  build/bench/cpp_microbench.cpp build/envelope/envelope_static_macos_arm64_v1.0.0.a \
-  build/host/runtime_macos_arm64_v1.0.0.dylib -Wl,-rpath,@executable_path/../host \
-  -o build/bench/cpp_microbench
-clang++ -std=c++17 -O3 -DNDEBUG -Ienvelope/include -Ihost/include \
-  build/bench/cpp_echo_host.cpp build/host/runtime_macos_arm64_v1.0.0.dylib \
-  -Wl,-rpath,@executable_path/../host -o build/bench/cpp_echo_host
-./build/bench/cpp_microbench
-
-# 3. 运行全链路跨语言/跨传输层基准套件
-node build/bench/run_all_benchmarks.mjs
+# 2. 运行 TypeScript 编解码、宿主与跨进程/WASM 端到端集成校验
+npm --prefix envelope/typescript test
+npm --prefix host/typescript test
+npm --prefix client/typescript run test:integration
 ```

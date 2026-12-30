@@ -16,13 +16,12 @@ const {
     RuntimeHost,
     RuntimeMessageType,
     RuntimeStreamType,
-    runtime,
-    runtimeHost,
-} = await import("../dist/index.js");
+    runtimeHost: runtime,
+} = await import("@rapidlink/host");
 const {
     WASM_HOST_SAB_PROTOCOL,
     buildWasmHostWorkerScript,
-} = await import("../dist/wasm.js");
+} = await import("@rapidlink/host/wasm");
 
 const FLAG_INIT_HOST = 0xffff0001;
 const FLAG_INIT_CLIENT = 0xffff0002;
@@ -40,23 +39,22 @@ function decodeHostWireInfo(payload) {
     const doc = JSON.parse(Buffer.from(payload).toString("utf8"));
     assert.equal(typeof doc, "object");
     assert.ok(doc !== null && typeof doc.hostPort === "number");
-    let hostData = new Uint8Array(0);
-    if (typeof doc.hostData === "string" && doc.hostData.length > 0) {
-        hostData = doc.hostDataEncoding === "base64"
-            ? new Uint8Array(Buffer.from(doc.hostData, "base64"))
-            : new Uint8Array(Buffer.from(doc.hostData, "utf8"));
+    let metadata = new Uint8Array(0);
+    if (typeof doc.metadata === "string" && doc.metadata.length > 0) {
+        metadata = doc.metadataEncoding === "base64"
+            ? new Uint8Array(Buffer.from(doc.metadata, "base64"))
+            : new Uint8Array(Buffer.from(doc.metadata, "utf8"));
     }
     return {
         hostPort: doc.hostPort,
         processId: doc.processId ?? 0,
         envelopeProtoVersion: doc.envelopeProtoVersion ?? 1,
         hostType: doc.hostType ?? "",
-        hostData,
+        metadata,
     };
 }
 
 const HOST_PORT_START = 12500;
-const HOST_PORT_END = 12529;
 
 function localHttpGetJson(port, reqPath) {
     return new Promise((resolve, reject) => {
@@ -305,9 +303,20 @@ test.after(() => {
     fs.rmSync(TEST_RUNTIME_DIR, { recursive: true, force: true });
 });
 
+test("Host 导出的消息类型和控制位与 Envelope V1 线格式一致", () => {
+    assert.deepEqual([RuntimeMessageType.Event, RuntimeMessageType.Cancel], [4, 5]);
+    assert.deepEqual(
+        [RuntimeEnvelopeCtrl.Error, RuntimeEnvelopeCtrl.Sync, RuntimeEnvelopeCtrl.ExpectReply],
+        [0x0004, 0x0008, 0x0010],
+    );
+});
+
 test("WASM Worker 引导脚本导出完整、含宿主元数据同步钩子且零 Node 原生依赖", () => {
     assert.equal(WASM_HOST_SAB_PROTOCOL.MAGIC, 0x52504c57);
     assert.equal(WASM_HOST_SAB_PROTOCOL.HEADER_BYTES, 64);
+    assert.equal(WASM_HOST_SAB_PROTOCOL.HDR_LAST_CLIENT_ID, 8);
+    assert.equal(WASM_HOST_SAB_PROTOCOL.SLOT_REP_NOTIFY_SEQ, 6);
+    assert.equal(WASM_HOST_SAB_PROTOCOL.SLOT_REP_WAITING, 7);
     const scriptSab = buildWasmHostWorkerScript({ isNodeEnv: false, isSab: true });
     const scriptFallback = buildWasmHostWorkerScript({
         isNodeEnv: true,
@@ -323,8 +332,8 @@ test("WASM Worker 引导脚本导出完整、含宿主元数据同步钩子且�
 });
 
 test("RuntimeHost 循环端口探测、本地锁文件宿主表、同端口 HTTP 发现、core 标准 JSON 控制握手与收发生命周期", async () => {
-    assert.equal(runtime, runtimeHost);
-    assert.equal(runtime.abiVersion(), 1);
+    assert.ok(runtime instanceof RuntimeHost);
+    assert.equal(runtime.abiVersion(), 2);
     assert.equal(runtime.envelopeVersion(), 1);
     assert.equal(runtime.isInSyncWait(), false);
     assert.equal(runtime.hostInfo(), null);
@@ -358,7 +367,7 @@ test("RuntimeHost 循环端口探测、本地锁文件宿主表、同端口 HTTP
 
     const hostType = `ts-host-${process.pid}`;
     const binaryMeta = new Uint8Array([0x00, 0x42, 0xff, 0x10]);
-    assert.equal(runtime.init({ hostType, hostData: binaryMeta }), true);
+    assert.equal(runtime.init({ hostType, metadata: binaryMeta }), true);
 
     const selfInfo = runtime.hostInfo();
     assert.ok(selfInfo !== null);
@@ -366,26 +375,26 @@ test("RuntimeHost 循环端口探测、本地锁文件宿主表、同端口 HTTP
     assert.ok(boundPort > 0);
     assert.equal(selfInfo.processId, process.pid);
     assert.equal(selfInfo.hostType, hostType);
-    assert.deepEqual(Array.from(selfInfo.hostData), [0x00, 0x42, 0xff, 0x10]);
+    assert.deepEqual(Array.from(selfInfo.metadata), [0x00, 0x42, 0xff, 0x10]);
     const lockFilePath = path.join(TEST_RUNTIME_DIR, "hosts", `${process.pid}-${boundPort}.json`);
     assert.equal(fs.existsSync(lockFilePath), true);
 
-    // 验证宿主互发现 listHosts() 与二进制 hostData
+    // 验证宿主互发现 listHosts() 与二进制 metadata
     const hosts1 = runtime.listHosts();
     assert.equal(hosts1.length, 1);
     assert.equal(hosts1[0].hostPort, boundPort);
     assert.equal(hosts1[0].hostType, hostType);
-    assert.deepEqual(Array.from(hosts1[0].hostData), [0x00, 0x42, 0xff, 0x10]);
+    assert.deepEqual(Array.from(hosts1[0].metadata), [0x00, 0x42, 0xff, 0x10]);
 
-    // 验证宿主绑定在 12500..12529 区间，且同端口承载 HTTP 发现接口（无伪 WebSocket 连接、带 PNA 跨域头）
-    assert.ok(boundPort >= HOST_PORT_START && boundPort <= HOST_PORT_END);
+    // 验证原生端口范围及同端口 HTTP 发现接口（无伪 WebSocket 连接、带 PNA 跨域头）
+    assert.ok(boundPort >= HOST_PORT_START && boundPort <= 65535);
     const httpResp = await localHttpGetJson(boundPort, "/.rapidlink/v1/hosts");
     assert.equal(httpResp.status, 200);
     assert.equal(httpResp.headers["access-control-allow-private-network"], "true");
     assert.equal(httpResp.json.magic, "RAPIDLINK_V1");
     assert.equal(httpResp.json.hosts.length, 1);
     assert.equal(httpResp.json.hosts[0].hostPort, boundPort);
-    assert.equal(httpResp.json.hosts[0].hostDataEncoding, "base64");
+    assert.equal(httpResp.json.hosts[0].metadataEncoding, "base64");
     assert.equal(openedMain.length, 0);
 
     let peer = null;
@@ -396,7 +405,7 @@ test("RuntimeHost 循环端口探测、本地锁文件宿主表、同端口 HTTP
         const wireInfo = decodeHostWireInfo(initEnv.payload);
         assert.equal(wireInfo.hostPort, boundPort);
         assert.equal(wireInfo.hostType, hostType);
-        assert.deepEqual(Array.from(wireInfo.hostData), [0x00, 0x42, 0xff, 0x10]);
+        assert.deepEqual(Array.from(wireInfo.metadata), [0x00, 0x42, 0xff, 0x10]);
 
         peer.sendBinary(
             packEnvelope({
@@ -571,6 +580,45 @@ test("RuntimeHost 循环端口探测、本地锁文件宿主表、同端口 HTTP
         if (peer) {
             peer.close();
         }
+        runtime.destroy();
+    }
+});
+
+test("多个异步任务立即发出，独立完成，Promise.all 在逆序回复时保持结果顺序", { timeout: 8000 }, async () => {
+    const opened = new Promise((resolve) => runtime.onOpen(resolve));
+    runtime.onTask(async (clientId, env) => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const replies = await Promise.all([4101, 4102].map((flag) => runtime.taskAsync({ clientId, flag })));
+        runtime.reply({ clientId, taskId: env.id, payload: Uint8Array.from(replies.map((r) => r.payload[0])) });
+    });
+    let peer;
+    try {
+        assert.equal(runtime.init({ hostType: "ts-async-order" }), true);
+        peer = await WsTestPeer.connect(runtime.hostInfo().hostPort);
+        assert.equal(unpackEnvelope(await peer.nextFrame()).flag, FLAG_INIT_HOST);
+        peer.sendBinary(packEnvelope({ flag: FLAG_INIT_CLIENT, payload: encodeInitClient() }));
+        const clientId = await opened;
+        const parent = runtime.taskAsync({ clientId, flag: 4100 });
+        const sibling = runtime.taskAsync({ clientId, flag: 4103 });
+        const outer = unpackEnvelope(await peer.nextFrame());
+        const independent = unpackEnvelope(await peer.nextFrame());
+        assert.deepEqual([outer.flag, independent.flag], [4100, 4103]);
+        peer.sendBinary(packEnvelope({ id: 11, flag: 1, ctrl: RuntimeEnvelopeCtrl.ExpectReply }));
+
+        const first = unpackEnvelope(await peer.nextFrame());
+        const second = unpackEnvelope(await peer.nextFrame());
+        assert.deepEqual([first.flag, second.flag], [4101, 4102]);
+        peer.sendBinary(packEnvelope({ type: RuntimeMessageType.Response, id: second.id, payload: [2] }));
+        peer.sendBinary(packEnvelope({ type: RuntimeMessageType.Response, id: independent.id }));
+        assert.equal((await sibling).id, independent.id);
+        peer.sendBinary(packEnvelope({ type: RuntimeMessageType.Response, id: first.id, payload: [1] }));
+        const result = unpackEnvelope(await peer.nextFrame());
+        assert.equal(result.id, 11);
+        assert.deepEqual(Array.from(result.payload), [1, 2]);
+        peer.sendBinary(packEnvelope({ type: RuntimeMessageType.Response, id: outer.id }));
+        assert.equal((await parent).id, outer.id);
+    } finally {
+        peer?.close();
         runtime.destroy();
     }
 });

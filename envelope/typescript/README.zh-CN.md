@@ -91,10 +91,14 @@ function peekFrameSize(chunk: Uint8Array): number {
 
 编解码接口严格校验状态机约束，非法组合或未知控制位均返回 `null`（`writeEnvelopeHeader` 返回 `false`）：
 
+- `EnvelopeCtrl.ExpectReply`（`0x0010`）要求对端回复。与 `Sync` 同时使用时值为 `0x0018`。
+- `EnvelopeCtrl.Sync`（`0x0008`）表示发送端正在同步等待，必须与 `ExpectReply` 一起用于请求、流或事件。双方握手声明支持 `syncFlag` 后，RapidLink SDK 按入口自动设置。
 - **`EnvelopeType.Request`（`1`）**：禁止携带 `Open` 或 `End`；携带 `ExpectReply` 时 `id` 必须非 `0`（仅当 `ctrl === None` 发送单向通知时允许 `id === 0`）。
-- **`EnvelopeType.Response`（`2`）**：`id` 必须非 `0`，且 `ctrl` 必须为 `EnvelopeCtrl.None`。
-- **`EnvelopeType.Stream`（`3`）与 `EnvelopeType.Event`（`5`）**：`id` 必须非 `0`，同一帧禁止同时置位 `Open | End`（`ExpectReply` 可与 `Open`、`None`、`End` 正交组合）。
-- **`EnvelopeType.Cancel`（`4`）**：`id` 必须非 `0`，且 `ctrl` 必须为 `EnvelopeCtrl.None`。
+- **`EnvelopeType.Response`（`2`）** 的 `id` 必须非 `0`。成功响应使用 `EnvelopeCtrl.None`，错误响应使用 `EnvelopeCtrl.Error`（`0x0004`）。仅响应帧允许设置 `Error` 位。
+- **`EnvelopeType.Stream`（`3`）与 `EnvelopeType.Event`（`4`）**：`id` 必须非 `0`，同一帧禁止同时置位 `Open | End`（`ExpectReply` 可与 `Open`、`None`、`End` 正交组合）。
+- **`EnvelopeType.Cancel`（`5`）**：`id` 必须非 `0`，且 `ctrl` 必须为 `EnvelopeCtrl.None`。
+
+**升级提示**　请同时更新 Host、Client 和 Envelope。重排消息类型与控制位后，V1 握手无法识别使用旧编号的对端。
 
 ### 数值边界与缓冲区生命周期
 

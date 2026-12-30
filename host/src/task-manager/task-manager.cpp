@@ -6,91 +6,132 @@
 #include "script-manager/script-manager.h"
 #include "system-manager/system-manager.h"
 #include <algorithm>
-#include <chrono>
-#include <cstdlib>
-#include <cstring>
-#include <new>
+#include <utility>
 
-#if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
-#include <intrin.h>
-#elif defined(__i386__) || defined(__x86_64__)
-#include <emmintrin.h>
-#endif
-
-namespace runtime
+namespace rapidlink
 {
 
     namespace
     {
         /** JS number 53 位安全整数上限 */
         constexpr uint64_t kMaxSafeId = (UINT64_C(1) << 53) - 1ULL;
-
-#ifndef __EMSCRIPTEN__
-        /** 轻量自旋提示，避免同步等待持续占满执行单元 */
-        inline void spinPause()
-        {
-#if defined(_M_IX86) || defined(_M_X64) || defined(__i386__) || defined(__x86_64__)
-            _mm_pause();
-#elif defined(__aarch64__) || defined(__arm__)
-            __asm__ volatile("yield" ::: "memory");
-#else
-            std::this_thread::yield();
-#endif
-        }
-#endif
     }
 
     FTaskManager::FTaskManager()
-        : m_streamService(new FTaskStreamService(this)),
-          m_eventService(new FTaskEventService(this)),
+        : m_streamService(this),
+          m_eventService(this),
           m_taskId(2ULL),
-          m_nextWaitToken(1ULL),
-          m_envelopeVersion(0U),
           m_bClosedScript(false),
           m_bOpenScript(false),
-          m_bRecvEnvelopeWrap(false),
-          m_waitSyncCount(0U)
+          m_bRecvEnvelopeWrap(false)
     {
     }
 
     FTaskManager::~FTaskManager()
     {
-        if (this->m_alive)
-        {
-            *this->m_alive = false;
-        }
-        this->notifySyncWaiters();
-
-        /** 消费所有未完成的等待任务 */
-        this->m_waitTasks.clear();
-
-        std::deque<FEnvelopeWrap *> leftover;
-        {
-            std::lock_guard<std::mutex> lock(this->m_recvEnvelopeMutex);
-            leftover.swap(this->m_recvEnvelopeWraps);
-            this->m_bRecvEnvelopeWrap.store(false, std::memory_order_release);
-        }
-        for (FEnvelopeWrap *wrap : leftover)
-        {
-            this->m_wrapPool.release(wrap);
-        }
-
-        delete this->m_streamService;
-        delete this->m_eventService;
+        this->prepareDestroy();
     }
 
-    void FTaskManager::notifySyncWaiters()
+    void FTaskManager::prepareDestroy()
     {
+        if (this->m_stopping)
         {
-            std::lock_guard<std::mutex> lock(this->m_syncWakeMutex);
-            this->m_syncWakeEpoch.fetch_add(1ULL, std::memory_order_release);
+            return;
         }
-        this->m_syncWakeCv.notify_all();
+        this->m_stopping = true;
+        this->notifySyncWaiters();
+        // 已收到回复但尚未派发的回调同样持有 SDK 上下文，销毁时只能结算一次。
+        for (const auto &item : this->m_asyncWork)
+        {
+            if (!item.wait.queued && item.wait.callback)
+            {
+                item.wait.invoke(item.clientId, nullptr);
+            }
+        }
+        this->m_asyncWork.clear();
+        this->m_asyncReplies.cancel();
+        this->m_pendingInboundReplies.clear();
+    }
+
+    bool FTaskManager::clientInfo(uint32_t clientId, FClientRecord &outRecord) const
+    {
+        const auto it = this->m_clients.find(clientId);
+        if (it == this->m_clients.end())
+        {
+            return false;
+        }
+        outRecord = it->second;
+        return true;
+    }
+
+    std::vector<FClientRecord> FTaskManager::listClients() const
+    {
+        std::vector<FClientRecord> result;
+        result.reserve(this->m_clients.size());
+        for (const auto &kv : this->m_clients)
+        {
+            if (!kv.second.closing)
+            {
+                result.push_back(kv.second);
+            }
+        }
+        std::sort(result.begin(), result.end(), [](const FClientRecord &a, const FClientRecord &b)
+                  { return a.clientId < b.clientId; });
+        return result;
+    }
+
+    bool FTaskManager::takePendingInbound(uint32_t clientId, uint64_t id, uint64_t seq, bool allSeq)
+    {
+        const FReplyKey key{clientId, id, seq};
+        auto &pending = this->m_pendingInboundReplies;
+        if (!allSeq)
+        {
+            return pending.erase(key) != 0U;
+        }
+        auto first = pending.lower_bound(key);
+        auto last = first;
+        while (last != pending.end() && last->clientId == clientId && (!id || last->id == id))
+        {
+            ++last;
+        }
+        const bool taken = first != last;
+        pending.erase(first, last);
+        return taken;
+    }
+
+    bool FTaskManager::replyInbound(uint32_t clientId, const envelope_t &envelope)
+    {
+        if (this->m_stopping ||
+            clientId == 0U || envelope.type != ENVELOPE_MESSAGE_RESPONSE || envelope.id == 0ULL)
+        {
+            return false;
+        }
+        const uint32_t version = this->envelopeVersion(clientId);
+        if (version == 0U)
+        {
+            return false;
+        }
+        /** 先校验帧大小，超限时仍允许改发较小的错误回复。 */
+        envelope_t frame = envelope;
+        frame.version = version;
+        uint8_t header[64];
+        const uint32_t headerSize = envelope_encode_header(&frame, header, static_cast<uint32_t>(sizeof(header)));
+        if (headerSize == 0U || frame.payloadLen > kMaxWireFrameBytes - headerSize)
+        {
+            return false;
+        }
+
+        if (!this->takePendingInbound(clientId, frame.id, frame.seq))
+        {
+            return false;
+        }
+        return pApplication->connectManager()->sendBinaryParts(
+            clientId, header, headerSize, frame.payload, frame.payloadLen);
     }
 
     void FTaskManager::notifyMainThreadWork()
     {
-        if (this->m_waitSyncCount.load(std::memory_order_acquire) > 0U)
+        if (this->isInSyncWait())
         {
             this->notifySyncWaiters();
             return;
@@ -98,14 +139,11 @@ namespace runtime
         pApplication->systemManager()->threadDispatchService()->post(&FTaskManager::onPlatformTaskDispatch, this);
     }
 
-    void FTaskManager::handleClientOpened(uint32_t clientId, uint32_t clientEnvelopeVersion)
+    void FTaskManager::handleClientOpened(const FClientRecord &record)
     {
         {
             std::lock_guard<std::mutex> lock(this->m_globalMutex);
-            FOpenScript item;
-            item.clientId = clientId;
-            item.envelopeVersion = clientEnvelopeVersion;
-            this->m_openScripts.push_back(item);
+            this->m_openScripts.push_back(record);
             this->m_bOpenScript.store(true, std::memory_order_release);
         }
         this->notifyMainThreadWork();
@@ -127,9 +165,9 @@ namespace runtime
         static_cast<FTaskManager *>(pointer)->implement();
     }
 
-    void FTaskManager::onConnectOpenEvent(void *userData, uint32_t clientId, uint32_t envelopeVersion)
+    void FTaskManager::onConnectOpenEvent(void *userData, const FClientRecord *record)
     {
-        static_cast<FTaskManager *>(userData)->handleClientOpened(clientId, envelopeVersion);
+        static_cast<FTaskManager *>(userData)->handleClientOpened(*record);
     }
 
     void FTaskManager::onConnectCloseEvent(void *userData, uint32_t clientId)
@@ -146,7 +184,6 @@ namespace runtime
     void FTaskManager::onInit()
     {
         this->m_initThreadId = std::this_thread::get_id();
-        this->m_envelopeVersion = runtime_envelope_version();
 
         pApplication->eventManager()->on(EEventType::kConnect_Open, reinterpret_cast<void *>(&FTaskManager::onConnectOpenEvent), this);
         pApplication->eventManager()->on(EEventType::kConnect_Close, reinterpret_cast<void *>(&FTaskManager::onConnectCloseEvent), this);
@@ -156,13 +193,13 @@ namespace runtime
     /** 流服务 */
     FTaskStreamService *FTaskManager::streamService()
     {
-        return this->m_streamService;
+        return &this->m_streamService;
     }
 
     /** 事件服务 */
     FTaskEventService *FTaskManager::eventService()
     {
-        return this->m_eventService;
+        return &this->m_eventService;
     }
 
     bool FTaskManager::isMainThread() const
@@ -181,26 +218,67 @@ namespace runtime
         return id;
     }
 
-    void FTaskManager::discardQueuedFrames(uint32_t clientId, uint64_t taskId, uint64_t seq)
+    void FTaskManager::releaseEnvelopeWrap(FEnvelopeWrap *wrap)
     {
-        std::lock_guard<std::mutex> lock(this->m_recvEnvelopeMutex);
-        auto &queue = this->m_recvEnvelopeWraps;
-        auto end = std::remove_if(queue.begin(), queue.end(), [&](FEnvelopeWrap *wrap)
-                                  {
-        const envelope_t &frame = wrap->envelope;
-        if (wrap->clientId != clientId)
+        if (wrap == nullptr)
         {
-            return false;
+            return;
         }
-        if (taskId != 0ULL && (frame.type != ENVELOPE_MESSAGE_RESPONSE ||
-                               frame.id != taskId || (seq != 0ULL && frame.seq != seq)))
+        wrap->clientId = 0U;
+        wrap->envelope = {};
+        constexpr size_t kPoolRetainCapacityBytes = 64U * 1024U;
+        if (wrap->payload.capacity() > kPoolRetainCapacityBytes)
         {
-            return false;
+            std::vector<uint8_t>().swap(wrap->payload);
+        }
+        else
+        {
+            wrap->payload.clear();
         }
         this->m_wrapPool.release(wrap);
-        return true; });
-        queue.erase(end, queue.end());
-        this->m_bRecvEnvelopeWrap.store(!queue.empty(), std::memory_order_release);
+    }
+
+    void FTaskManager::discardQueuedFrames(uint32_t clientId, const envelope_t *cancel, bool deferredOnly)
+    {
+        std::lock_guard<std::mutex> lock(this->m_recvEnvelopeMutex);
+        for (auto *queue : {&this->m_recvEnvelopeWraps, &this->m_deferred})
+        {
+            if (deferredOnly && queue != &this->m_deferred)
+            {
+                continue;
+            }
+            auto end = std::remove_if(queue->begin(), queue->end(), [&](FEnvelopeWrap *wrap) {
+                const envelope_t &frame = wrap->envelope;
+                if (wrap->clientId != clientId ||
+                    (cancel && (frame.version != cancel->version || frame.type == ENVELOPE_MESSAGE_CANCEL ||
+                                frame.id != cancel->id || (cancel->seq != 0ULL && frame.seq != cancel->seq))))
+                {
+                    return false;
+                }
+                this->releaseEnvelopeWrap(wrap);
+                return true;
+            });
+            queue->erase(end, queue->end());
+        }
+        this->m_bRecvEnvelopeWrap.store(!this->m_recvEnvelopeWraps.empty(), std::memory_order_release);
+    }
+
+    void FTaskManager::deferInbound(FEnvelopeWrap *wrap)
+    {
+        auto &queue = this->m_deferred;
+        if (queue.empty() || queue.back()->order < wrap->order)
+        {
+            queue.push_back(wrap);
+        }
+        else
+        {
+            /** 恢复中的前序任务又触发子调用，不能把剩余帧放到回复后的业务之后。 */
+            auto pos = std::lower_bound(queue.begin(), queue.end(), wrap->order,
+                                        [](const FEnvelopeWrap *item, uint64_t order)
+                                        { return item->order < order; });
+            queue.insert(pos, wrap);
+        }
+        this->m_hasDeferred = true;
     }
 
     void FTaskManager::handleRecvMessage(uint32_t clientId, const uint8_t *data, uint32_t len)
@@ -211,30 +289,39 @@ namespace runtime
             return;
         }
 
-        /** 尚未派发的回复不再优先于取消，回调只在主线程执行 */
-        if (envelope.type == ENVELOPE_MESSAGE_CANCEL && this->m_bRecvEnvelopeWrap.load(std::memory_order_acquire))
+        /** 取消可撤销尚未派发的请求和回复，包括调用期间延期的帧。 */
+        if (envelope.type == ENVELOPE_MESSAGE_CANCEL)
         {
-            this->discardQueuedFrames(clientId, envelope.id, envelope.seq);
+            this->discardQueuedFrames(clientId, &envelope);
         }
 
-        if (this->isMainThread())
+        const uint64_t generation = this->m_callGeneration.load(std::memory_order_acquire);
+        const bool direct = this->isMainThread();
+        uint64_t order = 0ULL;
+        if (direct && this->m_stopping)
         {
-            if (this->m_bRecvEnvelopeWrap.load(std::memory_order_acquire) ||
-                this->m_bClosedScript.load(std::memory_order_acquire))
-            {
-                const std::shared_ptr<bool> alive = this->m_alive;
-                this->implement();
-                if (!*alive)
-                {
-                    return;
-                }
-            }
-            this->implement(clientId, &envelope);
             return;
+        }
+        /** 前序回调可能同步重入并再次轮询。只有无需先处理积压时，快通道才能直接派发。 */
+        const bool canDispatch = direct && !this->m_collecting && !this->m_syncCalls.done();
+        if (canDispatch &&
+            !this->m_bRecvEnvelopeWrap.load(std::memory_order_acquire) &&
+            !this->m_bOpenScript.load(std::memory_order_acquire) &&
+            !this->m_bClosedScript.load(std::memory_order_acquire) &&
+            (this->m_syncCalls.active() || !this->m_hasDeferred))
+        {
+            order = ++this->m_inboundOrder;
+            if (this->tryDispatch(clientId, &envelope, generation, order))
+            {
+                return;
+            }
         }
 
         FEnvelopeWrap *wrap = this->m_wrapPool.acquire();
         wrap->clientId = clientId;
+        /** 同一次 poll 可能在收到回执后继续上交帧。留给上层处理，不在已结束的层内派发。 */
+        wrap->generation = generation;
+        wrap->order = order;
         wrap->envelope = envelope;
         if (envelope.payload != NULL && envelope.payloadLen > 0U)
         {
@@ -248,47 +335,51 @@ namespace runtime
         }
         {
             std::lock_guard<std::mutex> lock(this->m_recvEnvelopeMutex);
+            if (order)
+            {
+                this->deferInbound(wrap);
+                return;
+            }
             this->m_recvEnvelopeWraps.push_back(wrap);
             this->m_bRecvEnvelopeWrap.store(true, std::memory_order_release);
         }
 
+        /** 当前帧已入队，重入时收到的后续帧会排在它之后。 */
+        if (canDispatch)
+        {
+            this->implement();
+            return;
+        }
         this->notifyMainThreadWork();
     }
 
     /** 在主线程统一处理接收队列与连接事件（返回本次是否实际消费了事件） */
     bool FTaskManager::implement()
     {
-        const std::shared_ptr<bool> alive = this->m_alive;
+        if (this->m_stopping || this->m_collecting || this->m_syncCalls.done())
+        {
+            return false;
+        }
         bool hadActivity = false;
 
-        if (this->m_bOpenScript.load(std::memory_order_acquire))
+        /** 逐条登记，避免 onOpen 重入时，后续连接的打开事件被外层批次隐藏。 */
+        while (this->m_bOpenScript.load(std::memory_order_acquire))
         {
-            std::vector<FOpenScript> openScripts;
+            FClientRecord item;
             {
                 std::lock_guard<std::mutex> lock(this->m_globalMutex);
-                openScripts.swap(this->m_openScripts);
-                this->m_bOpenScript.store(false, std::memory_order_release);
+                item = std::move(this->m_openScripts.front());
+                this->m_openScripts.pop_front();
+                this->m_bOpenScript.store(!this->m_openScripts.empty(), std::memory_order_release);
             }
-            if (!openScripts.empty())
+            hadActivity = true;
+            const uint32_t clientId = item.clientId;
+            this->m_clients[clientId] = std::move(item);
+            runtime_dispatch_open(clientId);
+            if (this->m_stopping || this->m_syncCalls.done())
             {
-                hadActivity = true;
+                return hadActivity;
             }
-            for (const FOpenScript &item : openScripts)
-            {
-                if (!*alive)
-                {
-                    return hadActivity;
-                }
-                this->m_scriptEnvelopeVersions[item.clientId] = item.envelopeVersion;
-                this->m_cachedVersionClientId = item.clientId;
-                this->m_cachedNegotiatedVersion = std::min(this->m_envelopeVersion, item.envelopeVersion);
-                runtime_dispatch_open(item.clientId);
-            }
-        }
-
-        if (!*alive)
-        {
-            return hadActivity;
         }
 
         if (this->m_bClosedScript.load(std::memory_order_acquire))
@@ -299,92 +390,220 @@ namespace runtime
                 closedScripts.swap(this->m_closedScripts);
                 this->m_bClosedScript.store(false, std::memory_order_release);
             }
-            if (!closedScripts.empty())
-            {
-                hadActivity = true;
-            }
+            // 本批只更新状态和排队。任何回调重入前，所有已断开连接都必须停止发送并解除同步等待。
             for (uint32_t closedClientId : closedScripts)
             {
-                if (!*alive)
+                hadActivity = true;
+                const auto it = this->m_clients.find(closedClientId);
+                if (it == this->m_clients.end() || it->second.closing)
                 {
-                    return hadActivity;
+                    continue;
                 }
-                this->m_scriptEnvelopeVersions.erase(closedClientId);
-                if (this->m_cachedVersionClientId == closedClientId)
+                it->second.closing = true;
+                if (this->m_hasDeferred)
                 {
-                    this->m_cachedVersionClientId = 0U;
-                    this->m_cachedNegotiatedVersion = 0U;
+                    this->discardQueuedFrames(closedClientId);
                 }
-                this->m_waitTasks.cancel(closedClientId);
-                if (!*alive)
-                {
-                    return hadActivity;
-                }
-                this->m_eventService->unregisterClient(closedClientId);
-                if (!*alive)
-                {
-                    return hadActivity;
-                }
-                runtime_dispatch_close(closedClientId);
+                this->takePendingInbound(closedClientId, 0ULL, 0ULL, true);
+                FDispatchScope scope(this->m_dispatchDepth);
+                this->cancelCalls(closedClientId);
+                // 已匹配回复和本次取消都排在关闭通知之前。同步栈退出后由 leaveSync 唤醒。
+                this->m_asyncWork.emplace_back(closedClientId);
             }
+#ifndef __EMSCRIPTEN__
+            // 回调内重入轮询时，本轮不能 drainAsync。即使没有待取消的请求也要唤醒关闭通知。
+            if (this->m_dispatchDepth && !this->m_syncCalls.active() && !this->m_asyncWork.empty())
+            {
+                this->notifyMainThreadWork();
+            }
+#endif
         }
 
-        if (!*alive)
+        if (this->m_stopping || this->m_syncCalls.done())
         {
             return hadActivity;
         }
 
-        if (this->m_bRecvEnvelopeWrap.load(std::memory_order_acquire))
+        if (this->drainAsync())
         {
-            /** 单帧出队，业务回调期间其余帧仍可被取消或断连移除 */
-            std::unique_lock<std::mutex> lock(this->m_recvEnvelopeMutex);
-            auto &queue = this->m_recvEnvelopeWraps;
-            size_t remaining = queue.size();
-            while (remaining > 0U && !queue.empty())
+            hadActivity = true;
+            if (this->m_stopping)
             {
+                return hadActivity;
+            }
+        }
+
+        if ((!this->m_syncCalls.active() && this->m_hasDeferred) ||
+            this->m_bRecvEnvelopeWrap.load(std::memory_order_acquire))
+        {
+            /** 连续调用之间不恢复旧任务，普通派发时按原顺序先处理延期帧。 */
+            std::unique_lock<std::mutex> lock(this->m_recvEnvelopeMutex);
+            auto &incoming = this->m_recvEnvelopeWraps;
+            size_t remaining = incoming.size() + (this->m_syncCalls.active() ? 0U : this->m_deferred.size());
+            this->m_hasDeferred = !this->m_deferred.empty();
+            while (remaining > 0U)
+            {
+                auto &queue = !this->m_syncCalls.active() && !this->m_deferred.empty() ? this->m_deferred : incoming;
+                if (queue.empty())
+                {
+                    break;
+                }
                 hadActivity = true;
                 FEnvelopeWrap *wrap = queue.front();
                 queue.pop_front();
                 --remaining;
-                if (queue.empty())
-                {
-                    this->m_bRecvEnvelopeWrap.store(false, std::memory_order_release);
-                }
+                this->m_hasDeferred = !this->m_deferred.empty();
+                this->m_bRecvEnvelopeWrap.store(!incoming.empty(), std::memory_order_release);
                 lock.unlock();
 
-                const uint32_t clientId = wrap->clientId;
-                envelope_t envelope = wrap->envelope;
-                std::vector<uint8_t> payload;
-                payload.swap(wrap->payload);
-                envelope.payload = payload.empty() ? NULL : payload.data();
-                this->m_wrapPool.release(wrap);
-                this->implement(clientId, &envelope);
-                if (!*alive || remaining == 0U)
+                if (!wrap->order)
+                {
+                    wrap->order = ++this->m_inboundOrder;
+                }
+                const bool consumed = this->tryDispatch(wrap->clientId, &wrap->envelope, wrap->generation, wrap->order);
+                if (this->m_stopping)
                 {
                     return hadActivity;
                 }
+                if (consumed)
+                {
+                    this->releaseEnvelopeWrap(wrap);
+                }
                 lock.lock();
+                if (!consumed)
+                {
+                    this->deferInbound(wrap);
+                }
+                if (this->m_syncCalls.done())
+                {
+                    break;
+                }
             }
         }
         return hadActivity;
     }
 
     /** 按消息类型互斥派发单条信封 */
-    void FTaskManager::implement(uint32_t clientId, envelope_t *envelope)
+    bool FTaskManager::tryDispatch(uint32_t clientId, envelope_t *envelope, uint64_t generation, uint64_t order)
     {
-        if (envelope->type == ENVELOPE_MESSAGE_REQUEST)
+        /** 握手完成后，业务与控制消息都使用该连接选定的版本。 */
+        const auto client = this->m_clients.find(clientId);
+        if (client == this->m_clients.end() || client->second.closing || envelope->version != client->second.envelopeProtoVersion)
         {
-            if (!pApplication->scriptManager()->onRequest(clientId, envelope))
+            return true;
+        }
+        const bool syncFlag = client->second.syncFlag;
+        if (envelope->type == ENVELOPE_MESSAGE_REQUEST &&
+            pApplication->scriptManager()->onRequest(clientId, envelope))
+        {
+            return true;
+        }
+        if (envelope->type == ENVELOPE_MESSAGE_CANCEL)
+        {
+            /** 后台取消到达时，主线程可能正在锁外判断是否延期，故在消费取消时复查延期队列。 */
+            if (this->m_hasDeferred)
             {
-                runtime_dispatch_task(clientId, envelope);
+                this->discardQueuedFrames(clientId, envelope, true);
+            }
+            this->takePendingInbound(clientId, envelope->id, envelope->seq, envelope->seq == 0ULL);
+            if (!this->cancelCalls(clientId, envelope->id, envelope->seq))
+            {
+                runtime_dispatch_cancel(clientId, envelope);
+            }
+            return true;
+        }
+        if (envelope->type == ENVELOPE_MESSAGE_RESPONSE)
+        {
+            auto *level = this->m_syncCalls.find(clientId, envelope->id, envelope->seq);
+            if (!level)
+            {
+                /** 异步回复不受当前同步连接限制。无匹配、重复或迟到的回复直接丢弃。 */
+                FAsyncReplies::FWait wait;
+                if (this->m_asyncReplies.take({clientId, envelope->id, envelope->seq}, generation, wait))
+                {
+                    this->completeAsync(clientId, wait, envelope);
+                }
+                return true;
+            }
+            if (generation < level->generation || level->done || level->replyOrder)
+            {
+                return true;
+            }
+            if (level != this->m_syncCalls.top())
+            {
+                /** 子层退出后，父层按原顺序处理前序业务和这条提前回复。 */
+                level->replyOrder = order;
+                return false;
+            }
+            level->complete(*envelope);
+            return true;
+        }
+        // 旧端不区分两种回执请求。协商后，独立异步请求留到同步栈退出再派发。
+        if (!this->m_syncCalls.accepts(clientId, generation) ||
+            (this->m_syncCalls.active() && syncFlag &&
+             (envelope->ctrl & (ENVELOPE_CTRL_EXPECT_REPLY | ENVELOPE_CTRL_SYNC)) == ENVELOPE_CTRL_EXPECT_REPLY))
+        {
+            return false;
+        }
+        /** 同一条流或订阅按序派发。步进帧等待回执时，先完成它依赖的前序帧，
+         *  避免双方互等。其他会话和普通任务继续延期。 */
+        if (this->m_syncCalls.active() && this->m_hasDeferred &&
+            (envelope->type == ENVELOPE_MESSAGE_STREAM || envelope->type == ENVELOPE_MESSAGE_EVENT))
+        {
+            while (this->m_hasDeferred)
+            {
+                FEnvelopeWrap *prior;
+                {
+                    std::lock_guard<std::mutex> lock(this->m_recvEnvelopeMutex);
+                    auto &queue = this->m_deferred;
+                    const auto it = std::find_if(queue.begin(), queue.end(), [&](const FEnvelopeWrap *item)
+                                                 { return item->order < order && item->clientId == clientId && item->envelope.type == envelope->type &&
+                                                          item->envelope.id == envelope->id; });
+                    if (it == queue.end())
+                    {
+                        break;
+                    }
+                    if ((envelope->ctrl & ENVELOPE_CTRL_EXPECT_REPLY) == 0U)
+                    {
+                        return false;
+                    }
+                    prior = *it;
+                    queue.erase(it);
+                    this->m_hasDeferred = !queue.empty();
+                }
+                this->dispatchBusiness(clientId, &prior->envelope);
+                if (this->m_stopping)
+                {
+                    return true;
+                }
+                this->releaseEnvelopeWrap(prior);
+                if (this->envelopeVersion(clientId) == 0U)
+                {
+                    return true;
+                }
+                if (!this->m_syncCalls.accepts(clientId, generation))
+                {
+                    return false;
+                }
             }
         }
-        else if (envelope->type == ENVELOPE_MESSAGE_RESPONSE)
+        this->dispatchBusiness(clientId, envelope);
+        return true;
+    }
+
+    void FTaskManager::dispatchBusiness(uint32_t clientId, envelope_t *envelope)
+    {
+        FDispatchScope scope(this->m_dispatchDepth);
+        // Sync 只参与调度，业务回调仍看到原来的控制位。
+        envelope->ctrl &= ~ENVELOPE_CTRL_SYNC;
+        const bool expectReply = (envelope->ctrl & ENVELOPE_CTRL_EXPECT_REPLY) != 0U && envelope->id != 0ULL;
+        if (expectReply)
         {
-            if (!this->m_waitTasks.reply(clientId, *envelope))
-            {
-                runtime_dispatch_reply(clientId, envelope);
-            }
+            this->m_pendingInboundReplies.insert({clientId, envelope->id, envelope->seq});
+        }
+        if (envelope->type == ENVELOPE_MESSAGE_REQUEST)
+        {
+            runtime_dispatch_task(clientId, envelope);
         }
         else if (envelope->type == ENVELOPE_MESSAGE_STREAM)
         {
@@ -392,195 +611,24 @@ namespace runtime
         }
         else if (envelope->type == ENVELOPE_MESSAGE_EVENT)
         {
-            this->m_eventService->handleEvent(clientId, envelope);
+            this->m_eventService.handleEvent(clientId, envelope);
         }
-        else if (envelope->type == ENVELOPE_MESSAGE_CANCEL)
+        /** 等待中的反向调用不能靠延期回调回包，否则双方将互等。正常派发仍可延迟回复。 */
+        if (expectReply && this->m_syncCalls.active() && !this->m_stopping &&
+            this->m_pendingInboundReplies.count({clientId, envelope->id, envelope->seq}))
         {
-            if (!this->m_waitTasks.cancel(clientId, envelope->id, envelope->seq))
-            {
-                runtime_dispatch_cancel(clientId, envelope);
-            }
-        }
-    }
-
-    /** 同步等待内部回复回调 */
-    void RUNTIME_SDK_CALL FTaskManager::onSyncReply(void *userData, uint32_t, const envelope_t *envelope)
-    {
-        FSyncContext *ctx = static_cast<FSyncContext *>(userData);
-        ctx->done = true;
-        if (envelope == NULL || envelope->type != ENVELOPE_MESSAGE_RESPONSE)
-        {
-            ctx->ok = false;
-            return;
-        }
-
-        ctx->ok = true;
-        if (ctx->outReply != NULL)
-        {
-            const size_t payloadLen = (envelope->payload != NULL && envelope->payloadLen > 0U)
-                                          ? static_cast<size_t>(envelope->payloadLen)
-                                          : 0U;
-            if (payloadLen > SIZE_MAX - sizeof(envelope_t))
-            {
-                ctx->ok = false;
-                return;
-            }
-            const size_t totalBytes = sizeof(envelope_t) + payloadLen;
-            uint8_t *raw = static_cast<uint8_t *>(std::malloc(totalBytes));
-            if (raw == NULL)
-            {
-                ctx->ok = false;
-                return;
-            }
-            envelope_t *reply = reinterpret_cast<envelope_t *>(raw);
-            *reply = *envelope;
-            if (payloadLen > 0U)
-            {
-                uint8_t *payloadBuf = raw + sizeof(envelope_t);
-                std::memcpy(payloadBuf, envelope->payload, payloadLen);
-                reply->payload = payloadBuf;
-                reply->payloadLen = static_cast<uint32_t>(payloadLen);
-            }
-            else
-            {
-                reply->payload = NULL;
-                reply->payloadLen = 0U;
-            }
-            *ctx->outReply = reply;
+            static const char message[] = "Deferred reply is not supported during synchronous reentrant wait; reply synchronously";
+            const runtime_reply_options_t error = {clientId, envelope->id, envelope->seq,
+                                                   sizeof(message) - 1U, reinterpret_cast<const uint8_t *>(message)};
+            runtime_reply_error(&error);
         }
     }
 
-    /** 双方都支持的 Envelope 版本（仅主线程调用，无锁单槽内联缓存） */
-    uint32_t FTaskManager::envelopeVersion(uint32_t clientId)
+    /** 连接层在握手时已协商版本，断连中的记录仅供身份查询。 */
+    uint32_t FTaskManager::envelopeVersion(uint32_t clientId) const
     {
-        if (clientId != 0U && clientId == this->m_cachedVersionClientId)
-        {
-            return this->m_cachedNegotiatedVersion;
-        }
-        const auto client = this->m_scriptEnvelopeVersions.find(clientId);
-        if (client == this->m_scriptEnvelopeVersions.end())
-        {
-            return 0U;
-        }
-        const uint32_t version = std::min(this->m_envelopeVersion, client->second);
-        this->m_cachedVersionClientId = clientId;
-        this->m_cachedNegotiatedVersion = version;
-        return version;
-    }
-
-    /** 同步阻塞等待直到完成（前 500us 零系统调用自旋，长耗时切换为条件变量 + 共享内存门控按需唤醒） */
-    bool FTaskManager::sync(FSyncContext &ctx)
-    {
-        const std::shared_ptr<bool> alive = this->m_alive;
-        this->m_waitSyncCount.fetch_add(1U, std::memory_order_acq_rel);
-
-        struct FSyncCountGuard
-        {
-            FTaskManager *self;
-            std::shared_ptr<bool> aliveFlag;
-            ~FSyncCountGuard()
-            {
-                if (!*this->aliveFlag)
-                {
-                    return;
-                }
-                if (this->self->m_waitSyncCount.fetch_sub(1U, std::memory_order_acq_rel) == 1U)
-                {
-                    if (this->self->m_bRecvEnvelopeWrap.load(std::memory_order_acquire) ||
-                        this->self->m_bOpenScript.load(std::memory_order_acquire) ||
-                        this->self->m_bClosedScript.load(std::memory_order_acquire))
-                    {
-                        pApplication->systemManager()->threadDispatchService()->post(
-                            &FTaskManager::onPlatformTaskDispatch, this->self);
-                    }
-                }
-            }
-        } countGuard{this, alive};
-
-        auto spinDeadline = std::chrono::steady_clock::now() + std::chrono::microseconds(500);
-        bool fastWaitArmed = false;
-
-        while (!ctx.done)
-        {
-            if (!*alive)
-            {
-                return false;
-            }
-
-            const uint64_t wakeEpochBefore = this->m_syncWakeEpoch.load(std::memory_order_acquire);
-
-            const bool hadDispatchWork = pApplication->systemManager()->threadDispatchService()->process();
-            if (!*alive)
-            {
-                return false;
-            }
-
-            const bool hadQueuedWork = this->m_bRecvEnvelopeWrap.load(std::memory_order_acquire) ||
-                                       this->m_bOpenScript.load(std::memory_order_acquire) ||
-                                       this->m_bClosedScript.load(std::memory_order_acquire);
-            if (hadQueuedWork)
-            {
-                this->implement();
-                if (!*alive)
-                {
-                    return false;
-                }
-            }
-
-            FHostConnectService *connectService = pApplication->connectManager()->hostConnectService();
-            const bool hadFastActivity = connectService->poll();
-            if (!*alive)
-            {
-                return false;
-            }
-
-            if (ctx.done)
-            {
-                break;
-            }
-
-            if (hadDispatchWork || hadQueuedWork || hadFastActivity)
-            {
-                if (fastWaitArmed)
-                {
-                    connectService->beginSyncWait();
-                    fastWaitArmed = false;
-                }
-                spinDeadline = std::chrono::steady_clock::now() + std::chrono::microseconds(500);
-                continue;
-            }
-
-#ifdef __EMSCRIPTEN__
-            if (!connectService->waitForRequest())
-            {
-                break;
-            }
-#else
-            if (std::chrono::steady_clock::now() < spinDeadline)
-            {
-                spinPause();
-                continue;
-            }
-
-            /** 超出 500us 仍未收到回执：重新挂载共享内存唤醒门控并阻塞在条件变量，兼顾 0% CPU 与微秒级响应 */
-            if (!fastWaitArmed)
-            {
-                connectService->endSyncWait();
-                fastWaitArmed = true;
-                if (connectService->poll() || ctx.done)
-                {
-                    continue;
-                }
-            }
-
-            std::unique_lock<std::mutex> lock(this->m_syncWakeMutex);
-            this->m_syncWakeCv.wait_for(lock, std::chrono::milliseconds(2), [&]()
-                                        { return ctx.done || !*alive ||
-                                                 this->m_syncWakeEpoch.load(std::memory_order_acquire) != wakeEpochBefore; });
-#endif
-        }
-
-        return ctx.ok;
+        const auto it = this->m_clients.find(clientId);
+        return it == this->m_clients.end() || it->second.closing ? 0U : it->second.envelopeProtoVersion;
     }
 
     /** 编码并发送信封（仅主线程调用；32B 栈上包头 + 负载两段直写共享内存，零中间拷贝） */
@@ -594,124 +642,66 @@ namespace runtime
         {
             return false;
         }
-        return pApplication->connectManager()->sendBinaryPartsToScript(
+        return pApplication->connectManager()->sendBinaryParts(
             clientId, header, headerSize, envelope.payload, envelope.payloadLen);
     }
 
     /** 单向发送一帧信封（仅主线程调用） */
     bool FTaskManager::send(uint32_t clientId, const envelope_t &envelope)
     {
-        if (!this->isMainThread() || !*this->m_alive)
+        if (!clientId || this->m_stopping)
         {
             return false;
         }
+        FRuntimeActiveScope activeScope;
         const uint32_t version = this->envelopeVersion(clientId);
-        const bool sent = version != 0U && this->send(clientId, version, envelope);
-        /** 即使通道已经不可写，本地取消仍须完成尚未回调的等待项 */
+        this->sendPrecedingFrames(clientId, envelope);
+        const bool sent = !this->m_stopping && version != 0U && this->send(clientId, version, envelope);
+        /** 即使通道已经不可写，本地取消仍须完成尚未回调的等待项并撤销同键入站回复资格 */
         if (envelope.type == ENVELOPE_MESSAGE_CANCEL && envelope.id != 0ULL)
         {
-            if (this->m_bRecvEnvelopeWrap.load(std::memory_order_acquire))
-            {
-                this->discardQueuedFrames(clientId, envelope.id, envelope.seq);
-            }
-            this->m_waitTasks.cancel(clientId, envelope.id, envelope.seq);
+            this->takePendingInbound(clientId, envelope.id, envelope.seq, envelope.seq == 0ULL);
+            envelope_t cancel = envelope;
+            cancel.version = version;
+            this->discardQueuedFrames(clientId, &cancel);
+            this->cancelCalls(clientId, envelope.id, envelope.seq);
         }
         return sent;
     }
 
-    /** 同步发送一帧信封并在主线程等待回复（仅主线程调用） */
-    bool FTaskManager::sendSync(uint32_t clientId, const envelope_t &envelope, envelope_t **outReply)
+    /** 恢复本层的业务帧，提前回复作为最后一帧。逐帧走正常派发，遇到新的子调用可再次延期。 */
+    void FTaskManager::resumeInbound()
     {
-        if (outReply != NULL)
+        auto &level = *this->m_syncCalls.top();
+        if (!this->m_hasDeferred)
         {
-            *outReply = NULL;
+            return;
         }
-        if (!this->isMainThread() || !*this->m_alive)
         {
-            return false;
-        }
-
-#ifdef __EMSCRIPTEN__
-        if (!pApplication->connectManager()->hostConnectService()->supportsSyncWait())
-        {
-            return false;
-        }
-#endif
-
-        /** 同步发包前关闭服务端休眠门控、退出后恢复，避免高频同步回调期间客户端回执触发多余唤醒 */
-        struct FSyncWaitGateGuard
-        {
-            bool active;
-            std::shared_ptr<bool> aliveFlag;
-            FSyncWaitGateGuard(bool inActive, std::shared_ptr<bool> inAlive)
-                : active(inActive), aliveFlag(std::move(inAlive))
-            {
-                if (this->active)
+            std::lock_guard<std::mutex> lock(this->m_recvEnvelopeMutex);
+            auto &queue = this->m_deferred;
+            auto end = std::stable_partition(queue.begin(), queue.end(), [&](const FEnvelopeWrap *item)
+                                             {
+                if (item->clientId != level.clientId || item->generation < level.generation)
                 {
-                    pApplication->connectManager()->hostConnectService()->beginSyncWait();
+                    return false;
                 }
-            }
-            ~FSyncWaitGateGuard()
-            {
-                if (this->active && *this->aliveFlag)
+                if (item->envelope.type == ENVELOPE_MESSAGE_RESPONSE)
                 {
-                    pApplication->connectManager()->hostConnectService()->endSyncWait();
+                    return item->order == level.replyOrder;
                 }
+                return !level.replyOrder || item->order < level.replyOrder; });
+            if (end == queue.begin())
+            {
+                return;
             }
-        } syncGate(this->m_waitSyncCount.load(std::memory_order_acquire) == 0U, this->m_alive);
-
-        const std::shared_ptr<bool> alive = this->m_alive;
-        FSyncContext ctx = {};
-        ctx.outReply = outReply;
-        uint64_t waitToken = 0ULL;
-        if (!this->sendAsync(clientId, envelope, &FTaskManager::onSyncReply, &ctx, &waitToken))
-        {
-            return false;
+            this->m_recvEnvelopeWraps.insert(this->m_recvEnvelopeWraps.begin(), queue.begin(), end);
+            queue.erase(queue.begin(), end);
+            this->m_hasDeferred = !queue.empty();
+            this->m_bRecvEnvelopeWrap.store(true, std::memory_order_release);
+            /** 回复也重新走 tryDispatch。若前序业务产生新的子调用，回复将再次延期。 */
+            level.replyOrder = 0ULL;
         }
-        const bool ok = this->sync(ctx);
-        if (*alive && !ctx.done)
-        {
-            this->m_waitTasks.remove(waitToken);
-        }
-        return ok;
+        this->notifyMainThreadWork();
     }
-
-    /** 异步发送一帧信封并可选注册单次回调（仅主线程调用） */
-    bool FTaskManager::sendAsync(uint32_t clientId, const envelope_t &envelope, runtime_task_callback_t callback, void *userData, uint64_t *waitToken)
-    {
-        if (!this->isMainThread() || !*this->m_alive)
-        {
-            return false;
-        }
-        const uint32_t version = this->envelopeVersion(clientId);
-        if (version == 0U)
-        {
-            return false;
-        }
-
-        uint64_t token = 0ULL;
-        if (callback != NULL)
-        {
-            token = this->m_nextWaitToken++;
-            if (token == 0ULL)
-            {
-                token = this->m_nextWaitToken++;
-            }
-            this->m_waitTasks.add(token, clientId, envelope, callback, userData);
-            if (waitToken != NULL)
-            {
-                *waitToken = token;
-            }
-        }
-
-        if (!this->send(clientId, version, envelope))
-        {
-            if (token != 0ULL)
-            {
-                this->m_waitTasks.remove(token);
-            }
-            return false;
-        }
-        return true;
-    }
-}
+} // namespace rapidlink

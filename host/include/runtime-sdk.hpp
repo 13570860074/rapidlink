@@ -12,7 +12,7 @@
 
 #include <stddef.h>
 
-namespace runtime
+namespace rapidlink
 {
     /** Runtime 宿主侧 C++ 面向对象薄封装（1:1 内联转发 C ABI 接口） */
     class RuntimeHost
@@ -43,6 +43,31 @@ namespace runtime
         bool listHosts(runtime_host_info_t **outHosts, uint32_t *outCount) const
         {
             return ::runtime_list_hosts(outHosts, outCount) == RUNTIME_SDK_TRUE;
+        }
+
+        /** 查询指定客户端身份快照（onOpen 与 onClose 回调内均有效；返回值非 NULL 时用完须调用 free 释放） */
+        runtime_client_info_t *clientInfo(uint32_t clientId) const
+        {
+            runtime_client_info_t *info = NULL;
+            return ::runtime_client_info(clientId, &info) == RUNTIME_SDK_TRUE ? info : NULL;
+        }
+
+        /** 查询指定客户端身份快照（*outInfo 非 NULL 时用完须调用 free 释放） */
+        bool clientInfo(uint32_t clientId, runtime_client_info_t **outInfo) const
+        {
+            return ::runtime_client_info(clientId, outInfo) == RUNTIME_SDK_TRUE;
+        }
+
+        /** 查询当前所有在线已握手客户端身份列表（outClients 非空时用完须调用 free 释放） */
+        bool listClients(runtime_client_info_t **outClients, uint32_t *outCount) const
+        {
+            return ::runtime_list_clients(outClients, outCount) == RUNTIME_SDK_TRUE;
+        }
+
+        /** 主动断开指定客户端连接并触发内部清理与 onClose 通知（原生平台支持跨线程调用以唤醒阻塞中的主线程同步等待） */
+        bool closeClient(uint32_t clientId) const
+        {
+            return ::runtime_close_client(clientId) == RUNTIME_SDK_TRUE;
         }
 
         /** 启动运行时服务（接入平台原生主循环：Windows HWND_MESSAGE / macOS GCD） */
@@ -81,10 +106,10 @@ namespace runtime
         /** 发送单向任务（不等待回复），成功返回非零任务 id，失败返回 0 */
         uint64_t task(const runtime_task_options_t &options) const { return ::runtime_task(&options); }
 
-        /** 异步发送任务并通过 callback 接收回复（callback 为 NULL 时落入 onReply） */
-        bool taskAsync(const runtime_task_options_t &options, runtime_task_callback_t callback = NULL, void *userData = NULL) const
+        /** 异步发送任务并通过 callback 接收回复（callback 为 NULL 时落入 onReply）；成功返回非零任务 id，失败返回 0 */
+        uint64_t taskAsync(const runtime_task_options_t &options, runtime_task_callback_t callback = NULL, void *userData = NULL) const
         {
-            return ::runtime_async_task(&options, callback != NULL ? &callback : NULL, userData) == RUNTIME_SDK_TRUE;
+            return ::runtime_async_task(&options, callback != NULL ? &callback : NULL, userData);
         }
 
         /** 同步发送任务并等待回复（仅主线程调用；返回值非 NULL 时用完须调用 free 释放） */
@@ -155,6 +180,9 @@ namespace runtime
 
         /** 回复客户端发来的任务、流或事件消息 */
         bool reply(const runtime_reply_options_t &options) const { return ::runtime_reply(&options) == RUNTIME_SDK_TRUE; }
+
+        /** 以 ERROR 控制位回复客户端发来的任务、流或事件消息 */
+        bool replyError(const runtime_reply_options_t &options) const { return ::runtime_reply_error(&options) == RUNTIME_SDK_TRUE; }
 
         /** 取消正在进行的任务或流 */
         bool cancel(const runtime_cancel_options_t &options) const { return ::runtime_cancel(&options) == RUNTIME_SDK_TRUE; }

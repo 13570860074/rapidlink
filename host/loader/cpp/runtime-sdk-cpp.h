@@ -74,7 +74,8 @@ inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_host_info(runtime_host_info_t
     const runtime_sdk_api_t *api = runtime_sdk_detail::current_api();
     if (api == NULL || api->runtime_host_info == NULL)
     {
-        if (outInfo != NULL) *outInfo = NULL;
+        if (outInfo != NULL)
+            *outInfo = NULL;
         return RUNTIME_SDK_FALSE;
     }
     return api->runtime_host_info(outInfo);
@@ -85,11 +86,45 @@ inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_list_hosts(runtime_host_info_
     const runtime_sdk_api_t *api = runtime_sdk_detail::current_api();
     if (api == NULL || api->runtime_list_hosts == NULL)
     {
-        if (outHosts != NULL) *outHosts = NULL;
-        if (outCount != NULL) *outCount = 0U;
+        if (outHosts != NULL)
+            *outHosts = NULL;
+        if (outCount != NULL)
+            *outCount = 0U;
         return RUNTIME_SDK_FALSE;
     }
     return api->runtime_list_hosts(outHosts, outCount);
+}
+
+inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_client_info(uint32_t clientId, runtime_client_info_t **outInfo)
+{
+    const runtime_sdk_api_t *api = runtime_sdk_detail::current_api();
+    if (api == NULL || api->runtime_client_info == NULL)
+    {
+        if (outInfo != NULL)
+            *outInfo = NULL;
+        return RUNTIME_SDK_FALSE;
+    }
+    return api->runtime_client_info(clientId, outInfo);
+}
+
+inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_list_clients(runtime_client_info_t **outClients, uint32_t *outCount)
+{
+    const runtime_sdk_api_t *api = runtime_sdk_detail::current_api();
+    if (api == NULL || api->runtime_list_clients == NULL)
+    {
+        if (outClients != NULL)
+            *outClients = NULL;
+        if (outCount != NULL)
+            *outCount = 0U;
+        return RUNTIME_SDK_FALSE;
+    }
+    return api->runtime_list_clients(outClients, outCount);
+}
+
+inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_close_client(uint32_t clientId)
+{
+    const runtime_sdk_api_t *api = runtime_sdk_detail::current_api();
+    return api != NULL && api->runtime_close_client != NULL ? api->runtime_close_client(clientId) : RUNTIME_SDK_FALSE;
 }
 
 inline uint32_t RUNTIME_SDK_CALL runtime_on(const runtime_callbacks_t *callbacks)
@@ -134,16 +169,22 @@ inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_reply(const runtime_reply_opt
     return api != NULL && api->runtime_reply != NULL ? api->runtime_reply(options) : RUNTIME_SDK_FALSE;
 }
 
+inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_reply_error(const runtime_reply_options_t *options)
+{
+    const runtime_sdk_api_t *api = runtime_sdk_detail::current_api();
+    return api != NULL && api->runtime_reply_error != NULL ? api->runtime_reply_error(options) : RUNTIME_SDK_FALSE;
+}
+
 inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_cancel(const runtime_cancel_options_t *options)
 {
     const runtime_sdk_api_t *api = runtime_sdk_detail::current_api();
     return api != NULL && api->runtime_cancel != NULL ? api->runtime_cancel(options) : RUNTIME_SDK_FALSE;
 }
 
-inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_async_task(const runtime_task_options_t *options, const runtime_task_callback_t *callback, void *userData)
+inline uint64_t RUNTIME_SDK_CALL runtime_async_task(const runtime_task_options_t *options, const runtime_task_callback_t *callback, void *userData)
 {
     const runtime_sdk_api_t *api = runtime_sdk_detail::current_api();
-    return api != NULL && api->runtime_async_task != NULL ? api->runtime_async_task(options, callback, userData) : RUNTIME_SDK_FALSE;
+    return api != NULL && api->runtime_async_task != NULL ? api->runtime_async_task(options, callback, userData) : 0ULL;
 }
 
 inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_async_stream(const runtime_stream_options_t *options, const runtime_stream_callback_t *callback, void *userData)
@@ -157,7 +198,8 @@ inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_sync_task(const runtime_task_
     const runtime_sdk_api_t *api = runtime_sdk_detail::current_api();
     if (api == NULL || api->runtime_sync_task == NULL)
     {
-        if (outReply != NULL) *outReply = NULL;
+        if (outReply != NULL)
+            *outReply = NULL;
         return RUNTIME_SDK_FALSE;
     }
     return api->runtime_sync_task(options, outReply);
@@ -168,7 +210,8 @@ inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_sync_stream(const runtime_str
     const runtime_sdk_api_t *api = runtime_sdk_detail::current_api();
     if (api == NULL || api->runtime_sync_stream == NULL)
     {
-        if (outReply != NULL) *outReply = NULL;
+        if (outReply != NULL)
+            *outReply = NULL;
         return RUNTIME_SDK_FALSE;
     }
     return api->runtime_sync_stream(options, outReply);
@@ -191,7 +234,8 @@ inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_sync_event(const runtime_even
     const runtime_sdk_api_t *api = runtime_sdk_detail::current_api();
     if (api == NULL || api->runtime_sync_event == NULL)
     {
-        if (outReply != NULL) *outReply = NULL;
+        if (outReply != NULL)
+            *outReply = NULL;
         return RUNTIME_SDK_FALSE;
     }
     return api->runtime_sync_event(options, outReply);
@@ -218,13 +262,14 @@ namespace runtime_sdk_loader
         return status;
     }
 
+    /** 所属线程退出全部回调后再卸载。同步等待期间保留已绑定的 API。 */
     inline void close(runtime_sdk_library_t *library)
     {
-        if (library != NULL && runtime_sdk_detail::current_api() == &library->api)
+        runtime_sdk_close(library);
+        if (library != NULL && library->module == NULL && runtime_sdk_detail::current_api() == &library->api)
         {
             runtime_sdk_clear_api();
         }
-        runtime_sdk_close(library);
     }
 
     inline runtime_sdk_bool_t is_loaded(const runtime_sdk_library_t *library)

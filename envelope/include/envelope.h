@@ -27,10 +27,10 @@ enum
     ENVELOPE_MESSAGE_RESPONSE = 2,
     /** 流式数据：整条流共用同一个非零 id */
     ENVELOPE_MESSAGE_STREAM = 3,
-    /** 取消消息：通过非零 id 取消普通请求或流 */
-    ENVELOPE_MESSAGE_CANCEL = 4,
     /** 事件消息：OPEN 订阅、NONE/EXPECT_REPLY 触发、END 退订或结束 */
-    ENVELOPE_MESSAGE_EVENT = 5
+    ENVELOPE_MESSAGE_EVENT = 4,
+    /** 取消消息：通过非零 id 取消普通请求或流 */
+    ENVELOPE_MESSAGE_CANCEL = 5
 };
 
 /** 正交控制位图（与业务 flag 完全隔离） */
@@ -43,14 +43,19 @@ enum
     ENVELOPE_CTRL_OPEN = 0x0001,
     /** 结束终帧：正常结束整条流或退订/结束事件，可携带最终载荷 */
     ENVELOPE_CTRL_END = 0x0002,
+    /** 错误回复：仅用于 RESPONSE，表示对端处理当前请求、流帧或事件失败 */
+    ENVELOPE_CTRL_ERROR = 0x0004,
+    /** 发送端在同步等待本帧回复，仅在协商支持后与 EXPECT_REPLY 一起使用 */
+    ENVELOPE_CTRL_SYNC = 0x0008,
     /** 需要回执：对端处理完当前帧后，必须返回同 id/seq 的 RESPONSE */
-    ENVELOPE_CTRL_EXPECT_REPLY = 0x0004
+    ENVELOPE_CTRL_EXPECT_REPLY = 0x0010
 };
 
 /**
  * 常用 type / ctrl 组合：
  * REQUEST + None : 单向通知
  * REQUEST + ExpectReply : 普通请求-响应，等对端回同 id 的 RESPONSE
+ * RESPONSE + Error : 请求/流帧/事件处理失败，返回同 id/seq 的错误载荷
  * STREAM + Open : 开启一条流（共用同一个 id）
  * STREAM + Open | ExpectReply : 开流并要求对端先回一帧 RESPONSE 确认
  * STREAM + None : 流内异步推送一帧数据

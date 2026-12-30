@@ -1,44 +1,20 @@
 import { decodeEnvelope } from "@rapidlink/envelope";
-import type { IRunHostApp } from "@/types/host";
-import { decodeBase64Bytes } from "@/connection/host-discovery";
-import { MAX_CONTROL_HOST_DATA_BYTES, Task } from "../task";
+import type { IConnectedHostApp } from "@/types/host";
+import { decodeBase64Bytes, encodeBase64Bytes } from "@/utils/base64";
+import { MAX_CONTROL_METADATA_BYTES, Task } from "../task";
 
 export interface IHostWireInfo {
     hostPort: number;
     processId: number;
     envelopeProtoVersion?: number;
+    clientId?: number;
+    syncFlag?: boolean;
     hostType: string;
-    hostData: Uint8Array;
+    metadata: Uint8Array;
 }
 
 const g_textEncoder = new TextEncoder();
 const g_strictUtf8Decoder = new TextDecoder("utf-8", { fatal: true });
-
-function encodeBase64Bytes(bytes: Uint8Array): string {
-    if (bytes.byteLength === 0) {
-        return "";
-    }
-    if (typeof btoa === "function") {
-        let bin = "";
-        for (let i = 0; i < bytes.byteLength; i++) {
-            bin += String.fromCharCode(bytes[i]);
-        }
-        return btoa(bin);
-    }
-    const table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let out = "";
-    for (let i = 0; i < bytes.byteLength; i += 3) {
-        const b0 = bytes[i];
-        const b1 = i + 1 < bytes.byteLength ? bytes[i + 1] : 0;
-        const b2 = i + 2 < bytes.byteLength ? bytes[i + 2] : 0;
-        const triple = (b0 << 16) | (b1 << 8) | b2;
-        out += table[(triple >> 18) & 0x3f];
-        out += table[(triple >> 12) & 0x3f];
-        out += i + 1 < bytes.byteLength ? table[(triple >> 6) & 0x3f] : "=";
-        out += i + 2 < bytes.byteLength ? table[triple & 0x3f] : "=";
-    }
-    return out;
-}
 
 function tryDecodePrintableUtf8(bytes: Uint8Array): string | null {
     for (let i = 0; i < bytes.byteLength; i++) {
@@ -63,8 +39,8 @@ export class InitHostTask extends Task {
     }
 
     static encode(info: IHostWireInfo): Uint8Array | null {
-        const hostData = info.hostData ?? new Uint8Array(0);
-        if (hostData.byteLength > MAX_CONTROL_HOST_DATA_BYTES) {
+        const metadata = info.metadata ?? new Uint8Array(0);
+        if (metadata.byteLength > MAX_CONTROL_METADATA_BYTES) {
             return null;
         }
         const doc: Record<string, unknown> = {
@@ -73,21 +49,25 @@ export class InitHostTask extends Task {
             envelopeProtoVersion: (info.envelopeProtoVersion ?? 1) >>> 0,
             hostType: info.hostType ?? "",
         };
-        if (hostData.byteLength > 0) {
-            const utf8Text = tryDecodePrintableUtf8(hostData);
+        if (info.syncFlag === true) doc.syncFlag = true;
+        if (typeof info.clientId === "number" && info.clientId > 0) {
+            doc.clientId = info.clientId >>> 0;
+        }
+        if (metadata.byteLength > 0) {
+            const utf8Text = tryDecodePrintableUtf8(metadata);
             if (utf8Text !== null) {
-                doc.hostData = utf8Text;
-                doc.hostDataEncoding = "utf8";
+                doc.metadata = utf8Text;
+                doc.metadataEncoding = "utf8";
             } else {
-                doc.hostData = encodeBase64Bytes(hostData);
-                doc.hostDataEncoding = "base64";
+                doc.metadata = encodeBase64Bytes(metadata);
+                doc.metadataEncoding = "base64";
             }
         }
         return Task.encodeJson(doc);
     }
 
     static decode(data?: Uint8Array | null): IHostWireInfo | null {
-        const obj = Task.parseJsonObject(data, false);
+        const obj = Task.parseJsonObject(data);
         if (obj === null || typeof obj.hostPort !== "number" || !Number.isFinite(obj.hostPort)) {
             return null;
         }
@@ -95,47 +75,49 @@ export class InitHostTask extends Task {
         const processId = typeof obj.processId === "number" ? (obj.processId >>> 0) : 0;
         const envelopeProtoVersion =
             typeof obj.envelopeProtoVersion === "number" ? (obj.envelopeProtoVersion >>> 0) : 1;
+        const clientId = typeof obj.clientId === "number" ? (obj.clientId >>> 0) : 0;
         const hostType = typeof obj.hostType === "string" ? obj.hostType : "";
 
-        let hostData = new Uint8Array(0);
-        if (typeof obj.hostData === "string" && obj.hostData.length > 0) {
-            hostData = obj.hostDataEncoding === "base64"
-                ? decodeBase64Bytes(obj.hostData)
-                : g_textEncoder.encode(obj.hostData);
+        let metadata = new Uint8Array(0);
+        if (typeof obj.metadata === "string" && obj.metadata.length > 0) {
+            metadata = obj.metadataEncoding === "base64"
+                ? decodeBase64Bytes(obj.metadata)
+                : g_textEncoder.encode(obj.metadata);
         }
-        if (hostData.byteLength > MAX_CONTROL_HOST_DATA_BYTES) {
+        if (metadata.byteLength > MAX_CONTROL_METADATA_BYTES) {
             return null;
         }
         return {
             hostPort,
             processId,
             envelopeProtoVersion,
+            ...(clientId > 0 ? { clientId } : {}),
+            ...(obj.syncFlag === true ? { syncFlag: true } : {}),
             hostType,
-            hostData,
+            metadata,
         };
     }
 
-    static parseEnvelope(data: Uint8Array): { version: number; app: IRunHostApp | null } | null {
+    static parseEnvelope(data: Uint8Array): { version: number; clientId: number; app: IConnectedHostApp | null } | null {
         const envelope = decodeEnvelope(data);
         if (envelope === null || envelope.flag !== InitHostTask.kFlag) {
             return null;
         }
         const wire = InitHostTask.decode(envelope.payload);
         if (wire === null) {
-            return { version: envelope.version, app: null };
+            return { version: envelope.version, clientId: 0, app: null };
         }
         return {
             version: envelope.version,
+            clientId: wire.clientId ?? 0,
             app: {
                 envelopeProtoVersion: envelope.version,
+                ...(wire.syncFlag ? { syncFlag: true } : {}),
                 hostPort: wire.hostPort,
                 hostType: wire.hostType,
                 processId: wire.processId,
-                hostData: wire.hostData,
+                metadata: wire.metadata,
             },
         };
     }
 }
-
-export const encodeHostWireInfo = InitHostTask.encode;
-export const parseHostWireInfo = InitHostTask.decode;

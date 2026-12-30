@@ -1,10 +1,10 @@
 #include "host-fast-channel.h"
 #include "application/application.h"
 #include "event-manager/event-manager.h"
+#include "runtime-api/runtime-internal.h"
 #include "system-manager/system-manager.h"
 #include <algorithm>
 #include <chrono>
-#include <cstdio>
 #include <thread>
 #include <utility>
 #if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
@@ -12,14 +12,8 @@
 #elif defined(__i386__) || defined(__x86_64__)
 #include <emmintrin.h>
 #endif
-#ifdef _WIN32
-#include "shared-memory/windows-shared-memory-server.h"
-#else
-#include <unistd.h>
-#include "shared-memory/posix-shared-memory-server.h"
-#endif
 
-namespace runtime
+namespace rapidlink
 {
 
 	namespace
@@ -33,16 +27,6 @@ namespace runtime
 			__asm__ volatile("yield" ::: "memory");
 #else
 			std::this_thread::yield();
-#endif
-		}
-
-		/** 按当前编译平台创建对应的共享内存服务端实现 */
-		std::unique_ptr<FSharedMemoryServer> createPlatformSharedMemoryServer()
-		{
-#ifdef _WIN32
-			return std::unique_ptr<FSharedMemoryServer>(new FWindowsSharedMemoryServer());
-#else
-			return std::unique_ptr<FSharedMemoryServer>(new FPosixSharedMemoryServer());
 #endif
 		}
 
@@ -67,31 +51,8 @@ namespace runtime
 		}
 	}
 
-	FHostFastChannel::FHostFastChannel() : m_pollTimerId(0U), m_closing(false) {}
+	FHostFastChannel::FHostFastChannel() : m_mainThreadId(std::this_thread::get_id()), m_closing(false) {}
 	FHostFastChannel::~FHostFastChannel() { this->close(); }
-
-	std::string FHostFastChannel::channelName(unsigned int clientId)
-	{
-		char name[128] = {};
-#ifdef _WIN32
-		std::snprintf(name, sizeof(name), "Local\\RapidLink.Runtime.SharedMemory.%lu.%u",
-					  static_cast<unsigned long>(::GetCurrentProcessId()), clientId);
-#else
-		std::snprintf(name, sizeof(name), "/rpl.shm.%u.%u", static_cast<unsigned int>(::getpid()), clientId);
-#endif
-		return name;
-	}
-
-	void FHostFastChannel::onInit()
-	{
-		this->m_mainThreadId = std::this_thread::get_id();
-		this->m_closing.store(false, std::memory_order_release);
-		if (this->m_pollTimerId == 0U)
-		{
-			this->m_pollTimerId = pApplication->systemManager()->timehubService()->setInterval(
-				onPollTimer, this, kPollIntervalMs);
-		}
-	}
 
 	void FHostFastChannel::refreshSingleClientCacheLocked()
 	{
@@ -123,7 +84,7 @@ namespace runtime
 				if (client->clientId == clientId && client->connected.load(std::memory_order_acquire))
 				{
 					/** 同一客户端不重复创建映射，直接复用当前通道名称 */
-					channelName = FHostFastChannel::channelName(clientId);
+					channelName = client->transport->mappingName();
 					return true;
 				}
 			}
@@ -132,14 +93,14 @@ namespace runtime
 		auto client = std::shared_ptr<FHostFastChannelClient>(new FHostFastChannelClient());
 		client->service = this;
 		client->clientId = clientId;
-		client->transport.reset(new FSharedMemoryTransport(createPlatformSharedMemoryServer()));
+		client->transport.reset(new FSharedMemoryTransport(FSharedMemoryServer::createNative()));
 		if (!client->transport->listen(clientId, envelopeVersion))
 		{
 			return false;
 		}
 
 		/** 写入握手通道名称，供客户端打开映射后核对确认通道就绪 */
-		const std::string name = FHostFastChannel::channelName(clientId);
+		const std::string name = client->transport->mappingName();
 		if (!client->transport->send(reinterpret_cast<const uint8_t *>(name.data()), static_cast<uint32_t>(name.size())))
 		{
 			return false;
@@ -160,7 +121,7 @@ namespace runtime
 			{
 				break;
 			}
-			pApplication->systemManager()->threadDispatchService()->post(onPollTimer, this);
+			pApplication->systemManager()->threadDispatchService()->post(onPollDispatch, this);
 		} });
 
 		{
@@ -206,7 +167,6 @@ namespace runtime
 			return;
 		}
 
-		std::vector<std::shared_ptr<FHostFastChannelClient>> targets;
 		{
 			std::lock_guard<std::mutex> lock(this->m_mutex);
 			for (const auto &client : *this->m_clients)
@@ -215,25 +175,15 @@ namespace runtime
 				{
 					client->connected.store(false, std::memory_order_release);
 					client->active.store(false, std::memory_order_release);
-					targets.push_back(client);
+					/** 这里只置位取消发送。监听线程的唤醒、回收和句柄释放统一由主线程 stopClient 完成。 */
+					client->transport->cancelSends();
 				}
 			}
 			this->m_closeClients.push_back(clientId);
 			this->m_hasClientChanges.store(true, std::memory_order_release);
 		}
 
-		/** 锁外取消发送并唤醒监听线程，第一时间退出阻塞发送与等待 */
-		for (const auto &client : targets)
-		{
-			client->transport->cancelSends();
-			client->transport->wakeRequestWaiter();
-		}
-		pApplication->systemManager()->threadDispatchService()->post(onPollTimer, this);
-	}
-
-	FHostFastChannel::SendResult FHostFastChannel::trySend(unsigned int clientId, const uint8_t *data, uint32_t len)
-	{
-		return this->trySendParts(clientId, data, len, nullptr, 0U);
+		pApplication->systemManager()->threadDispatchService()->post(onPollDispatch, this);
 	}
 
 	FHostFastChannel::SendResult FHostFastChannel::trySendParts(
@@ -251,7 +201,12 @@ namespace runtime
 				{
 					return SendResult::Inactive;
 				}
-				return single->transport->sendParts(head, headLen, body, bodyLen) ? SendResult::Sent : SendResult::Failed;
+				const bool sent = single->transport->sendParts(head, headLen, body, bodyLen);
+				if (single->transport->hasDeferredInbound())
+				{
+					pApplication->systemManager()->threadDispatchService()->post(onPollDispatch, this);
+				}
+				return sent ? SendResult::Sent : SendResult::Failed;
 			}
 		}
 
@@ -275,7 +230,12 @@ namespace runtime
 			return SendResult::Inactive;
 		}
 		/** 释放 m_mutex 后再调用 transport->sendParts，避免大包阻塞发送期间锁死 close() 或其他客户端 */
-		return target->transport->sendParts(head, headLen, body, bodyLen) ? SendResult::Sent : SendResult::Failed;
+		const bool sent = target->transport->sendParts(head, headLen, body, bodyLen);
+		if (target->transport->hasDeferredInbound())
+		{
+			pApplication->systemManager()->threadDispatchService()->post(onPollDispatch, this);
+		}
+		return sent ? SendResult::Sent : SendResult::Failed;
 	}
 
 	void FHostFastChannel::handleSharedMemoryMessage(FHostFastChannelClient &client, const uint8_t *data, uint32_t len)
@@ -394,7 +354,7 @@ namespace runtime
 
 	void FHostFastChannel::beginSyncWait()
 	{
-		if (this->m_pollTimerDepth == 0U)
+		if (this->m_pollDispatchDepth == 0U)
 		{
 			this->setClientsRequestWaiting(false);
 		}
@@ -402,32 +362,44 @@ namespace runtime
 
 	void FHostFastChannel::endSyncWait()
 	{
-		if (this->m_pollTimerDepth == 0U && this->setClientsRequestWaiting(true))
+		if (this->m_pollDispatchDepth == 0U)
 		{
-			pApplication->systemManager()->threadDispatchService()->post(onPollTimer, this);
+			this->resumeRequestNotifications();
 		}
 	}
 
-	void FHostFastChannel::onPollTimer(void *parameter)
+	void FHostFastChannel::resumeRequestNotifications()
+	{
+		if (this->setClientsRequestWaiting(true))
+		{
+			pApplication->systemManager()->threadDispatchService()->post(onPollDispatch, this);
+		}
+	}
+
+	void FHostFastChannel::onPollDispatch(void *parameter)
 	{
 		auto *pointer = static_cast<FHostFastChannel *>(parameter);
-		if (pointer == NULL || pointer->m_closing.load(std::memory_order_acquire))
+		if (pointer == NULL || pointer->m_closing.load(std::memory_order_acquire) || runtime_is_destroy_pending())
 		{
 			return;
 		}
-		if (pointer->m_pollTimerDepth > 0U)
+		FRuntimeActiveScope activeScope;
+		/** 同步等待自己驱动 poll。每次通知最多处理一轮，及时返回 sync 检查当前层是否已完成。 */
+		if (pointer->m_pollDispatchDepth > 0U || runtime_is_in_sync_wait())
 		{
 			pointer->poll();
 			return;
 		}
-		struct FPollTimerDepthGuard
+		struct FPollDispatchDepthGuard
 		{
 			uint32_t &depth;
-			explicit FPollTimerDepthGuard(uint32_t &target) : depth(target) { ++this->depth; }
-			~FPollTimerDepthGuard() { --this->depth; }
-		} depthGuard(pointer->m_pollTimerDepth);
+			explicit FPollDispatchDepthGuard(uint32_t &target) : depth(target) { ++this->depth; }
+			~FPollDispatchDepthGuard() { --this->depth; }
+		} depthGuard(pointer->m_pollDispatchDepth);
 
-		/** 进入活跃态：清零休眠门控位，高频连发期间客户端零系统调用 */
+		using Clock = std::chrono::steady_clock;
+		const auto budgetEnd = Clock::now() + std::chrono::microseconds(kDispatchBudgetUs);
+		/** 进入活跃态，客户端写入新请求时无需额外唤醒。回复槽可写通知独立生效。 */
 		pointer->setClientsRequestWaiting(false);
 		if (!pointer->poll())
 		{
@@ -440,55 +412,49 @@ namespace runtime
 			pointer->poll();
 		}
 
-		/**
-		 * 突发续期探测循环：
-		 * 1. 在 kBurstContinueWindowUs 窗口内细粒度自旋探测，有新消息立即处理；
-		 *    仅在空转或累计消费 32 帧后刷新 deadline，避免每条消息调用 steady_clock::now()；
-		 * 2. 窗口到期前先置位 requestWaiting = 1 并复查槽位（Futex Dekker 模式），
-		 *    若复查期间有新消息到达则立刻清零门控继续处理，否则交还主线程进入 0% CPU 休眠。
-		 */
+		/** 新消息只延长空闲探测窗口。按批采样时间，持续有消息时也会归还主线程。 */
 		const auto window = std::chrono::microseconds(kBurstContinueWindowUs);
-		while (!pointer->m_closing.load(std::memory_order_acquire))
+		auto deadline = budgetEnd;
+		bool hadActivity = true;
+		while (!pointer->m_closing.load(std::memory_order_acquire) && !runtime_is_destroy_pending())
 		{
-			auto deadline = std::chrono::steady_clock::now() + window;
-			uint32_t idleSpins = 0U;
-			uint32_t busyCount = 0U;
-			bool deadlineDirty = false;
-			while (!pointer->m_closing.load(std::memory_order_acquire))
+			// 首条消息本身可能包含耗时的嵌套调用，返回后立即检查一次。
+			const auto now = Clock::now();
+			if (now >= budgetEnd)
+			{
+				pointer->resumeRequestNotifications();
+				return;
+			}
+			if (hadActivity)
+			{
+				deadline = now + window;
+				hadActivity = false;
+			}
+			else if (now >= deadline)
+			{
+				/** 先挂载唤醒再复查。若已到达则继续本轮，保留原时间预算。 */
+				if (!pointer->setClientsRequestWaiting(true))
+				{
+					return;
+				}
+				pointer->setClientsRequestWaiting(false);
+			}
+
+			for (unsigned i = 0; i < 16U; ++i)
 			{
 				if (pointer->poll())
 				{
-					idleSpins = 0U;
-					deadlineDirty = true;
-					if ((++busyCount & 0x1FU) == 0U)
+					if (runtime_is_destroy_pending())
 					{
-						deadline = std::chrono::steady_clock::now() + window;
-						deadlineDirty = false;
+						return;
 					}
-					continue;
+					hadActivity = true;
 				}
-				cpuPause();
-				if ((++idleSpins & 0x0FU) == 0U)
+				else
 				{
-					const auto now = std::chrono::steady_clock::now();
-					if (deadlineDirty)
-					{
-						deadline = now + window;
-						deadlineDirty = false;
-					}
-					else if (now >= deadline)
-					{
-						break;
-					}
+					cpuPause();
 				}
 			}
-
-			/** 准备休眠：先置位 requestWaiting = 1，再复查槽位确保不丢失唤醒 */
-			if (!pointer->setClientsRequestWaiting(true))
-			{
-				break;
-			}
-			pointer->setClientsRequestWaiting(false);
 		}
 	}
 
@@ -541,11 +507,6 @@ namespace runtime
 	void FHostFastChannel::close()
 	{
 		this->m_closing.store(true, std::memory_order_release);
-		if (this->m_pollTimerId != 0U)
-		{
-			pApplication->systemManager()->timehubService()->clearInterval(this->m_pollTimerId);
-			this->m_pollTimerId = 0U;
-		}
 
 		Clients toClose;
 		{
@@ -562,4 +523,4 @@ namespace runtime
 			stopClient(*client);
 		}
 	}
-} // namespace runtime
+} // namespace rapidlink

@@ -2,7 +2,7 @@
   "version": 3,
   "cmakeMinimumRequired": {
     "major": 3,
-    "minor": 20
+    "minor": 21
   },
   "configurePresets": [
     {
@@ -28,6 +28,18 @@
       "inherits": "msvc-x86-base",
       "displayName": "Release DLL - MSVC x86",
       "binaryDir": "${sourceDir}/build/msvc-release-x86"
+    },
+    {
+      "name": "debug-dll-x64",
+      "inherits": "msvc-x64-base",
+      "displayName": "Debug DLL - MSVC x64",
+      "binaryDir": "${sourceDir}/build/msvc-debug-x64"
+    },
+    {
+      "name": "debug-dll-x86",
+      "inherits": "msvc-x86-base",
+      "displayName": "Debug DLL - MSVC x86",
+      "binaryDir": "${sourceDir}/build/msvc-debug-x86"
     },
     {
       "name": "macos-release-base",
@@ -95,34 +107,94 @@
     {
       "name": "release-dll-x64",
       "configurePreset": "release-dll-x64",
+      "configuration": "Release"
+    },
+    {
+      "name": "release-dll-x86",
+      "configurePreset": "release-dll-x86",
+      "configuration": "Release"
+    },
+    {
+      "name": "debug-dll-x64",
+      "configurePreset": "debug-dll-x64",
+      "configuration": "Debug"
+    },
+    {
+      "name": "debug-dll-x86",
+      "configurePreset": "debug-dll-x86",
+      "configuration": "Debug"
+    },
+    {
+      "name": "debug-dylib-macos-arm64",
+      "configurePreset": "debug-dylib-macos-arm64"
+    },
+    {
+      "name": "release-dylib-macos-arm64",
+      "configurePreset": "release-dylib-macos-arm64"
+    },
+    {
+      "name": "release-dylib-macos-x86_64",
+      "configurePreset": "release-dylib-macos-x86_64"
+    },
+    {
+      "name": "release-so-linux",
+      "configurePreset": "release-so-linux"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "host-tests",
+      "hidden": true,
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "release-dll-x64",
+      "configurePreset": "release-dll-x64",
       "configuration": "Release",
-      "targets": ["runtime"]
+      "inherits": "host-tests"
     },
     {
       "name": "release-dll-x86",
       "configurePreset": "release-dll-x86",
       "configuration": "Release",
-      "targets": ["runtime"]
+      "inherits": "host-tests"
+    },
+    {
+      "name": "debug-dll-x64",
+      "configurePreset": "debug-dll-x64",
+      "configuration": "Debug",
+      "inherits": "host-tests"
+    },
+    {
+      "name": "debug-dll-x86",
+      "configurePreset": "debug-dll-x86",
+      "configuration": "Debug",
+      "inherits": "host-tests"
     },
     {
       "name": "debug-dylib-macos-arm64",
       "configurePreset": "debug-dylib-macos-arm64",
-      "targets": ["runtime"]
+      "inherits": "host-tests"
     },
     {
       "name": "release-dylib-macos-arm64",
       "configurePreset": "release-dylib-macos-arm64",
-      "targets": ["runtime"]
+      "inherits": "host-tests"
     },
     {
       "name": "release-dylib-macos-x86_64",
       "configurePreset": "release-dylib-macos-x86_64",
-      "targets": ["runtime"]
+      "inherits": "host-tests"
     },
     {
       "name": "release-so-linux",
       "configurePreset": "release-so-linux",
-      "targets": ["runtime"]
+      "inherits": "host-tests"
     }
   ]
 }

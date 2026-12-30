@@ -3,7 +3,6 @@
 #include "application/application.h"
 #include "event-manager/event-manager.h"
 #include "system-manager/system-manager.h"
-#include "task-manager/task-manager.h"
 
 #include <algorithm>
 #if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
@@ -26,12 +25,6 @@ namespace
 #endif
 	}
 
-	inline bool isTaskManagerSyncWaiting()
-	{
-		Application *app = Application::instance();
-		return app != nullptr && app->taskManager() != nullptr && app->taskManager()->isWaitingSync();
-	}
-
 	struct DispatchDepthGuard
 	{
 		uint32_t &depth;
@@ -40,7 +33,10 @@ namespace
 	};
 }
 
-HostFastChannel::HostFastChannel() = default;
+HostFastChannel::HostFastChannel(const ConnectionDispatch &dispatch)
+	: m_dispatch(dispatch)
+{
+}
 
 HostFastChannel::~HostFastChannel()
 {
@@ -91,7 +87,14 @@ bool HostFastChannel::open(uint32_t clientId, const std::string &channelName, ui
 		it->second.transport.reset();
 		return false;
 	}
-	const bool armWaiting = (this->m_dispatchDepth == 0U) && !isTaskManagerSyncWaiting() && this->m_replyWaitingArmed;
+	auto abortFlag = std::make_shared<std::atomic_bool>(false);
+	it->second.sendAbort = abortFlag;
+	it->second.transport->setAbortFlag(abortFlag);
+	{
+		std::lock_guard<std::mutex> lock(this->m_abortMutex);
+		this->m_abortFlags[clientId] = std::move(abortFlag);
+	}
+	const bool armWaiting = (this->m_dispatchDepth == 0U) && !this->m_dispatch.isWaitingSync() && this->m_replyWaitingArmed;
 	it->second.transport->setReplyWaiting(armWaiting);
 	this->startWakeThread(it->second);
 	/** 服务端在回复创建通道前已写入握手名称，若槽位已可读则立即调度主线程完成握手 */
@@ -152,7 +155,7 @@ void HostFastChannel::onSyncReArmDispatch(void *userData)
 void HostFastChannel::reArmAfterSyncBurst()
 {
 	this->m_syncReArmScheduled = false;
-	if (this->m_dispatchDepth > 0U || isTaskManagerSyncWaiting() || this->m_replyWaitingArmed)
+	if (this->m_dispatchDepth > 0U || this->m_dispatch.isWaitingSync() || this->m_replyWaitingArmed)
 	{
 		return;
 	}
@@ -226,28 +229,21 @@ void HostFastChannel::runDispatchLoop()
 		return;
 	}
 
+	/** flushPending 可能在 JS 回调内销毁整个客户端，保留本轮派发对象直到深度守卫退出。 */
+	const auto keepAlive = this->shared_from_this();
 	DispatchDepthGuard depthGuard(this->m_dispatchDepth);
-	auto drainPending = []()
-	{
-		if (Application *app = Application::instance())
-		{
-			if (app->taskManager() != nullptr)
-			{
-				app->taskManager()->flushPending();
-			}
-		}
-	};
 
 	/** 进入活跃态：清零休眠门控位，高频连发期间服务端零系统调用 */
 	this->m_replyWaitingArmed = false;
 	this->setChannelsReplyWaiting(false);
-	if (this->poll(128U) > 0U)
+	const size_t handled = this->poll(128U);
+	this->m_dispatch.flushPending();
+	if (this->m_channels.empty())
 	{
-		drainPending();
+		return;
 	}
-	else
+	if (handled == 0U)
 	{
-		drainPending();
 		/** 本轮无业务消息：Dekker 置位休眠门控并复查槽位，防止丢失唤醒 */
 		this->m_replyWaitingArmed = true;
 		if (!this->setChannelsReplyWaiting(true))
@@ -258,12 +254,12 @@ void HostFastChannel::runDispatchLoop()
 		this->setChannelsReplyWaiting(false);
 		if (this->poll(128U) > 0U)
 		{
-			drainPending();
+			this->m_dispatch.flushPending();
 		}
 	}
 
 	/**
-	 * 突发续期探测循环（与 runtime::FHostFastChannel::onPollTimer 对称）：
+	 * 突发续期探测循环（与 rapidlink::FHostFastChannel::onPollDispatch 对称）：
 	 * 1. 在 kBurstContinueWindowUs 窗口内细粒度自旋探测，连续到来的事件在主线程原地热消费；
 	 * 2. 窗口到期前先置位 replyWaiting = 1 并复查槽位，无漏网消息再交还 libuv 进入 0% CPU 休眠。
 	 */
@@ -278,7 +274,7 @@ void HostFastChannel::runDispatchLoop()
 		{
 			if (this->poll(128U) > 0U)
 			{
-				drainPending();
+				this->m_dispatch.flushPending();
 				idleSpins = 0U;
 				deadlineDirty = true;
 				if ((++busyCount & 0x1FU) == 0U)
@@ -335,7 +331,7 @@ void HostFastChannel::startWakeThread(Channel &channel)
 			{
 				break;
 			}
-			if (!isTaskManagerSyncWaiting())
+			if (!this->m_dispatch.isWaitingSync())
 			{
 				this->schedulePoll();
 			}
@@ -367,15 +363,29 @@ bool HostFastChannel::isOpening(uint32_t clientId) const
 	return it != this->m_channels.end() && it->second.state == State::Opening;
 }
 
-bool HostFastChannel::isActive(uint32_t clientId) const
+void HostFastChannel::abortSends(uint32_t clientId)
 {
-	const auto it = this->m_channels.find(clientId);
-	return it != this->m_channels.end() && it->second.state == State::Active &&
-		   it->second.transport != nullptr && it->second.transport->isOpen();
+	std::shared_ptr<std::atomic_bool> flag;
+	{
+		std::lock_guard<std::mutex> lock(this->m_abortMutex);
+		auto it = this->m_abortFlags.find(clientId);
+		if (it != this->m_abortFlags.end())
+		{
+			flag = it->second;
+		}
+	}
+	if (flag != nullptr)
+	{
+		flag->store(true, std::memory_order_release);
+	}
 }
 
 void HostFastChannel::close(uint32_t clientId)
 {
+	{
+		std::lock_guard<std::mutex> lock(this->m_abortMutex);
+		this->m_abortFlags.erase(clientId);
+	}
 	auto it = this->m_channels.find(clientId);
 	if (it == this->m_channels.end())
 	{
@@ -392,6 +402,10 @@ void HostFastChannel::close(uint32_t clientId)
 
 void HostFastChannel::closeAll()
 {
+	{
+		std::lock_guard<std::mutex> lock(this->m_abortMutex);
+		this->m_abortFlags.clear();
+	}
 	for (auto &entry : this->m_channels)
 	{
 		this->stopWakeThread(entry.second);

@@ -1,5 +1,27 @@
 #include "thread-dispatch-service.h"
 
+namespace
+{
+	/** 同一线程可反复销毁、重建 Application，旧句柄的关闭回调仍可能排在队列中。 */
+	struct PendingCloses
+	{
+		size_t count = 0;
+		ThreadDispatchService::Callback callback = nullptr;
+		void *userData = nullptr;
+	};
+	thread_local PendingCloses g_closes;
+
+	void finishClose()
+	{
+		if (--g_closes.count == 0 && g_closes.callback != nullptr)
+		{
+			const auto pending = g_closes;
+			g_closes = {};
+			pending.callback(pending.userData);
+		}
+	}
+}
+
 ThreadDispatchService::ThreadDispatchService() = default;
 
 ThreadDispatchService::~ThreadDispatchService()
@@ -55,8 +77,20 @@ void ThreadDispatchService::stop()
 	if (state != nullptr)
 	{
 		state->service = nullptr;
+		++g_closes.count;
 		uv_close(reinterpret_cast<uv_handle_t *>(&state->handle), &ThreadDispatchService::onAsyncClosed);
 	}
+}
+
+void ThreadDispatchService::afterPendingCloses(Callback callback, void *userData)
+{
+	if (g_closes.count == 0)
+	{
+		callback(userData);
+		return;
+	}
+	g_closes.callback = callback;
+	g_closes.userData = userData;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -123,6 +157,7 @@ void ThreadDispatchService::stopTimer()
 	timer->callback = nullptr;
 	timer->userData = nullptr;
 	uv_timer_stop(&timer->handle);
+	++g_closes.count;
 	uv_close(reinterpret_cast<uv_handle_t *>(&timer->handle), &ThreadDispatchService::onTimerClosed);
 }
 
@@ -205,6 +240,7 @@ void ThreadDispatchService::onAsyncClosed(uv_handle_t *handle)
 	{
 		delete static_cast<AsyncState *>(handle->data);
 	}
+	finishClose();
 }
 
 void ThreadDispatchService::onTimerClosed(uv_handle_t *handle)
@@ -213,4 +249,5 @@ void ThreadDispatchService::onTimerClosed(uv_handle_t *handle)
 	{
 		delete static_cast<TimerState *>(handle->data);
 	}
+	finishClose();
 }

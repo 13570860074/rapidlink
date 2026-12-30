@@ -6,7 +6,7 @@ using System.Text;
 using System.Threading.Tasks;
 using RapidLink.RuntimeSdk;
 
-/// <summary>Runtime Host C# SDK 独立加载器、原生 event 接口与向后兼容别名自测。</summary>
+/// <summary>Runtime Host C# SDK 独立加载器和原生 event 接口自测。</summary>
 class RuntimeSdkTest
 {
     static void Check(bool condition, [CallerLineNumber] int line = 0)
@@ -26,6 +26,9 @@ class RuntimeSdkTest
 
     static int Main(string[] args)
     {
+        Check((ushort)RuntimeMessageType.Event == 4 && (ushort)RuntimeMessageType.Cancel == 5);
+        Check((ushort)RuntimeEnvelopeCtrl.Error == 0x0004 && (ushort)RuntimeEnvelopeCtrl.Sync == 0x0008 &&
+              (ushort)RuntimeEnvelopeCtrl.ExpectReply == 0x0010);
         Check(RuntimeEnvelope.HeaderSize() == 32U);
         Check(RuntimeEnvelope.HeaderSize(RuntimeHost.ProtocolVersion) == 32U);
         Check(RuntimeEnvelope.HeaderSize(99U) == 0U);
@@ -41,13 +44,11 @@ class RuntimeSdkTest
         };
         Check(envelope.PayloadLen == 3U);
 
-        using (RuntimeSdkLibrary runtime = RuntimeSdkLibrary.Open(args[0]))
+        using (RuntimeHost runtime = RuntimeHost.Open(args[0]))
         {
-            RuntimeHost hostView = runtime;
-            Check(hostView.IsLoaded);
+            Check(runtime.IsLoaded);
             Check(runtime.GetAbiVersion() == RuntimeHost.AbiVersion);
             Check(runtime.EnvelopeVersion() == RuntimeHost.ProtocolVersion);
-            Check(runtime.BoundPort() == 0);
             Check(!runtime.IsInSyncWait());
 
             int callbacks = 0;
@@ -84,19 +85,36 @@ class RuntimeSdkTest
             Check(GetEventBackingField(runtime, "TaskReceived") != null);
             runtime.TaskReceived += firstHandler;
 
-            /** 验证 InitExternal + HostInfo + HostData + GC 回收安全 */
+            /** 验证 InitExternal + HostInfo + Metadata + GC 回收安全 */
             Check(runtime.HostInfo() == null);
             Check(runtime.InitExternal(
                 new RuntimeInitOptions
                 {
                     HostType = "csharp-runtime-test",
-                    HostData = Encoding.UTF8.GetBytes("{\"project\":\"demo\"}"),
+                    Metadata = Encoding.UTF8.GetBytes("{\"project\":\"demo\"}"),
                 },
                 delegate() { }));
+            bool rejected = false;
+            System.Threading.Thread worker = new System.Threading.Thread(delegate()
+            {
+                try
+                {
+                    runtime.Close();
+                }
+                catch (InvalidOperationException)
+                {
+                    rejected = true;
+                }
+            });
+            worker.Start();
+            worker.Join();
+            Check(rejected);
             RuntimeHostInfo selfInfo = runtime.HostInfo();
             Check(selfInfo != null && selfInfo.HostPort > 0 && selfInfo.HostType == "csharp-runtime-test");
+            Check(Encoding.UTF8.GetString(selfInfo.Metadata) == "{\"project\":\"demo\"}");
             List<RuntimeHostInfo> liveHosts = runtime.ListHosts();
-            Check(liveHosts.Count >= 1);
+            Check(liveHosts.Exists(item => item.HostPort == selfInfo.HostPort &&
+                Encoding.UTF8.GetString(item.Metadata) == "{\"project\":\"demo\"}"));
 
             Check(runtime.InitExternal(
                 new RuntimeInitOptions

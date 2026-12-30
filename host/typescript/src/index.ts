@@ -1,15 +1,16 @@
 /** RapidLink Host Node.js / Electron 宿主端公开导出入口 */
-export { loadNativeRuntimeBinding } from "./native-binding";
-export { RuntimeHost, runtimeHost, runtime } from "./runtime";
+export { loadNativeRuntimeBinding } from "./native-binding.js";
+export { RuntimeHost, runtimeHost } from "./runtime.js";
 export {
     RuntimeEnvelopeCtrl,
     RuntimeMessageType,
     RuntimeStreamType,
-} from "./types";
+} from "./types.js";
 export type {
     INativeRuntimeBinding,
     IRuntimeCallbacks,
     IRuntimeCancelOptions,
+    IRuntimeClientInfo,
     IRuntimeEnvelope,
     IRuntimeEventItem,
     IRuntimeEventOptions,
@@ -19,4 +20,4 @@ export type {
     IRuntimeStreamOptions,
     IRuntimeTaskOptions,
     RuntimeAsyncCallback,
-} from "./types";
+} from "./types.js";

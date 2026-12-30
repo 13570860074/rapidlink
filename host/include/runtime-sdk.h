@@ -15,16 +15,20 @@ typedef envelope_t runtime_envelope_t;
 #define RUNTIME_MESSAGE_REQUEST ENVELOPE_MESSAGE_REQUEST
 #define RUNTIME_MESSAGE_RESPONSE ENVELOPE_MESSAGE_RESPONSE
 #define RUNTIME_MESSAGE_STREAM ENVELOPE_MESSAGE_STREAM
-#define RUNTIME_MESSAGE_CANCEL ENVELOPE_MESSAGE_CANCEL
 #define RUNTIME_MESSAGE_EVENT ENVELOPE_MESSAGE_EVENT
+#define RUNTIME_MESSAGE_CANCEL ENVELOPE_MESSAGE_CANCEL
 #define RUNTIME_CTRL_NONE ENVELOPE_CTRL_NONE
 #define RUNTIME_CTRL_OPEN ENVELOPE_CTRL_OPEN
 #define RUNTIME_CTRL_END ENVELOPE_CTRL_END
+#define RUNTIME_CTRL_ERROR ENVELOPE_CTRL_ERROR
+#define RUNTIME_CTRL_SYNC ENVELOPE_CTRL_SYNC
 #define RUNTIME_CTRL_EXPECT_REPLY ENVELOPE_CTRL_EXPECT_REPLY
 #endif
 
 /*
  * RapidLink Host 纯 C ABI 公开接口头文件。
+ * 在初始化线程执行派发、业务调用和销毁。仅明确标注可跨线程的接口例外。
+ * onWakeup 只负责唤醒所属线程，不能从唤醒回调中销毁运行时或卸载动态库。
  * 动态库仅导出 extern "C" 函数，跨编译器、跨 CRT 零 STL 耦合；C++ 封装见 runtime-sdk.hpp。
  */
 
@@ -45,7 +49,7 @@ typedef envelope_t runtime_envelope_t;
 #endif
 
 /** 当前 ABI 版本 */
-#define RUNTIME_SDK_ABI_VERSION 1U
+#define RUNTIME_SDK_ABI_VERSION 2U
 
 #ifdef __cplusplus
 extern "C"
@@ -82,10 +86,10 @@ extern "C"
     {
         /** 可选：宿主类型标识（UTF-8 以 '\0' 结尾，可为 NULL） */
         const char *hostType;
-        /** 可选：自定义宿主数据字节长度 */
-        uint32_t hostDataLen;
-        /** 可选：自定义宿主数据字节指针（hostDataLen 为 0 时可为 NULL；最大 256 KB） */
-        const uint8_t *hostData;
+        /** 可选：宿主元数据的字节数 */
+        uint32_t metadataSize;
+        /** 可选：宿主元数据指针（metadataSize 为 0 时可为 NULL；最大 256 KB） */
+        const uint8_t *metadata;
     } runtime_init_options_t;
 
     /** 在线宿主发现记录快照（由 runtime_list_hosts 返回，调用 runtime_free 一次性释放） */
@@ -99,11 +103,26 @@ extern "C"
         uint32_t envelopeProtoVersion;
         /** 宿主类型标识（UTF-8 以 '\0' 结尾） */
         const char *hostType;
-        /** 自定义宿主数据长度 */
-        uint32_t hostDataLen;
-        /** 自定义宿主数据指针（hostDataLen 为 0 时为 NULL） */
-        const uint8_t *hostData;
+        /** 宿主元数据的字节数 */
+        uint32_t metadataSize;
+        /** 宿主元数据指针（metadataSize 为 0 时为 NULL） */
+        const uint8_t *metadata;
     } runtime_host_info_t;
+
+    /** 已连接客户端身份快照（由 runtime_client_info / runtime_list_clients 返回，调用 runtime_free 一次性释放） */
+    typedef struct runtime_client_info
+    {
+        /** 宿主分配的客户端连接 id */
+        uint32_t clientId;
+        /** 客户端进程 PID（浏览器/WASM 等无原生 PID 环境为 0） */
+        uint32_t processId;
+        /** 协商生效的 Envelope 协议版本 */
+        uint32_t envelopeProtoVersion;
+        /** 客户端元数据的字节数 */
+        uint32_t metadataSize;
+        /** 客户端元数据指针（metadataSize 为 0 时为 NULL） */
+        const uint8_t *metadata;
+    } runtime_client_info_t;
 
     /** 发送普通任务的参数 */
     typedef struct runtime_task_options
@@ -157,6 +176,8 @@ extern "C"
         uint32_t clientId;
         /** 要取消的任务或流 id */
         uint64_t taskId;
+        /** 要取消的帧序号（0 表示取消整个任务/流；非 0 表示仅取消该帧） */
+        uint64_t seq;
         /** 附带数据长度 */
         uint32_t payloadLen;
         /** 附带数据（可为 NULL） */
@@ -238,7 +259,7 @@ extern "C"
         /** 收到未指定专属回调的回复消息 */
         void(RUNTIME_SDK_CALL *onReply)(void *userData, uint32_t clientId, const runtime_envelope_t *envelope);
 
-        /** 监听被移除或销毁时的清理回调（可用于释放 userData，可置 NULL） */
+        /** 移除监听或销毁后，最后一个持有该监听的派发快照释放时调用。可用于释放 userData，可置 NULL。 */
         void(RUNTIME_SDK_CALL *onDispose)(void *userData);
 
     } runtime_callbacks_t;
@@ -257,13 +278,16 @@ extern "C"
     /** 以【外部主循环托管模式】启动运行时服务（options 与 onWakeup 均可为 NULL，由宿主主线程调用 runtime_poll() 排空） */
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_init_external(const runtime_init_options_t *options, runtime_wakeup_callback_t onWakeup, void *userData);
 
-    /** 停止并销毁运行时服务（清空全部已注册监听） */
+    /**
+     * 在初始化线程清空监听并请求销毁。业务回调内调用时，实际销毁会延迟到最外层调用退出。
+     * 调用方须等全部回调和运行时调用返回后，才能在所属线程卸载动态库。
+     */
     RUNTIME_SDK_EXPORT void RUNTIME_SDK_CALL runtime_destroy(void);
 
     /** 【外部托管模式】在主线程非阻塞排空一次就绪的连接/断开/入站消息；有活动返回 TRUE */
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_poll(void);
 
-    /** 查询当前主线程是否正在执行 runtime_sync_* 同步等待（处于等待期间时宿主不能调度切上下文异步回调） */
+    /** 查询主线程是否处于 runtime_sync_* 同步等待中。等待期间匹配异步回复，恢复正常调度后派发回调。 */
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_is_in_sync_wait(void);
 
     /** 查询当前宿主的运行信息快照（未启动返回 FALSE；*outInfo 非 NULL 时须调用 runtime_free 释放） */
@@ -272,24 +296,38 @@ extern "C"
     /** 查询本机所有存活宿主列表（非空时须调用 runtime_free(outHosts) 释放） */
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_list_hosts(runtime_host_info_t **outHosts, uint32_t *outCount);
 
-    /** 注册监听回调，成功返回非零监听 id，空回调或失败返回 0 */
+    /** 查询指定客户端的身份快照（onOpen 与 onClose 回调内均有效；*outInfo 非 NULL 时须调用 runtime_free 释放） */
+    RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_client_info(uint32_t clientId, runtime_client_info_t **outInfo);
+
+    /** 查询当前所有在线已握手客户端身份列表（非空时须调用 runtime_free(outClients) 释放） */
+    RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_list_clients(runtime_client_info_t **outClients, uint32_t *outCount);
+
+    /** 主动断开指定客户端连接并触发内部清理与 onClose 通知（原生平台支持跨线程调用以唤醒阻塞中的主线程同步等待） */
+    RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_close_client(uint32_t clientId);
+
+    /** 注册监听回调，成功返回非零监听 id，空回调或失败返回 0。增删监听从下一次派发起生效，包括嵌套派发。 */
     RUNTIME_SDK_EXPORT uint32_t RUNTIME_SDK_CALL runtime_on(const runtime_callbacks_t *callbacks);
 
     /** 移除指定监听 */
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_off(uint32_t listenerId);
 
-#if 1
+    /**
+     * 任务、流和事件共用以下调用规则。
+     * runtime_sync_* 按同步调用栈嵌套返回，只有当前连接可反向发起业务。
+     * 同步等待时收到的反向请求须在处理器返回前回复或取消，否则自动返回错误。
+     * runtime_async_* 在同步等待和业务回调中先登记，恢复正常调度后发送并派发完成回调。
+     * 提交失败不保留回调。延期发送失败时回调收到 NULL，无专属回调则通知 onCancel。
+     * 单向消息直接发送。同一条流或订阅的单向、同步帧会先发出排队的前序帧。
+     */
     /** 发送任务（不等待回复），成功返回任务 id，失败返回 0 */
     RUNTIME_SDK_EXPORT uint64_t RUNTIME_SDK_CALL runtime_task(const runtime_task_options_t *options);
 
     /** 同步发送任务并等待回复（仅主线程调用；outReply 可为 NULL，非 NULL 时用完须调用 runtime_free 释放） */
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_sync_task(const runtime_task_options_t *options, runtime_envelope_t **outReply);
 
-    /** 异步发送任务，通过 callback 接收回复（callback 为 NULL 时由 onReply 接收） */
-    RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_async_task(const runtime_task_options_t *options, const runtime_task_callback_t *callback, void *userData);
-#endif
+    /** 异步发送任务，通过 callback 接收回复（callback 为 NULL 时由 onReply 接收）；成功返回非零任务 id，失败返回 0 */
+    RUNTIME_SDK_EXPORT uint64_t RUNTIME_SDK_CALL runtime_async_task(const runtime_task_options_t *options, const runtime_task_callback_t *callback, void *userData);
 
-#if 1
     /** 发送流消息（不等待回复），成功返回流 id，失败返回 0 */
     RUNTIME_SDK_EXPORT uint64_t RUNTIME_SDK_CALL runtime_stream(const runtime_stream_options_t *options);
 
@@ -298,9 +336,7 @@ extern "C"
 
     /** 同步发送流消息并等待回复（仅主线程调用；outReply 可为 NULL，非 NULL 时用完须调用 runtime_free 释放） */
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_sync_stream(const runtime_stream_options_t *options, runtime_envelope_t **outReply);
-#endif
 
-#if 1
     /** 触发指定事件订阅（不等待回复） */
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_event(const runtime_event_options_t *options);
 
@@ -315,13 +351,15 @@ extern "C"
 
     /** 同步触发指定事件订阅并等待回复（仅主线程调用；outReply 可为 NULL，非 NULL 时用完须调用 runtime_free 释放） */
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_sync_event(const runtime_event_options_t *options, runtime_envelope_t **outReply);
-#endif
 
-    /** 释放 runtime_sync_task / runtime_sync_stream / runtime_sync_event / runtime_event_envelopes / runtime_host_info / runtime_list_hosts 输出的对象 */
+    /** 释放 runtime_sync_task / runtime_sync_stream / runtime_sync_event / runtime_event_envelopes / runtime_host_info / runtime_list_hosts / runtime_client_info / runtime_list_clients 输出的对象 */
     RUNTIME_SDK_EXPORT void RUNTIME_SDK_CALL runtime_free(const void *ptr);
 
     /** 回复客户端的任务、流或事件消息 */
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_reply(const runtime_reply_options_t *options);
+
+    /** 以 ERROR 控制位（ENVELOPE_CTRL_ERROR）回复客户端的任务、流或事件消息 */
+    RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_reply_error(const runtime_reply_options_t *options);
 
     /** 取消正在进行的任务或流 */
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_cancel(const runtime_cancel_options_t *options);

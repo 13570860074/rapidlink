@@ -1,64 +1,76 @@
-import { existsSync } from "node:fs";
+import { statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { envelopeProtoVersion } from "@rapidlink/envelope";
 import type { INativeConnectionBinding } from "./types/native";
 
 /** 与 client/CMakeLists.txt 中的 RAPIDLINK_NODE_NATIVE_VERSION 保持一致 */
 const NATIVE_VERSION = "v1.0.0";
 
-let g_addon: { connection?: INativeConnectionBinding } | undefined;
+/** Client 绑定接口版本独立于 npm 包版本和 Host 的 C ABI。 */
+const CLIENT_ABI_VERSION = 1;
+let g_connection: INativeConnectionBinding | undefined;
 
 /** 映射 Node.js 平台标识到预构建产物命名标签 */
 function platformTag(): string {
-    if (process.platform === "win32") return "win";
-    if (process.platform === "darwin") return "macos";
-    return "linux";
+    if (process.platform === "win32") {
+        return "win";
+    }
+    if (process.platform === "darwin") {
+        return "macos";
+    }
+    return process.platform;
 }
 
 /** 映射 Node.js 架构标识到预构建产物命名标签 */
 function archTag(): string {
-    if (process.arch === "ia32") return "x86";
+    if (process.arch === "ia32") {
+        return "x86";
+    }
     return process.arch;
 }
 
-/** 在源码目录或打包产物相邻的 prebuilds 目录中定位 .node 预构建文件 */
-function resolvePrebuildUrl(fileName: string): URL | null {
-    const candidates = [
-        new URL(`../prebuilds/${fileName}`, import.meta.url),
-        new URL(`../../prebuilds/${fileName}`, import.meta.url),
-    ];
-    for (const candidate of candidates) {
-        if (existsSync(candidate)) {
-            return candidate;
-        }
+const addonUrl = new URL(`../prebuilds/node_native_${platformTag()}_${archTag()}_${NATIVE_VERSION}.node`, import.meta.url);
+
+/** 只有当前平台缺少预构建文件时才回退，加载或版本错误必须报告给调用者。 */
+export function tryLoadNativeConnectionBinding(): INativeConnectionBinding | null {
+    if (g_connection) {
+        return g_connection;
     }
-    return null;
-}
-
-/** 从缓存的原生扩展加载 connection 绑定对象 */
-export function loadNativeConnectionBinding(): INativeConnectionBinding {
-    const connection = loadNativeAddon().connection;
-    if (connection === undefined) {
-        throw new Error("[@rapidlink/client] Invalid native module: connection export is missing.");
-    }
-    return connection;
-}
-
-/** 按当前平台与架构加载并缓存 node_native 原生扩展模块 */
-function loadNativeAddon(): { connection?: INativeConnectionBinding } {
-    if (g_addon !== undefined) return g_addon;
-
-    const fileName = `node_native_${platformTag()}_${archTag()}_${NATIVE_VERSION}.node`;
-    const addonUrl = resolvePrebuildUrl(fileName);
-    if (addonUrl === null) {
-        const expected = new URL(`../prebuilds/${fileName}`, import.meta.url);
-        throw new Error(
-            `[@rapidlink/client] Native module not found: ${fileURLToPath(expected)}. ` +
-            "Build the node_native target for this platform before using native connections.",
-        );
+    if (!statSync(addonUrl, { throwIfNoEntry: false })) {
+        return null;
     }
 
     const require = createRequire(import.meta.url);
-    g_addon = require(fileURLToPath(addonUrl)) as { connection?: INativeConnectionBinding };
-    return g_addon;
+    const { connection } = require(fileURLToPath(addonUrl)) as { connection?: INativeConnectionBinding };
+    if (typeof connection?.abiVersion !== "function" || typeof connection.envelopeVersion !== "function") {
+        throw new Error("[@rapidlink/client] Missing native version exports. Rebuild node_native.");
+    }
+    const abi = connection.abiVersion();
+    const protocol = connection.envelopeVersion();
+    if (abi !== CLIENT_ABI_VERSION || protocol !== envelopeProtoVersion()) {
+        throw new Error(
+            `[@rapidlink/client] Incompatible node_native: ABI ${abi}, Envelope ${protocol}. ` +
+            `Expected ABI ${CLIENT_ABI_VERSION}, Envelope ${envelopeProtoVersion()}. Rebuild node_native.`,
+        );
+    }
+    for (const name of ["init", "destroy", "bindChannel", "closeChannel", "sendMsg", "sendSync", "onMsg", "onClose", "runHostAppsString"] as const) {
+        if (typeof connection[name] !== "function") {
+            throw new Error(`[@rapidlink/client] Invalid native module: connection.${name} is missing.`);
+        }
+    }
+    g_connection = connection;
+    return connection;
+}
+
+/** 显式请求原生绑定时，缺少文件也视为错误。 */
+export function loadNativeConnectionBinding(): INativeConnectionBinding {
+    const binding = tryLoadNativeConnectionBinding();
+    if (!binding) {
+        throw new Error(
+            `[@rapidlink/client] Native module not found: ${fileURLToPath(addonUrl)}. ` +
+            "Build the node_native target for this platform before using native connections.",
+        );
+    }
+    return binding;
 }

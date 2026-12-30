@@ -1,7 +1,6 @@
 #include "application.h"
 
 #include "host-manager/host-manager.h"
-#include "application/manager.h"
 #include "connect-manager/connect-manager.h"
 #include "event-manager/event-manager.h"
 #include "system-manager/system-manager.h"
@@ -23,45 +22,11 @@ Application *Application::instance()
 void Application::destroy()
 {
 	delete Application::s_instance;
+	Application::s_instance = nullptr;
 }
 
-Application::Application()
-{
-	this->m_systemManager = nullptr;
-	this->m_eventManager = nullptr;
-	this->m_taskManager = nullptr;
-	this->m_connectManager = nullptr;
-	this->m_hostManager = nullptr;
-	this->m_initialized = false;
-}
-
-/** 按反向依赖顺序释放各 Manager（先停连接与后台线程，再释放任务与事件系统） */
-Application::~Application()
-{
-	delete this->m_hostManager;
-	this->m_hostManager = nullptr;
-
-	delete this->m_connectManager;
-	this->m_connectManager = nullptr;
-
-	delete this->m_taskManager;
-	this->m_taskManager = nullptr;
-
-	delete this->m_eventManager;
-	this->m_eventManager = nullptr;
-
-	if (this->m_systemManager != nullptr)
-	{
-		this->m_systemManager->stop();
-		delete this->m_systemManager;
-		this->m_systemManager = nullptr;
-	}
-
-	if (Application::s_instance == this)
-	{
-		Application::s_instance = nullptr;
-	}
-}
+Application::Application() = default;
+Application::~Application() = default;
 
 /** 绑定 libuv 主循环并按依赖顺序初始化全部 Manager */
 void Application::onInit(uv_loop_t *loop)
@@ -71,45 +36,48 @@ void Application::onInit(uv_loop_t *loop)
 		return;
 	}
 
-	this->m_systemManager = new SystemManager(loop);
-	this->m_eventManager = new EventManager();
-	this->m_taskManager = new TaskManager();
-	this->m_connectManager = new ConnectManager();
-	this->m_hostManager = new HostManager();
+	this->m_systemManager.reset(new SystemManager(loop));
+	this->m_eventManager.reset(new EventManager());
+	this->m_taskManager.reset(new TaskManager());
+	TaskManager *tasks = this->m_taskManager.get();
+	this->m_connectManager.reset(new ConnectManager({
+		[tasks]() { return tasks->isWaitingSync(); },
+		[tasks]() { tasks->flushPending(); },
+	}));
+	this->m_hostManager.reset(new HostManager());
 
-	for (FManager *manager : FManager::m_managers)
-	{
-		manager->onInit();
-	}
+	this->m_systemManager->onInit();
+	this->m_taskManager->onInit();
+	this->m_connectManager->onInit();
 	this->m_initialized = true;
 }
 
 /** 系统管理器 */
 SystemManager *Application::systemManager()
 {
-	return this->m_systemManager;
+	return this->m_systemManager.get();
 }
 
 /** 事件管理器 */
 EventManager *Application::eventManager()
 {
-	return this->m_eventManager;
+	return this->m_eventManager.get();
 }
 
 /** 任务管理器 */
 TaskManager *Application::taskManager()
 {
-	return this->m_taskManager;
+	return this->m_taskManager.get();
 }
 
 /** 连接管理器 */
 ConnectManager *Application::connectManager()
 {
-	return this->m_connectManager;
+	return this->m_connectManager.get();
 }
 
 /** 宿主管理器 */
 HostManager *Application::hostManager()
 {
-	return this->m_hostManager;
+	return this->m_hostManager.get();
 }

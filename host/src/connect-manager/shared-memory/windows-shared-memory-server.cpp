@@ -4,26 +4,14 @@
 
 #include <cstring>
 #include <sddl.h>
-#include <strsafe.h>
 #include <string>
 #include <vector>
 
-namespace runtime
+namespace rapidlink
 {
 
 	namespace
 	{
-		/** 单个双向传输槽位布局（128B 缓存行对齐 + 16B 数据对齐，与客户端严格一致） */
-		struct alignas(FSharedMemoryServer::kCacheLineBytes) FChunkSlot
-		{
-			/** 0 = 槽位可写；1 = 数据已发布，读取方消费后清零 */
-			volatile LONG sequence;
-			/** 本次写入的有效字节数 */
-			uint32_t size;
-			/** 原始字节块缓冲区（16 字节对齐，使 32B 包头后的业务负载同样 16B 对齐） */
-			alignas(16) uint8_t data[FSharedMemoryServer::kChunkCapacity];
-		};
-
 		inline LONG loadSequence(volatile LONG &sequence)
 		{
 			return ::InterlockedCompareExchange(&sequence, 0, 0);
@@ -118,25 +106,14 @@ namespace runtime
 		};
 	}
 
-	/** 双向共享内存总布局：request / reply / 双侧休眠门控各自独占 128B 缓存行，彻底消除伪共享 */
-	struct alignas(FSharedMemoryServer::kCacheLineBytes) FWindowsSharedMemoryServer::FSharedMemory
+	std::unique_ptr<FSharedMemoryServer> FSharedMemoryServer::createNative()
 	{
-		alignas(FSharedMemoryServer::kCacheLineBytes) FChunkSlot request;
-		alignas(FSharedMemoryServer::kCacheLineBytes) FChunkSlot reply;
-		/** 0 = 服务端活跃自旋（客户端零系统调用），1 = 服务端已休眠（客户端按需 SetEvent） */
-		alignas(FSharedMemoryServer::kCacheLineBytes) volatile LONG requestWaiting;
-		/** 0 = 客户端活跃（服务端零系统调用），1 = 客户端已休眠（服务端按需 SetEvent） */
-		alignas(FSharedMemoryServer::kCacheLineBytes) volatile LONG replyWaiting;
-	};
-	static_assert(offsetof(FChunkSlot, data) == 16U, "FChunkSlot::data must be 16-byte aligned");
-	static_assert(sizeof(FChunkSlot) % FSharedMemoryServer::kCacheLineBytes == 0U, "FChunkSlot size must align to cache line");
+		return std::unique_ptr<FSharedMemoryServer>(new FWindowsSharedMemoryServer());
+	}
 
 	FWindowsSharedMemoryServer::FWindowsSharedMemoryServer()
-		: m_clientId(0U), m_mapping(NULL), m_reqEvent(NULL), m_replyEvent(NULL), m_memory(nullptr)
+		: m_mapping(NULL), m_reqEvent(NULL), m_replyEvent(NULL), m_memory(nullptr)
 	{
-		this->m_mappingName[0] = L'\0';
-		this->m_eventName[0] = L'\0';
-		this->m_replyEventName[0] = L'\0';
 	}
 
 	FWindowsSharedMemoryServer::~FWindowsSharedMemoryServer()
@@ -151,26 +128,26 @@ namespace runtime
 			return false;
 		}
 
-		this->m_clientId = client;
 		this->m_dataBuffer.clear();
 
-		const DWORD processId = ::GetCurrentProcessId();
-		::StringCchPrintfW(this->m_mappingName, 128, L"Local\\RapidLink.Runtime.SharedMemory.%lu.%lu",
-						   processId, this->m_clientId);
-		::StringCchPrintfW(this->m_eventName, 140, L"%s.r", this->m_mappingName);
-		::StringCchPrintfW(this->m_replyEventName, 140, L"%s.w", this->m_mappingName);
+		/** 映射名仅含 ASCII，内核对象和握手回复共用同一个名称。 */
+		this->m_mappingName = "Local\\RapidLink.Runtime.SharedMemory." +
+							  std::to_string(::GetCurrentProcessId()) + "." + std::to_string(client);
+		const std::wstring name(this->m_mappingName.begin(), this->m_mappingName.end());
+		const std::wstring requestEvent = name + shm::kRequestSuffix;
+		const std::wstring replyEvent = name + shm::kReplySuffix;
 
 		FSharedMemorySecurityAttributes security;
 		LPSECURITY_ATTRIBUTES sa = security.get();
 
 		this->m_mapping = ::CreateFileMappingW(INVALID_HANDLE_VALUE, sa, PAGE_READWRITE, 0,
-											   sizeof(FSharedMemory), this->m_mappingName);
+											   sizeof(FSharedMemory), name.c_str());
 		if (this->m_mapping == NULL && sa != NULL)
 		{
 			/** 极端环境（如 Low IL 沙箱无法标记 Medium IL）回退默认安全属性 */
 			sa = NULL;
 			this->m_mapping = ::CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0,
-												   sizeof(FSharedMemory), this->m_mappingName);
+												   sizeof(FSharedMemory), name.c_str());
 		}
 		if (this->m_mapping == NULL)
 		{
@@ -185,14 +162,14 @@ namespace runtime
 		}
 
 		/** 创建自动复位请求与回复唤醒事件（初始无信号，沿用同一安全属性） */
-		this->m_reqEvent = ::CreateEventW(sa, FALSE, FALSE, this->m_eventName);
+		this->m_reqEvent = ::CreateEventW(sa, FALSE, FALSE, requestEvent.c_str());
 		if (this->m_reqEvent == NULL)
 		{
 			::UnmapViewOfFile(memory);
 			this->close();
 			return false;
 		}
-		this->m_replyEvent = ::CreateEventW(sa, FALSE, FALSE, this->m_replyEventName);
+		this->m_replyEvent = ::CreateEventW(sa, FALSE, FALSE, replyEvent.c_str());
 		if (this->m_replyEvent == NULL)
 		{
 			::UnmapViewOfFile(memory);
@@ -239,6 +216,20 @@ namespace runtime
 		return result == WAIT_OBJECT_0 && this->isOpen();
 	}
 
+	void FWindowsSharedMemoryServer::notifyWhenReplyWritable()
+	{
+		FSharedMemory *memory = this->m_memory.load(std::memory_order_acquire);
+		if (memory == nullptr)
+		{
+			return;
+		}
+		/** 与客户端归还槽位的 exchange 互斥。若对端先清零，直接补发唤醒，避免错过本次释放。 */
+		if (::InterlockedCompareExchange(&memory->reply.sequence, shm::kReplyNotifyOnRelease, 1) == 0)
+		{
+			this->wakeRequestWaiter();
+		}
+	}
+
 	void FWindowsSharedMemoryServer::wakeRequestWaiter()
 	{
 		if (this->m_reqEvent != NULL)
@@ -254,13 +245,13 @@ namespace runtime
 		{
 			return false;
 		}
-		FChunkSlot &slot = memory->request;
+		auto &slot = memory->request;
 		if (loadSequence(slot.sequence) == 0)
 		{
 			return false;
 		}
 		const uint32_t len = slot.size;
-		if (len > kChunkCapacity)
+		if (len > kSharedMemoryChunkBytes)
 		{
 			storeSequence(slot.sequence, 0);
 			this->markFaulted();
@@ -294,26 +285,19 @@ namespace runtime
 			::CloseHandle(this->m_mapping);
 			this->m_mapping = NULL;
 		}
-		this->m_mappingName[0] = L'\0';
-		this->m_eventName[0] = L'\0';
-		this->m_replyEventName[0] = L'\0';
-	}
-
-	bool FWindowsSharedMemoryServer::sendBinaryMsg(const uint8_t *data, uint32_t len)
-	{
-		return this->sendBinaryParts(data, len, nullptr, 0U);
+		this->m_mappingName.clear();
 	}
 
 	bool FWindowsSharedMemoryServer::sendBinaryParts(const uint8_t *head, uint32_t headLen, const uint8_t *body, uint32_t bodyLen)
 	{
 		FSharedMemory *memory = this->m_memory.load(std::memory_order_acquire);
 		if (head == nullptr || headLen == 0U || (bodyLen > 0U && body == nullptr) ||
-			headLen > kChunkCapacity || bodyLen > kChunkCapacity - headLen || memory == nullptr)
+			headLen > kSharedMemoryChunkBytes || bodyLen > kSharedMemoryChunkBytes - headLen || memory == nullptr)
 		{
 			return false;
 		}
 
-		FChunkSlot &slot = memory->reply;
+		auto &slot = memory->reply;
 		if (loadSequence(slot.sequence) != 0)
 		{
 			return false;
@@ -339,6 +323,6 @@ namespace runtime
 		}
 		return true;
 	}
-} // namespace runtime
+} // namespace rapidlink
 
 #endif

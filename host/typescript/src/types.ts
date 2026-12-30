@@ -6,10 +6,10 @@ export enum RuntimeMessageType {
     Response = 2,
     /** 流式帧 */
     Stream = 3,
-    /** 取消帧 */
-    Cancel = 4,
     /** 事件订阅/退订/触发帧 */
-    Event = 5,
+    Event = 4,
+    /** 取消帧 */
+    Cancel = 5,
 }
 
 /** 信封控制位掩码（对应 C ABI runtime_envelope_ctrl_t / envelope_ctrl_t） */
@@ -20,8 +20,12 @@ export enum RuntimeEnvelopeCtrl {
     Open = 0x0001,
     /** 结束当前流或退订事件 */
     End = 0x0002,
+    /** 错误回复：仅用于 RESPONSE，表示对端处理当前请求、流帧或事件失败 */
+    Error = 0x0004,
+    /** 由运行时按调用入口管理的同步等待标识 */
+    Sync = 0x0008,
     /** 标记该帧期望对端返回 RESPONSE 回复 */
-    ExpectReply = 0x0004,
+    ExpectReply = 0x0010,
 }
 
 /** 流帧阶段类型（对应 C ABI runtime_stream_type_t） */
@@ -39,7 +43,7 @@ export interface IRuntimeInitOptions {
     /** 可选：宿主类型标识（非空时在初始化阶段一并写入本地宿主注册表） */
     hostType?: string;
     /** 可选：初始宿主自定义元数据（支持 Uint8Array 或 UTF-8 字符串，最大 256 KB） */
-    hostData?: Uint8Array | string | null;
+    metadata?: Uint8Array | string | null;
 }
 
 /** 在线宿主发现记录快照（对应 C ABI runtime_host_info_t） */
@@ -53,7 +57,19 @@ export interface IRuntimeHostInfo {
     /** 宿主类型标识 */
     hostType: string;
     /** 宿主自定义元数据字节数组 */
-    hostData: Uint8Array;
+    metadata: Uint8Array;
+}
+
+/** 已连接客户端身份快照（对应 C ABI runtime_client_info_t） */
+export interface IRuntimeClientInfo {
+    /** 宿主分配的客户端连接 ID */
+    clientId: number;
+    /** 客户端进程 PID（浏览器/WASM 等无原生 PID 环境为 0） */
+    processId: number;
+    /** 协商生效的 Envelope 协议版本 */
+    envelopeProtoVersion: number;
+    /** 客户端自定义元数据字节数组 */
+    metadata: Uint8Array;
 }
 
 /** 原生 Runtime 回调交付的信封对象（与 @rapidlink/envelope IEnvelope 字段严格对齐） */
@@ -72,6 +88,8 @@ export interface IRuntimeTaskOptions {
     clientId: number;
     flag: number;
     payload?: Uint8Array | null;
+    /** 可选：taskAsync 提交成功后同步回传分配的任务 ID（便于取消） */
+    onTaskId?: (taskId: number) => void;
 }
 
 /** 服务端发送流式帧参数（OPEN 时 taskId 可为 0 表示自动分配） */
@@ -95,6 +113,8 @@ export interface IRuntimeReplyOptions {
 export interface IRuntimeCancelOptions {
     clientId: number;
     taskId: number;
+    /** 可选：帧序号（0 表示取消整个任务/流；非 0 表示仅取消该帧） */
+    seq?: number;
     payload?: Uint8Array | null;
 }
 
@@ -138,16 +158,20 @@ export interface INativeRuntimeBinding {
     isInSyncWait(): boolean;
     hostInfo(): IRuntimeHostInfo | null;
     listHosts(): Array<IRuntimeHostInfo>;
+    clientInfo(clientId: number): IRuntimeClientInfo | null;
+    listClients(): Array<IRuntimeClientInfo>;
+    closeClient(clientId: number): boolean;
     init(options?: IRuntimeInitOptions | null): boolean;
     destroy(): void;
     task(clientId: number, flag: number, payload?: Uint8Array | null): number;
-    taskAsync(clientId: number, flag: number, payload?: Uint8Array | null, callback?: RuntimeAsyncCallback | null): boolean;
+    taskAsync(clientId: number, flag: number, payload?: Uint8Array | null, callback?: RuntimeAsyncCallback | null): number;
     taskSync(clientId: number, flag: number, payload?: Uint8Array | null): IRuntimeEnvelope | null;
     stream(clientId: number, taskId: number, type?: RuntimeStreamType, flag?: number, payload?: Uint8Array | null): number;
     streamAsync(clientId: number, taskId: number, type?: RuntimeStreamType, flag?: number, payload?: Uint8Array | null, callback?: RuntimeAsyncCallback | null): boolean;
     streamSync(clientId: number, taskId: number, type?: RuntimeStreamType, flag?: number, payload?: Uint8Array | null): IRuntimeEnvelope | null;
     reply(clientId: number, taskId: number, payload?: Uint8Array | null, seq?: number): boolean;
-    cancel(clientId: number, taskId: number, payload?: Uint8Array | null): boolean;
+    replyError(clientId: number, taskId: number, payload?: Uint8Array | null, seq?: number): boolean;
+    cancel(clientId: number, taskId: number, payload?: Uint8Array | null, seq?: number): boolean;
     eventCount(flag?: number): number;
     eventEnvelopes(flag?: number): Array<IRuntimeEventItem>;
     event(clientId: number, eventId: number, payload?: Uint8Array | null): boolean;

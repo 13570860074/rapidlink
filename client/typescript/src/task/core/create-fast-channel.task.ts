@@ -6,7 +6,7 @@ export interface IFastChannelReply {
     channelName: string;
 }
 
-/** 创建每连接独占 64MB Fast Track 共享内存通道任务（0xFFFF0005）：标准 UTF-8 JSON 请求与回复 */
+/** 创建每连接独占 Fast Track 共享内存通道任务（0xFFFF0005）：标准 UTF-8 JSON 请求与回复 */
 export class CreateFastChannelTask extends Task {
     static readonly kFlag = 0xffff0005;
 
@@ -33,7 +33,7 @@ export class CreateFastChannelTask extends Task {
     }
 
     static decodeReply(payload?: Uint8Array | null): IFastChannelReply | null {
-        const obj = Task.parseJsonObject(payload, false);
+        const obj = Task.parseJsonObject(payload);
         if (obj === null || typeof obj.stateCode !== "number") {
             return null;
         }

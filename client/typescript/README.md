@@ -1,21 +1,75 @@
 # @rapidlink/client
 
-`@rapidlink/client` 是 RapidLink 客户端侧的纯信封（`IEnvelope`）跨环境传输与宿主发现运行时，**仅依赖同仓库 `@rapidlink/envelope`，零 `rapidbuf` 依赖**。
+`@rapidlink/client` 用于发现宿主、发送任务和监听事件。唯一的运行时依赖是 npm 上的 `@rapidlink/envelope`。
+
+**升级提示**　请同步更新 Host、Client、原生扩展和 `@rapidlink/envelope`。V1 握手无法区分重排前后的事件、取消和控制位编码。
 
 ## 双入口条件导出
 
-- **Node.js / Electron 入口（`"import"` -> `./dist/index.js`）**：自动按平台架构加载 `prebuilds/node_native_<platform>_<arch>_v1.0.0.node`（直接通过本地 OS 文件锁宿主表零网络探测发现本机在线宿主、自动升级每连接独占 64MB Fast Track 共享内存通道、支持原生 `sendSync` / `sendRequestSync` 同步 RPC），若原生扩展不可用则平滑回退宿主同端口 HTTP 发现 + WebSocket。
-- **浏览器入口（`"browser"` -> `./dist/browser.js`）**：**零 `node:*` 模块引用**，通过宿主 `12500..12529` 同端口 HTTP 发现接口（`GET /.rapidlink/v1/hosts`）发现本机在线宿主表（零伪 WebSocket 连接），并通过 `WasmSabHub` / `WasmSabChannel`（`SharedArrayBuffer` + `Atomics.wait`）支持同页 Worker 内 WASM 宿主（虚拟端口 `100001+`，实时同步 `hostType` 与 `hostData`）的同步/异步零拷贝通信。
+- **Node.js / Electron 入口（`"import"` -> `./dist/index.js`）**：自动按平台架构加载 `prebuilds/node_native_<platform>_<arch>_v1.0.0.node`（直接通过本地 OS 文件锁宿主表零网络探测发现本机在线宿主、自动升级每连接独占 Fast Track 共享内存通道、支持原生 `sendSync` / `sendRequestSync` 同步 RPC）。只有缺少本平台预构建文件时，运行时才会回退到 HTTP 发现和 WebSocket。
+- **浏览器入口（`"browser"` -> `./dist/browser.js`）**不引用 `node:*` 模块。浏览器通过 `12500..12529` 中的在线宿主请求 `GET /.rapidlink/v1/hosts`，返回的列表可包含更高端口。若这些入口全部不可用，已知端口时仍可调用 `connectChannelAsync(port)` 直连。通过 `WasmSabHub` / `WasmSabChannel`（`SharedArrayBuffer` + `Atomics.wait`）支持同页 Worker 内 WASM 宿主（虚拟端口 `100001+`，实时同步 `hostType` 与 `metadata`）的同步/异步零拷贝通信。
 
-## 核心导出
+### 原生扩展兼容性
 
-- `ScriptRuntime` / `scriptRuntime` / `ScriptRuntimeApplication`：在线宿主发现（`runHostAppsAsync`）、通道绑定（`connectChannelAsync`）与纯 `IEnvelope` 异步/同步通信（`send` / `sendAsync` / `sendSync` / `sendRequestSync` / `sendAuto`）；
-- `CONTROL_FLAGS` / `HOST_PORT_START` / `HOST_PORT_END` / `HOST_PORT_COUNT` / `encodeHostWireInfo` / `parseHostWireInfo`；
-- `WASM_SAB_PROTOCOL` / `WasmSabHub` / `WasmSabChannel` / `registerLocalHost` / `unregisterLocalHost` / `listLocalHosts` / `updateLocalHostMeta`。
+- 加载时检查 Client ABI 1 和当前 `@rapidlink/envelope` 的协议版本。文件损坏、版本不一致或初始化失败时，`await client.init()` 会抛出错误。显式调用 `loadNativeConnectionBinding()` 时，缺少文件也会抛出错误。
+- 同一个 Node.js 环境可以创建多个 `RuntimeClient`。另一个 Worker 同时加载同一原生扩展会收到 `ERR_RAPIDLINK_NATIVE_IN_USE`。原环境退出才释放所有权。需要多线程计算时，可让一个线程负责 CAD 连接，其他 Worker 通过消息传递提交任务。
+
+## SDK 入口
+
+常规插件从主入口导入运行时、宿主发现配置和 WASM 通道。接入自定义传输或直接操作控制帧时，使用高级入口。
+
+```ts
+import { RuntimeClient, registerLocalHost } from "@rapidlink/client";
+import { CONTROL_FLAGS, InitHostTask, loadNativeConnectionBinding } from "@rapidlink/client/advanced";
+```
+
+| 入口 | 主要导出 |
+| --- | --- |
+| `@rapidlink/client` | `RuntimeClient`、`runtimeClient`、`RuntimeClientApplication`、宿主端口常量、`MAX_CONTROL_METADATA_BYTES`、连接选项、WASM 通道和本地宿主注册接口 |
+| `@rapidlink/client/advanced` | `loadNativeConnectionBinding`、原生绑定类型、各 Manager、`ConnectService`、事件工具、`WebSocketClient`、`CONTROL_FLAGS`、控制任务和编解码工具 |
+
+Node 和浏览器各自的两个入口共享实现。手动部署浏览器产物时应保留构建生成的相邻模块。
+
+- 通过 `app.envelopeProtoVersion` 读取 Envelope 版本，通过高级入口的 `CONTROL_WIRE_VERSION` 读取控制协议版本。
+- 自定义 `ConnectService` 需要实现 `hasClient(clientId)`，只接受本实例持有的连接。直接驱动内部任务层时，连接就绪后通过 `prepareClient(clientId, envelopeVersion)` 登记一次，再派发消息和打开事件。
+
+## 连接能力与自动调用
+
+- 从哪个 `RuntimeClient` 获得的 `clientId` 就由哪个实例收发和关闭。多个实例可以共享原生模块，同一 JS 线程上的同步等待状态也会共享。
+- 原生连接支持并行建连。每个连接在 `onBeforeExpose` 执行前已登记协议版本并更新通道状态，可以立即发送请求，无需等待其他连接完成。
+- `onBeforeExpose` 是同步初始化钩子，可以发送初始化请求。返回 `false`、抛错、关闭连接或销毁实例时，连接结果为 `{ clientId: 0, app: null }`，未公开的连接不会触发业务层的 `onOpen` 或 `onClose`。
+- 断连或 `closeChannel()` 时，先交付已匹配的回复，再以 `null` 结算仍在等待的请求，最后派发 `onClose`。同步等待中发生的断连会在当前调用栈退出后通知，监听器应保留到收到关闭通知。
+- `destroy()` 会在返回前用 `null` 结算尚未派发的专属回调和 `sendAsync` 请求，包括已匹配但仍在排队的回复。已公开连接的 `onClose` 只派发一次。Promise 的 `then` 和 `await` 续体仍可能在 `onClose` 或 `destroy()` 返回后执行。
+- 每个连接按 `id` 和 `seq` 匹配回复。手动设置 `ExpectReply` 且省略回调时，由 `onReply` 接收回复。在途键重复时，`send` 返回 `0`，同步及异步等待接口返回 `null`。取消后建议使用新 ID，避免迟到回复与显式复用同一键的新请求混淆。
+- Node 中 `unrefChannel` 只释放该连接的保活引用。正在等待回复的请求仍会保活到回复、取消或断开。浏览器无需保活定时器。
+- `isFastChannel(clientId)` 表示当前连接是否使用 Native 共享内存或 WASM SAB。
+- `supportsSync(clientId)` 表示当前连接及线程是否具备显式同步调用能力。
+- `sendAuto()` 在 Native 加速通道上优先使用同步调用。浏览器 WebSocket 默认异步。WASM 默认异步，开启 `allowSyncAuto` 后还需线程允许 `Atomics.wait` 且通道实现 `sendSync`。
+- 同步等待持续到收到回复、取消或连接关闭。浏览器长轮询的 10 秒续期不会中断业务请求。
+- 同一 JS 线程上的客户端实例共用 64 层同步调用上限。第 65 层的 `sendSync` 或 `sendRequestSync` 在发送前返回 `null`。已有调用可逐层返回，退栈后能继续使用同一连接。
+- 宿主取消整条流时，`seq=0` 会让当前连接上同 ID 的全部同步与异步调用返回 `null`。非零序号只取消指定帧。匹配出站等待后不会重复触发 `onCancel`。
+- `sendSync` 和 `sendRequestSync` 自动标记同步等待，`sendAuto` 按实际选用的路径处理。`sendAsync` 和带回调的 `send` 发起异步请求。普通单向 `send` 直接发送。调用方无需填写或透传 `Sync`，业务回调中的控制位保持原样。
+- 双方支持时，等待期间到达的独立异步请求会在当前 JS 栈退出后派发。同步反调可以进入，也可以带出同流或同订阅的前序帧。`isWaitingSync()` 为真时，带 `ExpectReply` 的回调应当场回复。使用相同线格式但未声明 `syncFlag` 的对端沿用原有重入规则。
+- 在同步等待、业务处理器或异步完成回调内，`sendAsync` 和带回调或 `ExpectReply` 的请求会先登记，当前 JS 调用栈退出后再发送。同步等待期间匹配到的异步回复也在退出后派发。单向消息直接发送。同流或同订阅的同步、单向帧会先发出排队的前序帧。
+- 浏览器退出同步轮询后通过 WebSocket 发送延期请求。若有需要回复的前序帧随同步轮询发出，最外层退出时会额外发送一次 Wheel Reset，取回已排队的消息。
+- 同步 XHR 传输失败、HTTP 状态异常、响应帧不完整或 Wheel Reset 失败时，客户端关闭当前连接以解除宿主等待，尚未完成的请求返回 `null`。已执行的任务不会自动回滚或重发。正常的空响应会继续轮询。
+- 直接使用原生绑定或 `WasmSabChannel.sendSync` 时，传入帧必须带 `ExpectReply`。上层 `RuntimeClient.sendSync` 会为请求、流和事件自动补齐该标记。
+
+单帧上限为 64 MiB，含 32 字节的 Envelope v1 包头，单帧负载最多 67,108,832 字节。浏览器同步 XHR 按入队顺序合并完整帧，每批最多 64 MiB。多帧合计超限时客户端自动分批上传，最后一批才进入长轮询。单个模型超过单帧容量时，请使用 Stream 分多帧传送。
+
+SAB 头部索引 8 用于协调多个 Worker 的连接编号。槽位索引 6 是 `SLOT_REP_NOTIFY_SEQ`，索引 7 是 `SLOT_REP_WAITING`。
 
 ## 构建与测试
 
-```bash
-npm run build
-npm test
-```
+在仓库根目录运行 `npm --prefix envelope/typescript ci` 和 `npm --prefix envelope/typescript run build`，再到 `client/typescript` 目录执行 `npm ci`。仓库锁文件链接本地编解码器，发布的 Client 依赖 `@rapidlink/envelope` 1.1.0 或兼容版本。跨进程测试还需要双方的原生扩展和 Host 的 TypeScript 包。
+
+| 命令 | 检查内容 |
+| --- | --- |
+| `npm test` | 构建 SDK，检查 NodeNext 和 Bundler 声明并执行测试。允许跳过缺少构建产物的可选用例。 |
+| `npm run test:integration` | 预先加载双方原生扩展，缺少依赖时直接失败。 |
+| `npm run test:pack` | 在临时目录安装真实 npm 压缩包，验证许可证、浏览器打包、类型声明、跨进程调用、版本错误与缺包回退。 |
+| `node test/sync-async.stress.mjs host-async 1000` | 验证异步改色不会插入连续同步查询。另可用 `host-sync`、`plugin-ui` 检查其他入口。 |
+| `node test/sync-async.stress.mjs wakeup 10000` | Host 退出同步等待后，由 Client 的下一条延期请求唤醒，不发额外的探测消息。 |
+| `node test/sync-async.stress.mjs reply-wakeup 10000` | Client 退出同步等待后，由 Host 的下一条延期请求唤醒，检查反向通道。 |
+
+`npm pack` 会重建 TypeScript 产物。要分发的各平台原生文件需提前放入 `prebuilds/`。`npm publish` 会先运行 `test:pack`，这项检查只执行当前机器架构的原生代码。

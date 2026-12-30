@@ -1,6 +1,7 @@
 #ifndef RAPIDLINK_CLIENT_APPLICATION_H
 #define RAPIDLINK_CLIENT_APPLICATION_H
 
+#include <memory>
 #include <uv.h>
 
 class HostManager;
@@ -50,12 +51,13 @@ private:
 
 	static Application *s_instance;
 
-	SystemManager *m_systemManager;
-	EventManager *m_eventManager;
-	TaskManager *m_taskManager;
-	ConnectManager *m_connectManager;
-	HostManager *m_hostManager;
-	bool m_initialized;
+	/** 按声明的逆序释放，连接退出后再销毁任务、事件和系统服务。 */
+	std::unique_ptr<SystemManager> m_systemManager;
+	std::unique_ptr<EventManager> m_eventManager;
+	std::unique_ptr<TaskManager> m_taskManager;
+	std::unique_ptr<ConnectManager> m_connectManager;
+	std::unique_ptr<HostManager> m_hostManager;
+	bool m_initialized = false;
 };
 
 #endif

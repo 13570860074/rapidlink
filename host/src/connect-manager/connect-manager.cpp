@@ -5,42 +5,24 @@
 #include "host-connect/native-host-connect-service.h"
 #endif
 
-namespace runtime
+namespace rapidlink
 {
 
-FConnectManager::FConnectManager()
-	: m_hostConnectService(NULL)
-{
-}
+	FConnectManager::FConnectManager() = default;
+	FConnectManager::~FConnectManager() = default;
 
-FConnectManager::~FConnectManager()
-{
-	delete this->m_hostConnectService;
-	this->m_hostConnectService = NULL;
-}
-
-void FConnectManager::onInit()
-{
+	void FConnectManager::onInit()
+	{
 #ifdef __EMSCRIPTEN__
-	this->m_hostConnectService = new FWasmHostConnectService();
+		m_service.reset(new FWasmHostConnectionService());
 #else
-	this->m_hostConnectService = new FNativeHostConnectService();
+		m_service.reset(new FNativeHostConnectionService());
 #endif
-	this->m_hostConnectService->onInit();
-}
+		m_service->onInit();
+	}
 
-FHostConnectService *FConnectManager::hostConnectService()
-{
-	return this->m_hostConnectService;
-}
-
-bool FConnectManager::sendBinaryMsgToScript(unsigned int client, const uint8_t *data, uint32_t len)
-{
-	return this->m_hostConnectService->sendBinaryMsg(client, data, len);
-}
-
-bool FConnectManager::sendBinaryPartsToScript(unsigned int client, const uint8_t *head, uint32_t headLen, const uint8_t *body, uint32_t bodyLen)
-{
-	return this->m_hostConnectService->sendBinaryParts(client, head, headLen, body, bodyLen);
-}
-} // namespace runtime
+	bool FConnectManager::sendBinaryParts(uint32_t clientId, const uint8_t *head, uint32_t headLen, const uint8_t *body, uint32_t bodyLen)
+	{
+		return m_service->sendBinaryParts(clientId, head, headLen, body, bodyLen);
+	}
+} // namespace rapidlink

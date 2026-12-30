@@ -1,21 +1,12 @@
 #include "host-manager.h"
-
-HostManager::HostManager()
-	: FManager(), m_runtimeHostService(new RuntimeHostService())
-{
-}
-
-HostManager::~HostManager()
-{
-	delete this->m_runtimeHostService;
-	this->m_runtimeHostService = nullptr;
-}
+#include "host-registry/host-registry-reader.h"
 
 std::string HostManager::runHostAppsString() const
 {
-	if (this->m_runtimeHostService == nullptr)
-	{
-		return "{\"magic\":\"RAPIDLINK_V1\",\"hosts\":[]}";
-	}
-	return this->m_runtimeHostService->readHostsJson();
+	return rapidlink::serializeHostListJson(rapidlink::listLiveHosts(), rapidlink::HostFieldOrder::ClientList);
+}
+
+std::string HostManager::emptyHostsJson()
+{
+	return rapidlink::serializeHostListJson({});
 }

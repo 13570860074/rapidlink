@@ -4,6 +4,7 @@
 #ifdef _WIN32
 
 #include "shared-memory-client.h"
+#include "shared-memory/native-layout.h"
 #include <atomic>
 #include <windows.h>
 
@@ -51,7 +52,7 @@ public:
 	void releaseReplySlot() override;
 
 private:
-	struct SharedMemory;
+	using SharedMemory = rapidlink::shm::NativeLayout;
 
 	/** Win32 文件映射内核句柄 */
 	HANDLE m_mapping;

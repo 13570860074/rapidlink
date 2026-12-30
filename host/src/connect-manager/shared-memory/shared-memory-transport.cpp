@@ -6,11 +6,8 @@
 #include <algorithm>
 #include <thread>
 
-namespace runtime
+namespace rapidlink
 {
-
-	constexpr uint32_t FSharedMemoryTransport::kMaxChunkBytes;
-	constexpr std::chrono::seconds FSharedMemoryTransport::kBlockingSendTimeout;
 
 	FSharedMemoryTransport::FSharedMemoryTransport(std::unique_ptr<FSharedMemoryServer> server)
 		: m_server(std::move(server))
@@ -43,14 +40,84 @@ namespace runtime
 		return true;
 	}
 
+	void FSharedMemoryTransport::onServerRecv(void *userData, const uint8_t *data, uint32_t len)
+	{
+		FSharedMemoryTransport *self = static_cast<FSharedMemoryTransport *>(userData);
+		if (self == nullptr || data == nullptr || len == 0U)
+		{
+			return;
+		}
+		if (self->m_deferRecv)
+		{
+			self->m_deferredRecv.emplace_back(data, data + len);
+			self->m_hasDeferredRecv.store(true, std::memory_order_release);
+			return;
+		}
+		if (self->m_userRecvCallback != nullptr)
+		{
+			self->m_userRecvCallback(self->m_userRecvUserData, data, len);
+		}
+	}
+
+	void FSharedMemoryTransport::drainIncomingLocked()
+	{
+		if (this->m_server == nullptr)
+		{
+			return;
+		}
+		struct FDeferGuard
+		{
+			bool &flag;
+			bool prev;
+			explicit FDeferGuard(bool &target) : flag(target), prev(target) { this->flag = true; }
+			~FDeferGuard() { this->flag = this->prev; }
+		} deferGuard(this->m_deferRecv);
+
+		while (this->m_server != nullptr && this->m_server->poll())
+		{
+		}
+	}
+
+	bool FSharedMemoryTransport::deliverDeferred()
+	{
+		bool delivered = false;
+		while (this->m_open.load(std::memory_order_acquire) &&
+			   !this->m_cancelled.load(std::memory_order_acquire))
+		{
+			std::vector<uint8_t> message;
+			FSharedMemoryServer::FRecvCallback callback = nullptr;
+			void *userData = nullptr;
+			{
+				std::lock_guard<std::recursive_mutex> lock(this->m_mutex);
+				if (this->m_deferredRecv.empty())
+				{
+					this->m_hasDeferredRecv.store(false, std::memory_order_release);
+					break;
+				}
+				message = std::move(this->m_deferredRecv.front());
+				this->m_deferredRecv.pop_front();
+				this->m_hasDeferredRecv.store(!this->m_deferredRecv.empty(), std::memory_order_release);
+				callback = this->m_userRecvCallback;
+				userData = this->m_userRecvUserData;
+			}
+			delivered = true;
+			if (callback != nullptr && !message.empty())
+			{
+				callback(userData, message.data(), static_cast<uint32_t>(message.size()));
+			}
+		}
+		return delivered;
+	}
+
 	void FSharedMemoryTransport::clearPendingLocked()
 	{
 		this->m_pendingMessages.clear();
-		this->m_pendingBytes = 0U;
 		this->m_hasPending.store(false, std::memory_order_release);
+		this->m_deferredRecv.clear();
+		this->m_hasDeferredRecv.store(false, std::memory_order_release);
 	}
 
-	bool FSharedMemoryTransport::sendChunkBlocking(const uint8_t *data, uint32_t len, const std::chrono::steady_clock::time_point &deadline)
+	bool FSharedMemoryTransport::sendChunkBlocking(const uint8_t *data, uint32_t len, const uint8_t *tail, uint32_t tailLen)
 	{
 		uint32_t spinCount = 0U;
 		while (this->m_open.load(std::memory_order_acquire) &&
@@ -60,14 +127,12 @@ namespace runtime
 			{
 				return false;
 			}
-			if (this->m_server->sendBinaryMsg(data, len))
+			if (this->m_server->sendBinaryParts(data, len, tail, tailLen))
 			{
 				return true;
 			}
-			if (std::chrono::steady_clock::now() >= deadline)
-			{
-				return false;
-			}
+			/** 阻塞等待期间仅搬运对端请求槽数据至暂存队列，破除双向写阻塞死锁 */
+			this->drainIncomingLocked();
 			/** 活跃消费场景先短促 yield 避免 1ms 睡眠惩罚，持续繁忙再休眠降低 CPU 占用 */
 			if (spinCount < kSpinYieldCount)
 			{
@@ -103,6 +168,10 @@ namespace runtime
 			return false;
 		}
 		const uint32_t totalLen = headLen + bodyLen;
+		if (totalLen > kMaxWireFrameBytes)
+		{
+			return false;
+		}
 
 		/** 无锁快路径：待发队列为空且单槽可容纳时直写回复槽，跳过 recursive_mutex 开销 */
 		if (this->m_server != nullptr &&
@@ -123,17 +192,13 @@ namespace runtime
 			return false;
 		}
 
-		/** 单槽可容纳的消息：优先两段直写回复槽，槽位忙时入队等待 poll() 异步刷新 */
+		/** 单槽可容纳的消息：优先两段直写回复槽，槽位忙时入队等待 poll() 异步刷新（不设上限） */
 		const uint32_t chunkLimit = this->m_server->maxChunkBytes();
 		if (totalLen <= chunkLimit)
 		{
 			if (this->m_pendingMessages.empty() && this->m_server->sendBinaryParts(head, headLen, body, bodyLen))
 			{
 				return true;
-			}
-			if (this->m_pendingBytes + totalLen > kMaxPendingBytes)
-			{
-				return false;
 			}
 			std::vector<uint8_t> queued(totalLen);
 			std::memcpy(queued.data(), head, headLen);
@@ -142,53 +207,42 @@ namespace runtime
 				std::memcpy(queued.data() + headLen, body, bodyLen);
 			}
 			this->m_pendingMessages.push_back(std::move(queued));
-			this->m_pendingBytes += totalLen;
 			this->m_hasPending.store(true, std::memory_order_release);
+			/** 同一个忙槽只登记一次。后续入队的消息由队首发送时接续登记。 */
+			if (this->m_pendingMessages.size() == 1U)
+			{
+				this->m_server->notifyWhenReplyWritable();
+			}
 			return true;
 		}
 
-		/** 超过单槽容量（> chunkLimit）：先刷空待发队列保证 FIFO 顺序，再分片阻塞发送（总超时 2 秒） */
-		const auto deadline = std::chrono::steady_clock::now() + kBlockingSendTimeout;
+		/** 超过单槽容量（> chunkLimit）：先刷空待发队列保证 FIFO 顺序，再分片阻塞发送直至完成或对端断开 */
 		while (!this->m_pendingMessages.empty())
 		{
 			const auto &packet = this->m_pendingMessages.front();
-			if (!this->sendChunkBlocking(packet.data(), static_cast<uint32_t>(packet.size()), deadline))
+			if (!this->sendChunkBlocking(packet.data(), static_cast<uint32_t>(packet.size())))
 			{
 				return false;
 			}
-			this->m_pendingBytes -= packet.size();
 			this->m_pendingMessages.pop_front();
 			this->m_hasPending.store(!this->m_pendingMessages.empty(), std::memory_order_release);
 		}
 
-		/** 超长消息合并一次或仅当有 body 时按视图切分，保持分片边界清晰 */
-		const uint8_t *flatData = head;
-		std::vector<uint8_t> combined;
-		if (bodyLen > 0U)
-		{
-			combined.resize(totalLen);
-			std::memcpy(combined.data(), head, headLen);
-			std::memcpy(combined.data() + headLen, body, bodyLen);
-			flatData = combined.data();
-		}
-
+		// 直接切分两段视图。只有跨越包头和负载边界的分片需要两段写入。
 		uint32_t offset = 0U;
 		while (offset < totalLen)
 		{
 			const uint32_t chunkLen = std::min(chunkLimit, totalLen - offset);
-			if (!this->sendChunkBlocking(flatData + offset, chunkLen, deadline))
+			if (offset < headLen)
 			{
-				/** 已写入部分分片后中断，主动关闭通道避免对端字节流错位 */
-				if (offset > 0U)
+				const uint32_t fromHead = std::min(chunkLen, headLen - offset);
+				if (!this->sendChunkBlocking(head + offset, fromHead, body, chunkLen - fromHead))
 				{
-					this->m_cancelled.store(true, std::memory_order_release);
-					this->m_open.store(false, std::memory_order_release);
-					this->clearPendingLocked();
-					if (this->m_server != nullptr)
-					{
-						this->m_server->close();
-					}
+					return false;
 				}
+			}
+			else if (!this->sendChunkBlocking(body + (offset - headLen), chunkLen))
+			{
 				return false;
 			}
 			offset += chunkLen;
@@ -204,8 +258,9 @@ namespace runtime
 		}
 
 		const bool hasPending = this->m_hasPending.load(std::memory_order_acquire);
-		/** 无锁快路径：既无待发消息也无可读请求槽时直接返回，降低微秒级轮询开销 */
-		if (!hasPending && !this->m_server->hasReadableData())
+		const bool hasDeferred = this->m_hasDeferredRecv.load(std::memory_order_acquire);
+		/** 无锁快路径：既无待发消息也无暂存/可读请求槽时直接返回，降低微秒级轮询开销 */
+		if (!hasPending && !hasDeferred && !this->m_server->hasReadableData())
 		{
 			return false;
 		}
@@ -226,14 +281,27 @@ namespace runtime
 			else if (!this->m_pendingMessages.empty())
 			{
 				const auto &packet = this->m_pendingMessages.front();
-				if (this->m_server->sendBinaryMsg(packet.data(), static_cast<uint32_t>(packet.size())))
+				if (this->m_server->sendBinaryParts(packet.data(), static_cast<uint32_t>(packet.size()), nullptr, 0U))
 				{
-					this->m_pendingBytes -= packet.size();
 					this->m_pendingMessages.pop_front();
 					this->m_hasPending.store(!this->m_pendingMessages.empty(), std::memory_order_release);
+					if (!this->m_pendingMessages.empty())
+					{
+						this->m_server->notifyWhenReplyWritable();
+					}
 					hasActivity = true;
 				}
 			}
+		}
+
+		/** 先按 FIFO 派发阻塞发送期间暂存的入站消息，再读底层请求槽 */
+		if (this->m_hasDeferredRecv.load(std::memory_order_acquire) && this->deliverDeferred())
+		{
+			hasActivity = true;
+		}
+		if (!this->m_open.load(std::memory_order_acquire) || this->m_server == nullptr)
+		{
+			return hasActivity;
 		}
 
 		if (this->m_server->poll())
@@ -259,7 +327,8 @@ namespace runtime
 	{
 		return this->m_open.load(std::memory_order_acquire) &&
 			   this->m_server != nullptr &&
-			   this->m_server->hasReadableData();
+			   (this->m_hasDeferredRecv.load(std::memory_order_acquire) ||
+				this->m_server->hasReadableData());
 	}
 
 	void FSharedMemoryTransport::setRequestWaiting(bool waiting)
@@ -309,9 +378,11 @@ namespace runtime
 	void FSharedMemoryTransport::setRecvCallback(FSharedMemoryServer::FRecvCallback callback, void *userData)
 	{
 		std::lock_guard<std::recursive_mutex> lock(this->m_mutex);
+		this->m_userRecvCallback = callback;
+		this->m_userRecvUserData = userData;
 		if (this->m_server != nullptr)
 		{
-			this->m_server->setRecvCallback(callback, userData);
+			this->m_server->setRecvCallback(&FSharedMemoryTransport::onServerRecv, this);
 		}
 	}
-} // namespace runtime
+} // namespace rapidlink

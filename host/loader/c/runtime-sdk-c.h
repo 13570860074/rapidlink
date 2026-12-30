@@ -44,6 +44,9 @@ extern "C"
         runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_is_in_sync_wait)(void);
         runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_host_info)(runtime_host_info_t **outInfo);
         runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_list_hosts)(runtime_host_info_t **outHosts, uint32_t *outCount);
+        runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_client_info)(uint32_t clientId, runtime_client_info_t **outInfo);
+        runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_list_clients)(runtime_client_info_t **outClients, uint32_t *outCount);
+        runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_close_client)(uint32_t clientId);
         uint32_t(RUNTIME_SDK_CALL *runtime_on)(const runtime_callbacks_t *callbacks);
         runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_off)(uint32_t listenerId);
         uint32_t(RUNTIME_SDK_CALL *runtime_event_count)(uint32_t flag);
@@ -51,8 +54,9 @@ extern "C"
         uint64_t(RUNTIME_SDK_CALL *runtime_task)(const runtime_task_options_t *options);
         uint64_t(RUNTIME_SDK_CALL *runtime_stream)(const runtime_stream_options_t *options);
         runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_reply)(const runtime_reply_options_t *options);
+        runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_reply_error)(const runtime_reply_options_t *options);
         runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_cancel)(const runtime_cancel_options_t *options);
-        runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_async_task)(const runtime_task_options_t *options, const runtime_task_callback_t *callback, void *userData);
+        uint64_t(RUNTIME_SDK_CALL *runtime_async_task)(const runtime_task_options_t *options, const runtime_task_callback_t *callback, void *userData);
         runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_async_stream)(const runtime_stream_options_t *options, const runtime_stream_callback_t *callback, void *userData);
         runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_sync_task)(const runtime_task_options_t *options, runtime_envelope_t **outReply);
         runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_sync_stream)(const runtime_stream_options_t *options, runtime_envelope_t **outReply);
@@ -68,20 +72,32 @@ extern "C"
         runtime_sdk_api_t api;
     } runtime_sdk_library_t;
 
+    /**
+     * 仅在初始化线程、所有回调和调用栈退出后卸载。回调内只能请求 runtime_destroy。
+     * 同步等待时拒绝卸载，调用方须在外层返回后重试。普通回调由调用方保证已退出。
+     */
     static void runtime_sdk_close(runtime_sdk_library_t *library)
     {
-        if (library == NULL)
+        void *module;
+        if (library == NULL || library->module == NULL)
         {
             return;
         }
-        if (library->module != NULL)
+        if (library->api.runtime_is_in_sync_wait != NULL && library->api.runtime_is_in_sync_wait())
         {
-#if defined(_WIN32)
-            FreeLibrary((HMODULE)library->module);
-#else
-            dlclose(library->module);
-#endif
+            return;
         }
+        module = library->module;
+        library->module = NULL; /** 防止清理回调重入导致重复卸载 */
+        if (library->api.runtime_destroy != NULL)
+        {
+            library->api.runtime_destroy();
+        }
+#if defined(_WIN32)
+        FreeLibrary((HMODULE)module);
+#else
+        dlclose(module);
+#endif
         memset(library, 0, sizeof(*library));
     }
 
@@ -108,6 +124,9 @@ extern "C"
             {"runtime_is_in_sync_wait", offsetof(runtime_sdk_api_t, runtime_is_in_sync_wait), sizeof(((runtime_sdk_api_t *)NULL)->runtime_is_in_sync_wait)},
             {"runtime_host_info", offsetof(runtime_sdk_api_t, runtime_host_info), sizeof(((runtime_sdk_api_t *)NULL)->runtime_host_info)},
             {"runtime_list_hosts", offsetof(runtime_sdk_api_t, runtime_list_hosts), sizeof(((runtime_sdk_api_t *)NULL)->runtime_list_hosts)},
+            {"runtime_client_info", offsetof(runtime_sdk_api_t, runtime_client_info), sizeof(((runtime_sdk_api_t *)NULL)->runtime_client_info)},
+            {"runtime_list_clients", offsetof(runtime_sdk_api_t, runtime_list_clients), sizeof(((runtime_sdk_api_t *)NULL)->runtime_list_clients)},
+            {"runtime_close_client", offsetof(runtime_sdk_api_t, runtime_close_client), sizeof(((runtime_sdk_api_t *)NULL)->runtime_close_client)},
             {"runtime_on", offsetof(runtime_sdk_api_t, runtime_on), sizeof(((runtime_sdk_api_t *)NULL)->runtime_on)},
             {"runtime_off", offsetof(runtime_sdk_api_t, runtime_off), sizeof(((runtime_sdk_api_t *)NULL)->runtime_off)},
             {"runtime_event_count", offsetof(runtime_sdk_api_t, runtime_event_count), sizeof(((runtime_sdk_api_t *)NULL)->runtime_event_count)},
@@ -115,6 +134,7 @@ extern "C"
             {"runtime_task", offsetof(runtime_sdk_api_t, runtime_task), sizeof(((runtime_sdk_api_t *)NULL)->runtime_task)},
             {"runtime_stream", offsetof(runtime_sdk_api_t, runtime_stream), sizeof(((runtime_sdk_api_t *)NULL)->runtime_stream)},
             {"runtime_reply", offsetof(runtime_sdk_api_t, runtime_reply), sizeof(((runtime_sdk_api_t *)NULL)->runtime_reply)},
+            {"runtime_reply_error", offsetof(runtime_sdk_api_t, runtime_reply_error), sizeof(((runtime_sdk_api_t *)NULL)->runtime_reply_error)},
             {"runtime_cancel", offsetof(runtime_sdk_api_t, runtime_cancel), sizeof(((runtime_sdk_api_t *)NULL)->runtime_cancel)},
             {"runtime_async_task", offsetof(runtime_sdk_api_t, runtime_async_task), sizeof(((runtime_sdk_api_t *)NULL)->runtime_async_task)},
             {"runtime_async_stream", offsetof(runtime_sdk_api_t, runtime_async_stream), sizeof(((runtime_sdk_api_t *)NULL)->runtime_async_stream)},

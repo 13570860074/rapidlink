@@ -2,13 +2,16 @@
 #define FSHARED_MEMORY_SERVER_H
 
 #include "envelope.h"
+#include "protocol/wire-limits.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include <string>
 #include <vector>
 
-namespace runtime
+namespace rapidlink
 {
 
 	/**
@@ -22,15 +25,6 @@ namespace runtime
 	public:
 		typedef void (*FRecvCallback)(void *userData, const uint8_t *data, uint32_t len);
 
-		/** 跨进程共享内存缓存行对齐字节数（覆盖 Apple Silicon 128B 与 x86 64B，防伪共享） */
-		static constexpr size_t kCacheLineBytes = 128U;
-
-		/** 单个请求/回复槽位的最大载荷字节数（须与客户端严格一致） */
-		static constexpr uint32_t kChunkCapacity = 1024U * 1024U;
-
-		/** 接收方向允许重组的最大单条消息字节数（兼容 > 1 MiB 分片传输，同时防异常包头耗尽内存） */
-		static constexpr uint32_t kMaxMessageBytes = 64U * 1024U * 1024U;
-
 		FSharedMemoryServer() : m_headerSize(envelope_header_size(0U))
 		{
 			this->m_dataBuffer.reserve(4096U);
@@ -38,15 +32,22 @@ namespace runtime
 
 		virtual ~FSharedMemoryServer() = default;
 
+#ifndef __EMSCRIPTEN__
+		/** 由当前平台的实现文件提供原生共享内存服务 */
+		static std::unique_ptr<FSharedMemoryServer> createNative();
+#endif
+
+		/** 握手与操作系统使用同一个映射名，WASM 直接使用槽位 */
+		const std::string &mappingName() const { return this->m_mappingName; }
+
 		/** 设置协商后的 Envelope 协议版本并缓存对应头部长度 */
 		bool setEnvelopeVersion(uint32_t version)
 		{
 			const uint32_t headerSize = envelope_header_size(version);
-			if (headerSize == 0U || headerSize >= kMaxMessageBytes)
+			if (headerSize == 0U || headerSize >= kMaxWireFrameBytes)
 			{
 				return false;
 			}
-			this->m_envelopeVersion = version;
 			this->m_headerSize = headerSize;
 			return true;
 		}
@@ -57,37 +58,17 @@ namespace runtime
 		virtual void setRequestWaiting(bool waiting) = 0;
 		virtual bool waitForRequest() = 0;
 		virtual void wakeRequestWaiter() = 0;
+		/** Native 复用请求事件通知回复槽可写。WASM 通过 waitForWake 的待发掩码处理。 */
+		virtual void notifyWhenReplyWritable() {}
 		virtual bool isOpen() const = 0;
 		virtual void close() = 0;
-		virtual bool sendBinaryMsg(const uint8_t *data, uint32_t len) = 0;
 
-		virtual bool sendBinaryParts(const uint8_t *head, uint32_t headLen, const uint8_t *body, uint32_t bodyLen)
-		{
-			if (body == nullptr || bodyLen == 0U)
-			{
-				return this->sendBinaryMsg(head, headLen);
-			}
-			if (head == nullptr || headLen == 0U || headLen > kChunkCapacity || bodyLen > kChunkCapacity - headLen)
-			{
-				return false;
-			}
-			const uint32_t totalLen = headLen + bodyLen;
-			if (totalLen <= 4096U)
-			{
-				uint8_t stackBuf[4096U];
-				std::memcpy(stackBuf, head, headLen);
-				std::memcpy(stackBuf + headLen, body, bodyLen);
-				return this->sendBinaryMsg(stackBuf, totalLen);
-			}
-			std::vector<uint8_t> combined(totalLen);
-			std::memcpy(combined.data(), head, headLen);
-			std::memcpy(combined.data() + headLen, body, bodyLen);
-			return this->sendBinaryMsg(combined.data(), totalLen);
-		}
+		/** 单个分片最多来自两段连续视图，槽位忙时不写入任何字节。 */
+		virtual bool sendBinaryParts(const uint8_t *head, uint32_t headLen, const uint8_t *body, uint32_t bodyLen) = 0;
 
 		virtual uint32_t maxChunkBytes() const
 		{
-			return kChunkCapacity;
+			return kSharedMemoryChunkBytes;
 		}
 
 		virtual bool waitForReplyWritable(uint32_t /*timeoutMs*/)
@@ -100,6 +81,20 @@ namespace runtime
 		{
 			this->m_recvCallback = callback;
 			this->m_recvUserData = userData;
+		}
+
+	private:
+		/** 帧头之后的负载按默认分配对齐，存储由调用方持有以支持重入。 */
+		uint8_t *prepareFrame(std::vector<uint8_t> &storage, uint32_t len) const
+		{
+#if defined(__STDCPP_DEFAULT_NEW_ALIGNMENT__)
+			const size_t alignment = __STDCPP_DEFAULT_NEW_ALIGNMENT__;
+#else
+			const size_t alignment = alignof(std::max_align_t);
+#endif
+			storage.resize(len + alignment - 1U);
+			const uintptr_t body = reinterpret_cast<uintptr_t>(storage.data()) + this->m_headerSize;
+			return storage.data() + (alignment - body % alignment) % alignment;
 		}
 
 	protected:
@@ -117,15 +112,7 @@ namespace runtime
 			std::vector<uint8_t> storage;
 			storage.swap(this->m_chunkStorage);
 
-#if defined(__STDCPP_DEFAULT_NEW_ALIGNMENT__)
-			const size_t alignment = __STDCPP_DEFAULT_NEW_ALIGNMENT__;
-#else
-			const size_t alignment = alignof(std::max_align_t);
-#endif
-			storage.resize(len + alignment - 1U);
-			const uintptr_t body = reinterpret_cast<uintptr_t>(storage.data()) + this->m_headerSize;
-			const size_t padding = (alignment - body % alignment) % alignment;
-			uint8_t *frame = storage.data() + padding;
+			uint8_t *frame = this->prepareFrame(storage, len);
 			std::memcpy(frame, data, len);
 
 			releaseSlot();
@@ -141,15 +128,7 @@ namespace runtime
 			std::vector<uint8_t> storage;
 			storage.swap(this->m_chunkStorage);
 
-#if defined(__STDCPP_DEFAULT_NEW_ALIGNMENT__)
-			const size_t alignment = __STDCPP_DEFAULT_NEW_ALIGNMENT__;
-#else
-			const size_t alignment = alignof(std::max_align_t);
-#endif
-			storage.resize(maxLen + alignment - 1U);
-			const uintptr_t body = reinterpret_cast<uintptr_t>(storage.data()) + this->m_headerSize;
-			const size_t padding = (alignment - body % alignment) % alignment;
-			uint8_t *frame = storage.data() + padding;
+			uint8_t *frame = this->prepareFrame(storage, maxLen);
 
 			const int32_t bytesRead = readInto(frame, maxLen);
 			const bool ok = bytesRead > 0 ? this->dispatchChunk(frame, static_cast<uint32_t>(bytesRead)) : false;
@@ -160,12 +139,12 @@ namespace runtime
 		bool dispatchChunk(const uint8_t *data, uint32_t len)
 		{
 			const uint32_t headerSize = this->m_headerSize;
-			if (headerSize == 0U || headerSize >= kMaxMessageBytes)
+			if (headerSize == 0U || headerSize >= kMaxWireFrameBytes)
 			{
 				this->markFaulted();
 				return false;
 			}
-			const uint32_t maxPayloadLen = kMaxMessageBytes - headerSize;
+			const uint32_t maxPayloadLen = kMaxWireFrameBytes - headerSize;
 
 			if (this->m_dataBuffer.empty() && len >= headerSize)
 			{
@@ -222,7 +201,7 @@ namespace runtime
 			this->wakeRequestWaiter();
 		}
 
-		uint32_t m_envelopeVersion = 0U;
+		std::string m_mappingName;
 		uint32_t m_headerSize = 0U;
 		std::atomic_bool m_faulted{false};
 		std::vector<uint8_t> m_dataBuffer;
@@ -230,6 +209,6 @@ namespace runtime
 		FRecvCallback m_recvCallback = nullptr;
 		void *m_recvUserData = nullptr;
 	};
-} // namespace runtime
+} // namespace rapidlink
 
 #endif

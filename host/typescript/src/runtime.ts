@@ -1,9 +1,10 @@
-import { loadNativeRuntimeBinding } from "./native-binding";
-import { RuntimeStreamType } from "./types";
+import { loadNativeRuntimeBinding } from "./native-binding.js";
+import { RuntimeEnvelopeCtrl, RuntimeStreamType } from "./types.js";
 import type {
     INativeRuntimeBinding,
     IRuntimeCallbacks,
     IRuntimeCancelOptions,
+    IRuntimeClientInfo,
     IRuntimeEnvelope,
     IRuntimeEventItem,
     IRuntimeEventOptions,
@@ -13,7 +14,7 @@ import type {
     IRuntimeStreamOptions,
     IRuntimeTaskOptions,
     RuntimeAsyncCallback,
-} from "./types";
+} from "./types.js";
 
 type MessageListener = (clientId: number, envelope: IRuntimeEnvelope) => void;
 type ClientListener = (clientId: number) => void;
@@ -32,6 +33,25 @@ interface FListenerRecord {
 let g_sharedBinding: INativeRuntimeBinding | null = null;
 let g_nextGlobalListenerId = 1;
 const g_globalListeners = new Map<number, FListenerRecord>();
+const g_textEncoder = new TextEncoder();
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+    return (
+        value !== null &&
+        (typeof value === "object" || typeof value === "function") &&
+        typeof (value as PromiseLike<unknown>).then === "function"
+    );
+}
+
+function sendAutoReplyError(clientId: number, envelope: IRuntimeEnvelope, error: unknown): void {
+    const text = error instanceof Error ? (error.stack || error.message) : String(error);
+    const errBytes = g_textEncoder.encode(text);
+    try {
+        g_sharedBinding?.replyError(clientId, envelope.id, errBytes, envelope.seq);
+    } catch {
+        // 自动错误回包失败不再二次抛出
+    }
+}
 
 function dispatchClientEvent(select: (cbs: IRuntimeCallbacks) => ClientListener | undefined, clientId: number): void {
     if (g_globalListeners.size === 0) {
@@ -42,7 +62,12 @@ function dispatchClientEvent(select: (cbs: IRuntimeCallbacks) => ClientListener 
         const fn = select(entry.callbacks);
         if (fn !== undefined) {
             try {
-                fn(clientId);
+                const ret: unknown = fn(clientId);
+                if (isPromiseLike(ret)) {
+                    ret.then(undefined, () => {
+                        // 隔离异步监听器异常
+                    });
+                }
             } catch {
                 // 单个业务监听器抛错不影响其余监听器与主循环
             }
@@ -54,20 +79,63 @@ function dispatchEnvelopeEvent(
     select: (cbs: IRuntimeCallbacks) => MessageListener | undefined,
     clientId: number,
     envelope: IRuntimeEnvelope,
+    autoReplyError: boolean = false,
 ): void {
-    if (g_globalListeners.size === 0) {
-        return;
-    }
-    const snapshot = Array.from(g_globalListeners.values());
+    const shouldReplyError = autoReplyError && (envelope.ctrl & RuntimeEnvelopeCtrl.ExpectReply) !== 0 && envelope.id !== 0;
+    let handlerCount = 0;
+    let hasError = false;
+    let firstError: unknown;
+    const pendingPromises: Array<PromiseLike<unknown>> = [];
+    const snapshot = g_globalListeners.size > 0 ? Array.from(g_globalListeners.values()) : [];
     for (const entry of snapshot) {
         const fn = select(entry.callbacks);
         if (fn !== undefined) {
+            handlerCount++;
             try {
-                fn(clientId, envelope);
-            } catch {
-                // 单个业务监听器抛错不影响其余监听器与主循环
+                const ret: unknown = fn(clientId, envelope);
+                if (isPromiseLike(ret)) {
+                    pendingPromises.push(ret);
+                }
+            } catch (error) {
+                if (!hasError) {
+                    hasError = true;
+                    firstError = error;
+                }
             }
         }
+    }
+    if (shouldReplyError && handlerCount === 0) {
+        sendAutoReplyError(clientId, envelope, new Error("No handler registered"));
+        return;
+    }
+    if (shouldReplyError && hasError) {
+        sendAutoReplyError(clientId, envelope, firstError);
+        for (const p of pendingPromises) {
+            p.then(undefined, () => { });
+        }
+        return;
+    }
+    if (shouldReplyError && g_sharedBinding?.isInSyncWait() === true) {
+        for (const p of pendingPromises) {
+            p.then(undefined, () => { });
+        }
+        sendAutoReplyError(
+            clientId,
+            envelope,
+            new Error(
+                pendingPromises.length > 0
+                    ? "Async handler is not supported during synchronous reentrant wait; reply synchronously"
+                    : "Deferred reply is not supported during synchronous reentrant wait; reply synchronously",
+            ),
+        );
+        return;
+    }
+    for (const p of pendingPromises) {
+        p.then(undefined, (err) => {
+            if (shouldReplyError) {
+                sendAutoReplyError(clientId, envelope, err);
+            }
+        });
     }
 }
 
@@ -78,9 +146,9 @@ function ensureSharedBinding(): INativeRuntimeBinding {
     const binding = loadNativeRuntimeBinding();
     binding.onOpen((clientId) => dispatchClientEvent((c) => c.onOpen, clientId));
     binding.onClose((clientId) => dispatchClientEvent((c) => c.onClose, clientId));
-    binding.onTask((clientId, env) => dispatchEnvelopeEvent((c) => c.onTask, clientId, env));
-    binding.onStream((clientId, env) => dispatchEnvelopeEvent((c) => c.onStream, clientId, env));
-    binding.onEvent((clientId, env) => dispatchEnvelopeEvent((c) => c.onEvent, clientId, env));
+    binding.onTask((clientId, env) => dispatchEnvelopeEvent((c) => c.onTask, clientId, env, true));
+    binding.onStream((clientId, env) => dispatchEnvelopeEvent((c) => c.onStream, clientId, env, true));
+    binding.onEvent((clientId, env) => dispatchEnvelopeEvent((c) => c.onEvent, clientId, env, true));
     binding.onCancel((clientId, env) => dispatchEnvelopeEvent((c) => c.onCancel, clientId, env));
     binding.onReply((clientId, env) => dispatchEnvelopeEvent((c) => c.onReply, clientId, env));
     g_sharedBinding = binding;
@@ -89,7 +157,7 @@ function ensureSharedBinding(): INativeRuntimeBinding {
 
 /**
  * Node.js / Electron 侧 RapidLink 宿主服务端运行时封装。
- * 与 C / C++ (`runtime::RuntimeHost`) / C# (`RuntimeHost`) / Python (`RuntimeHost`) 共享一致心智模型。
+ * 与 C / C++ (`rapidlink::RuntimeHost`) / C# (`RuntimeHost`) / Python (`RuntimeHost`) 共享一致心智模型。
  */
 export class RuntimeHost {
     private ensureBinding(): INativeRuntimeBinding {
@@ -121,7 +189,22 @@ export class RuntimeHost {
         return this.ensureBinding().listHosts();
     }
 
-    /** 启动宿主服务端（循环探测绑定 12500..12529 首可用 WebSocket/HTTP 同端口服务并注册到本地文件锁宿主表） */
+    /** 查询指定客户端身份快照（onOpen 与 onClose 回调内均有效） */
+    clientInfo(clientId: number): IRuntimeClientInfo | null {
+        return this.ensureBinding().clientInfo(clientId);
+    }
+
+    /** 枚举当前所有在线已握手客户端身份列表 */
+    listClients(): Array<IRuntimeClientInfo> {
+        return this.ensureBinding().listClients();
+    }
+
+    /** 主动断开指定客户端连接并触发内部清理与 onClose 通知 */
+    closeClient(clientId: number): boolean {
+        return this.ensureBinding().closeClient(clientId);
+    }
+
+    /** 启动宿主服务端 */
     init(options?: IRuntimeInitOptions | null): boolean {
         return this.ensureBinding().init(options ?? null);
     }
@@ -143,14 +226,17 @@ export class RuntimeHost {
 
     /** 向指定客户端异步发送普通请求并等待回复（Promise 模式：失败、取消或断连时解析为 null） */
     taskAsync(options: IRuntimeTaskOptions): Promise<IRuntimeEnvelope | null>;
-    /** 向指定客户端异步发送普通请求并通过单次回调接收回复（回调模式：返回本地提交是否成功） */
     taskAsync(options: IRuntimeTaskOptions, callback: RuntimeAsyncCallback): boolean;
     taskAsync(options: IRuntimeTaskOptions, callback?: RuntimeAsyncCallback): Promise<IRuntimeEnvelope | null> | boolean {
         if (typeof callback === "function") {
-            return this.ensureBinding().taskAsync(options.clientId, options.flag, options.payload ?? null, callback);
+            const taskId = this.ensureBinding().taskAsync(options.clientId, options.flag, options.payload ?? null, callback);
+            if (taskId > 0 && typeof options.onTaskId === "function") {
+                options.onTaskId(taskId);
+            }
+            return taskId > 0;
         }
         return new Promise<IRuntimeEnvelope | null>((resolve) => {
-            const ok = this.ensureBinding().taskAsync(
+            const taskId = this.ensureBinding().taskAsync(
                 options.clientId,
                 options.flag,
                 options.payload ?? null,
@@ -158,7 +244,11 @@ export class RuntimeHost {
                     resolve(envelope);
                 },
             );
-            if (!ok) {
+            if (taskId > 0) {
+                if (typeof options.onTaskId === "function") {
+                    options.onTaskId(taskId);
+                }
+            } else {
                 resolve(null);
             }
         });
@@ -184,7 +274,6 @@ export class RuntimeHost {
 
     /** 向指定客户端异步发送流式帧并等待该帧回复（Promise 模式） */
     streamAsync(options: IRuntimeStreamOptions): Promise<IRuntimeEnvelope | null>;
-    /** 向指定客户端异步发送流式帧并通过单次回调接收回复（回调模式） */
     streamAsync(options: IRuntimeStreamOptions, callback: RuntimeAsyncCallback): boolean;
     streamAsync(options: IRuntimeStreamOptions, callback?: RuntimeAsyncCallback): Promise<IRuntimeEnvelope | null> | boolean {
         if (typeof callback === "function") {
@@ -238,7 +327,6 @@ export class RuntimeHost {
 
     /** 异步触发指定事件订阅并等待回复（Promise 模式） */
     eventAsync(options: IRuntimeEventOptions): Promise<IRuntimeEnvelope | null>;
-    /** 异步触发指定事件订阅并通过单次回调接收回复（回调模式） */
     eventAsync(options: IRuntimeEventOptions, callback: RuntimeAsyncCallback): boolean;
     eventAsync(options: IRuntimeEventOptions, callback?: RuntimeAsyncCallback): Promise<IRuntimeEnvelope | null> | boolean {
         if (typeof callback === "function") {
@@ -295,12 +383,23 @@ export class RuntimeHost {
         );
     }
 
+    /** 以 ERROR 控制位向指定客户端发送错误回复 */
+    replyError(options: IRuntimeReplyOptions): boolean {
+        return this.ensureBinding().replyError(
+            options.clientId,
+            options.taskId,
+            options.payload ?? null,
+            options.seq ?? 0,
+        );
+    }
+
     /** 向指定客户端发送取消帧（CANCEL） */
     cancel(options: IRuntimeCancelOptions): boolean {
         return this.ensureBinding().cancel(
             options.clientId,
             options.taskId,
             options.payload ?? null,
+            options.seq ?? 0,
         );
     }
 
@@ -368,7 +467,7 @@ export class RuntimeHost {
         return typeof listener === "function" ? this.on({ onCancel: listener }) : 0;
     }
 
-    /** 监听未被 sync/async 消费的兜底回复 */
+    /** 监听未指定专属回调的有效回复，已取消、重复或未匹配的回复会被丢弃 */
     onReply(listener: MessageListener): number {
         return typeof listener === "function" ? this.on({ onReply: listener }) : 0;
     }
@@ -376,4 +475,3 @@ export class RuntimeHost {
 
 /** 默认运行时宿主实例 */
 export const runtimeHost: RuntimeHost = new RuntimeHost();
-export const runtime: RuntimeHost = runtimeHost;

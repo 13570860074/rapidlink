@@ -14,6 +14,11 @@
         }                                                                         \
     } while (0)
 
+// 用独立的数值校验线格式，防止编解码双方同时改错仍能往返。
+static_assert(ENVELOPE_MESSAGE_EVENT == 4 && ENVELOPE_MESSAGE_CANCEL == 5, "V1 message types changed");
+static_assert(ENVELOPE_CTRL_ERROR == 0x0004 && ENVELOPE_CTRL_SYNC == 0x0008 &&
+              ENVELOPE_CTRL_EXPECT_REPLY == 0x0010, "V1 control bits changed");
+
 int main()
 {
     const uint8_t payload[] = {0xaa, 0xbb, 0xcc};
@@ -35,6 +40,7 @@ int main()
     CHECK(envelope_header_size(0U) == 32U);
     CHECK(envelope_header_size(99U) == 0U);
     CHECK(written == headerSize + sizeof(payload));
+    CHECK(encoded[4] == 1 && encoded[5] == 0 && encoded[6] == 0x10 && encoded[7] == 0);
     CHECK(envelope_payload_version(encoded, written) == input.version);
     CHECK(envelope_payload_type(encoded, written) == input.type);
     CHECK(envelope_payload_ctrl(encoded, written) == input.ctrl);
@@ -99,6 +105,9 @@ int main()
     cancel.id = 7ULL;
     reusedLen = written;
     CHECK(envelope_encode(&cancel, encoded, &reusedLen) == ENVELOPE_TRUE);
+    CHECK(encoded[4] == 5 && encoded[6] == 0);
+    CHECK(envelope_decode(encoded, reusedLen, &output) == ENVELOPE_TRUE);
+    CHECK(output.type == ENVELOPE_MESSAGE_CANCEL && output.id == cancel.id);
 
     // 非法组合应被拒绝
     uint8_t header[32] = {};
@@ -120,13 +129,77 @@ int main()
     CHECK(envelope_encode(&bad, badBuf, &badLen) == ENVELOPE_FALSE);
     CHECK(envelope_encode_header(&bad, header, sizeof(header)) == 0U);
 
+    // RESPONSE + ENVELOPE_CTRL_ERROR 应允许编解码
+    envelope_t errReply = {};
+    errReply.version = envelope_proto_version();
+    errReply.type = ENVELOPE_MESSAGE_RESPONSE;
+    errReply.ctrl = ENVELOPE_CTRL_ERROR;
+    errReply.id = input.id;
+    errReply.seq = streamOpen.seq;
+    errReply.flag = input.flag;
+    errReply.payload = payload;
+    errReply.payloadLen = sizeof(payload);
+    reusedLen = written;
+    CHECK(envelope_encode(&errReply, encoded, &reusedLen) == ENVELOPE_TRUE);
+    CHECK(envelope_decode(encoded, reusedLen, &output) == ENVELOPE_TRUE);
+    CHECK(output.type == ENVELOPE_MESSAGE_RESPONSE);
+    CHECK(output.ctrl == ENVELOPE_CTRL_ERROR);
+    CHECK(encoded[4] == 2 && encoded[6] == 0x04);
+    CHECK(output.id == errReply.id);
+    CHECK(output.seq == errReply.seq);
+    CHECK(envelope_payload_ctrl(encoded, reusedLen) == ENVELOPE_CTRL_ERROR);
+
+    // Sync 仅用于要求回复的请求、流和事件。编解码都校验，头长不变。
+    const envelope_t requests[] = {input, streamOpen, eventFrame};
+    for (auto frame : requests)
+    {
+        frame.ctrl |= ENVELOPE_CTRL_EXPECT_REPLY | ENVELOPE_CTRL_SYNC;
+        CHECK(envelope_encode_header(&frame, header, sizeof(header)) == 32U);
+        CHECK(envelope_encode(&frame, encoded, &reusedLen) == ENVELOPE_TRUE);
+        CHECK(envelope_decode(encoded, reusedLen, &output) == ENVELOPE_TRUE);
+        CHECK(output.ctrl == frame.ctrl);
+        if (frame.type == ENVELOPE_MESSAGE_EVENT)
+        {
+            CHECK(encoded[4] == 4 && encoded[6] == 0x19); // Open | Sync | ExpectReply
+        }
+        encoded[6] &= ~ENVELOPE_CTRL_EXPECT_REPLY;
+        CHECK(envelope_decode(encoded, reusedLen, &output) == ENVELOPE_FALSE);
+        frame.ctrl &= ~ENVELOPE_CTRL_EXPECT_REPLY;
+        CHECK(envelope_encode_header(&frame, header, sizeof(header)) == 0U);
+    }
+    bad = errReply;
+    bad.ctrl = ENVELOPE_CTRL_EXPECT_REPLY | ENVELOPE_CTRL_SYNC;
+    CHECK(envelope_encode_header(&bad, header, sizeof(header)) == 0U);
+    bad.type = ENVELOPE_MESSAGE_CANCEL;
+    CHECK(envelope_encode_header(&bad, header, sizeof(header)) == 0U);
+
     bad = input;
     bad.ctrl = ENVELOPE_CTRL_OPEN; // REQUEST 不允许 OPEN
     CHECK(envelope_encode(&bad, badBuf, &badLen) == ENVELOPE_FALSE);
     CHECK(envelope_encode_header(&bad, header, sizeof(header)) == 0U);
 
     bad = input;
-    bad.ctrl = 0x0008U; // 未定义控制位（原 EVENT 位已移除）
+    bad.ctrl = ENVELOPE_CTRL_ERROR; // REQUEST 不允许 ERROR
+    CHECK(envelope_encode(&bad, badBuf, &badLen) == ENVELOPE_FALSE);
+    CHECK(envelope_encode_header(&bad, header, sizeof(header)) == 0U);
+
+    bad = streamOpen;
+    bad.ctrl = ENVELOPE_CTRL_ERROR; // STREAM 不允许 ERROR
+    CHECK(envelope_encode(&bad, badBuf, &badLen) == ENVELOPE_FALSE);
+    CHECK(envelope_encode_header(&bad, header, sizeof(header)) == 0U);
+
+    bad = eventFrame;
+    bad.ctrl = ENVELOPE_CTRL_ERROR; // EVENT 不允许 ERROR
+    CHECK(envelope_encode(&bad, badBuf, &badLen) == ENVELOPE_FALSE);
+    CHECK(envelope_encode_header(&bad, header, sizeof(header)) == 0U);
+
+    bad = cancel;
+    bad.ctrl = ENVELOPE_CTRL_ERROR; // CANCEL 不允许 ERROR
+    CHECK(envelope_encode(&bad, badBuf, &badLen) == ENVELOPE_FALSE);
+    CHECK(envelope_encode_header(&bad, header, sizeof(header)) == 0U);
+
+    bad = input;
+    bad.ctrl = 0x0020U; // 未定义控制位
     CHECK(envelope_encode(&bad, badBuf, &badLen) == ENVELOPE_FALSE);
     CHECK(envelope_encode_header(&bad, header, sizeof(header)) == 0U);
 

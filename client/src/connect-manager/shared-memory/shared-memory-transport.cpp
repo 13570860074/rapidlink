@@ -32,7 +32,6 @@ bool SharedMemoryTransport::open(const std::string &channelName, uint32_t envelo
 	{
 		return false;
 	}
-	this->m_envelopeVersion = envelopeVersion;
 	this->m_headerSize = headerSize;
 	this->m_recvBuffer.clear();
 	this->m_recvOffset = 0U;
@@ -41,11 +40,12 @@ bool SharedMemoryTransport::open(const std::string &channelName, uint32_t envelo
 	return true;
 }
 
-bool SharedMemoryTransport::sendChunkBlocking(const uint8_t *data, uint32_t len, const std::chrono::steady_clock::time_point &deadline)
+bool SharedMemoryTransport::sendChunkBlocking(const uint8_t *data, uint32_t len)
 {
 	uint32_t spinCount = 0U;
 	while (this->m_open.load(std::memory_order_acquire) &&
-		   !this->m_cancelled.load(std::memory_order_acquire))
+		   !this->m_cancelled.load(std::memory_order_acquire) &&
+		   !(this->m_abort && this->m_abort->load(std::memory_order_acquire)))
 	{
 		if (this->m_client == nullptr || !this->m_client->isOpen())
 		{
@@ -54,10 +54,6 @@ bool SharedMemoryTransport::sendChunkBlocking(const uint8_t *data, uint32_t len,
 		if (this->m_client->sendBinaryMsg(data, len))
 		{
 			return true;
-		}
-		if (std::chrono::steady_clock::now() >= deadline)
-		{
-			return false;
 		}
 		/** 活跃消费场景先短促 yield 避免 1ms 睡眠惩罚，持续繁忙再休眠 */
 		if (spinCount < kSpinYieldCount)
@@ -75,7 +71,7 @@ bool SharedMemoryTransport::sendChunkBlocking(const uint8_t *data, uint32_t len,
 
 bool SharedMemoryTransport::send(const uint8_t *data, uint32_t len)
 {
-	if (data == nullptr || len == 0U || this->m_client == nullptr)
+	if (data == nullptr || len == 0U || len > kMaxMessageBytes || this->m_client == nullptr)
 	{
 		return false;
 	}
@@ -84,6 +80,7 @@ bool SharedMemoryTransport::send(const uint8_t *data, uint32_t len)
 	if (len <= kMaxChunkBytes &&
 		this->m_open.load(std::memory_order_acquire) &&
 		!this->m_cancelled.load(std::memory_order_acquire) &&
+		!(this->m_abort && this->m_abort->load(std::memory_order_acquire)) &&
 		this->m_client->isOpen() &&
 		this->m_client->sendBinaryMsg(data, len))
 	{
@@ -93,26 +90,19 @@ bool SharedMemoryTransport::send(const uint8_t *data, uint32_t len)
 	std::lock_guard<std::mutex> lock(this->m_sendMutex);
 	if (!this->m_open.load(std::memory_order_acquire) ||
 		this->m_cancelled.load(std::memory_order_acquire) ||
+		(this->m_abort && this->m_abort->load(std::memory_order_acquire)) ||
 		!this->m_client->isOpen())
 	{
 		return false;
 	}
 
-	/** 槽位繁忙或超单槽容量（> 1 MiB）：按单槽上限分片阻塞发送，总超时 2 秒 */
-	const auto deadline = std::chrono::steady_clock::now() + kBlockingSendTimeout;
+	/** 槽位繁忙或超单槽容量（> 1 MiB）：按单槽上限分片阻塞发送，直至完成或对端断开/取消 */
 	uint32_t offset = 0U;
 	while (offset < len)
 	{
 		const uint32_t chunkLen = std::min(kMaxChunkBytes, len - offset);
-		if (!this->sendChunkBlocking(data + offset, chunkLen, deadline))
+		if (!this->sendChunkBlocking(data + offset, chunkLen))
 		{
-			/** 已发出部分分片后中断，关闭通道避免服务端字节流错位 */
-			if (offset > 0U)
-			{
-				this->m_cancelled.store(true, std::memory_order_release);
-				this->m_open.store(false, std::memory_order_release);
-				this->m_client->close();
-			}
 			return false;
 		}
 		offset += chunkLen;
@@ -258,15 +248,6 @@ SharedMemoryTransport::PollResult SharedMemoryTransport::pollOne(
 		}
 	}
 	return PollResult::Empty;
-}
-
-bool SharedMemoryTransport::hasReadableData() const
-{
-	if (!this->m_open.load(std::memory_order_acquire) || this->m_client == nullptr)
-	{
-		return false;
-	}
-	return (this->m_recvOffset < this->m_recvBuffer.size()) || this->m_client->hasReadableData();
 }
 
 bool SharedMemoryTransport::hasReadableSlot() const

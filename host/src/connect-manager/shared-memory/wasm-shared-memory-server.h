@@ -6,7 +6,7 @@
 #include "shared-memory-server.h"
 #include <cstdint>
 
-namespace runtime
+namespace rapidlink
 {
 
 	/**
@@ -17,12 +17,12 @@ namespace runtime
 	 *   [0] magic (0x52504C57 "RPLW")
 	 *   [1] version (1)
 	 *   [2] maxClients (1..32)
-	 *   [3] chunkCapacity (<= FSharedMemoryServer::kChunkCapacity)
+	 *   [3] chunkCapacity (<= kSharedMemoryChunkBytes)
 	 *   [4] wakeSeq (全局唤醒计数，Worker 在此 Atomics.wait)
 	 *   [5] wakeWaiting (0=活跃, 1=休眠门控)
 	 *   [6] hostClosed (0=运行中, 1=宿主已关闭)
 	 *   [7] replyWakeSeq (全局回复/槽位释放计数，主线程 Atomics.waitAsync)
-	 *   [8] reserved
+	 *   [8] lastClientId (客户端跨 Worker 原子分配，高水位)
 	 *   [9] virtualPort (宿主分配的虚拟端口，如 100001)
 	 * - Per-Client Slot[slotIdx]:
 	 *   slotCtrl (32 bytes, 8 x Int32):
@@ -69,8 +69,8 @@ namespace runtime
 		/** 读取指定槽位关联的 clientId */
 		static uint32_t slotClientId(uint32_t slotIndex);
 
-		/** 更新指定槽位状态（附带唤醒通知） */
-		static void setSlotState(uint32_t slotIndex, uint32_t state);
+		/** 仅在槽位仍属于当前连接且处于 Connecting 时切换到 Open */
+		static bool tryOpenSlot(uint32_t slotIndex, uint32_t clientId);
 
 		/** 清理槽位为 Free 并重置序列位 */
 		static void resetSlotToFree(uint32_t slotIndex);
@@ -92,7 +92,7 @@ namespace runtime
 		FWasmSharedMemoryServer(const FWasmSharedMemoryServer &) = delete;
 		FWasmSharedMemoryServer &operator=(const FWasmSharedMemoryServer &) = delete;
 
-		bool listen(const uint32_t &client) override;
+		bool listen(const uint32_t &clientId) override;
 		bool poll() override;
 		bool hasReadableData() const override;
 		void setRequestWaiting(bool /*waiting*/) override {}
@@ -100,16 +100,17 @@ namespace runtime
 		void wakeRequestWaiter() override {}
 		bool isOpen() const override;
 		void close() override;
-		bool sendBinaryMsg(const uint8_t *data, uint32_t len) override;
+		bool sendBinaryParts(const uint8_t *head, uint32_t headLen, const uint8_t *body, uint32_t bodyLen) override;
 		uint32_t maxChunkBytes() const override;
 		bool waitForReplyWritable(uint32_t timeoutMs) override;
 
 	private:
 		uint32_t m_slotIndex;
+		uint32_t m_clientId = 0U;
 		uint32_t m_chunkCapacity;
 		bool m_open;
 	};
-} // namespace runtime
+} // namespace rapidlink
 
 #endif
 #endif

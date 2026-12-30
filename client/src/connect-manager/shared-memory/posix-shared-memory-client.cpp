@@ -11,17 +11,6 @@
 
 namespace
 {
-	/** 单个双向传输槽位布局（128B 缓存行对齐 + 16B 数据对齐，与 runtime 服务端严格一致） */
-	struct alignas(SharedMemoryClient::kCacheLineBytes) ChunkSlot
-	{
-		/** 0 = 槽位可写；1 = 数据已发布，读取方消费后清零 */
-		volatile uint32_t sequence;
-		/** 本次写入的有效字节数 */
-		uint32_t size;
-		/** 原始字节块缓冲区（16 字节对齐，与 runtime 侧 FChunkSlot::data 严格一致） */
-		alignas(16) uint8_t data[SharedMemoryClient::kChunkCapacity];
-	};
-
 	inline uint32_t loadSequence(const volatile uint32_t &sequence)
 	{
 		return __atomic_load_n(&sequence, __ATOMIC_ACQUIRE);
@@ -32,19 +21,6 @@ namespace
 		__atomic_store_n(&sequence, value, __ATOMIC_RELEASE);
 	}
 }
-
-/** 双向共享内存总布局：须与 runtime 侧 FSharedMemory 字节级一致（各自独占 128B 缓存行防伪共享） */
-struct alignas(SharedMemoryClient::kCacheLineBytes) PosixSharedMemoryClient::SharedMemory
-{
-	alignas(SharedMemoryClient::kCacheLineBytes) ChunkSlot request;
-	alignas(SharedMemoryClient::kCacheLineBytes) ChunkSlot reply;
-	/** 0 = 服务端活跃自旋（零系统调用），1 = 服务端休眠（按需 sem_post 唤醒） */
-	alignas(SharedMemoryClient::kCacheLineBytes) volatile uint32_t requestWaiting;
-	/** 0 = 客户端活跃（服务端零系统调用），1 = 客户端休眠（服务端按需 sem_post 唤醒） */
-	alignas(SharedMemoryClient::kCacheLineBytes) volatile uint32_t replyWaiting;
-};
-static_assert(offsetof(ChunkSlot, data) == 16U, "ChunkSlot::data must be 16-byte aligned");
-static_assert(sizeof(ChunkSlot) % SharedMemoryClient::kCacheLineBytes == 0U, "ChunkSlot size must align to cache line");
 
 PosixSharedMemoryClient::PosixSharedMemoryClient()
 	: m_fd(-1), m_reqSem(SEM_FAILED), m_replySem(SEM_FAILED), m_memory(nullptr)
@@ -87,18 +63,25 @@ bool PosixSharedMemoryClient::open(const std::string &channelName)
 	}
 
 	SharedMemory *memory = static_cast<SharedMemory *>(mapped);
-	if (loadSequence(memory->request.sequence) > 1U || loadSequence(memory->reply.sequence) > 1U)
+	if (loadSequence(memory->request.sequence) > 1U || loadSequence(memory->reply.sequence) > rapidlink::shm::kReplyNotifyOnRelease)
 	{
 		::munmap(memory, sizeof(SharedMemory));
 		this->close();
 		return false;
 	}
 
-	/** 打开服务端创建的跨进程请求/回复唤醒信号量（不存在时优雅降级为空） */
-	const std::string reqSemName = channelName + ".r";
+	/** 打开服务端创建的请求和回复信号量。任一不可用时退回 WebSocket。 */
+	const std::string reqSemName = channelName + rapidlink::shm::kRequestSuffix;
 	this->m_reqSem = ::sem_open(reqSemName.c_str(), 0);
-	const std::string replySemName = channelName + ".w";
+	const std::string replySemName = channelName + rapidlink::shm::kReplySuffix;
 	this->m_replySem = ::sem_open(replySemName.c_str(), 0);
+
+	if (this->m_reqSem == SEM_FAILED || this->m_replySem == SEM_FAILED)
+	{
+		::munmap(memory, sizeof(SharedMemory));
+		this->close();
+		return false;
+	}
 
 	this->m_faulted.store(false, std::memory_order_release);
 	this->m_memory.store(memory, std::memory_order_release);
@@ -147,7 +130,12 @@ void PosixSharedMemoryClient::setReplyWaiting(bool waiting)
 	SharedMemory *memory = this->m_memory.load(std::memory_order_acquire);
 	if (memory != nullptr)
 	{
-		__atomic_store_n(&memory->replyWaiting, waiting ? 1U : 0U, __ATOMIC_SEQ_CST);
+		storeSequence(memory->replyWaiting, waiting ? 1U : 0U);
+		if (waiting)
+		{
+			/** 先发布休眠标志，再复查回复槽。与宿主发布回复后检查标志的屏障配对。 */
+			__atomic_thread_fence(__ATOMIC_SEQ_CST);
+		}
 	}
 }
 
@@ -178,11 +166,11 @@ void PosixSharedMemoryClient::wakeReplyWaiter()
 bool PosixSharedMemoryClient::sendBinaryMsg(const uint8_t *data, uint32_t len)
 {
 	SharedMemory *memory = this->m_memory.load(std::memory_order_acquire);
-	if (memory == nullptr || data == nullptr || len == 0U || len > kChunkCapacity)
+	if (memory == nullptr || data == nullptr || len == 0U || len > rapidlink::kSharedMemoryChunkBytes)
 	{
 		return false;
 	}
-	ChunkSlot &slot = memory->request;
+	auto &slot = memory->request;
 	if (loadSequence(slot.sequence) != 0U)
 	{
 		return false;
@@ -218,13 +206,13 @@ bool PosixSharedMemoryClient::peekReplySlot(const uint8_t *&data, uint32_t &len)
 	{
 		return false;
 	}
-	ChunkSlot &slot = memory->reply;
+	auto &slot = memory->reply;
 	if (loadSequence(slot.sequence) == 0U)
 	{
 		return false;
 	}
 	const uint32_t slotLen = slot.size;
-	if (slotLen == 0U || slotLen > kChunkCapacity)
+	if (slotLen == 0U || slotLen > rapidlink::kSharedMemoryChunkBytes)
 	{
 		storeSequence(slot.sequence, 0U);
 		this->markFaulted();
@@ -238,9 +226,10 @@ bool PosixSharedMemoryClient::peekReplySlot(const uint8_t *&data, uint32_t &len)
 void PosixSharedMemoryClient::releaseReplySlot()
 {
 	SharedMemory *memory = this->m_memory.load(std::memory_order_acquire);
-	if (memory != nullptr)
+	/** 清零和取出唤醒标记一次完成。普通回复释放时不触发内核事件。 */
+	if (memory != nullptr && __atomic_exchange_n(&memory->reply.sequence, 0U, __ATOMIC_RELEASE) == rapidlink::shm::kReplyNotifyOnRelease)
 	{
-		storeSequence(memory->reply.sequence, 0U);
+		::sem_post(this->m_reqSem);
 	}
 }
 

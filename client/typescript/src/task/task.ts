@@ -1,10 +1,10 @@
-/**
- * 客户端内部控制任务基类（与 C++ `task-manager/task.h` 镜像对称）：
- * 每个核心协议任务独立为一个派生类，位于 `task/core/`，载荷统一采用标准 UTF-8 JSON 对象。
- */
+import { encodeBase64Bytes } from "@/utils/base64";
+import type { IClientHandshakeIdentity } from "@/types/host";
+
+/** 控制帧使用的 JSON 协议标识、版本及元数据上限。 */
 export const CONTROL_PROTOCOL_NAME = "rapidlink";
 export const CONTROL_WIRE_VERSION = 1;
-export const MAX_CONTROL_HOST_DATA_BYTES = 256 * 1024;
+export const MAX_CONTROL_METADATA_BYTES = 256 * 1024;
 
 const g_textEncoder = new TextEncoder();
 const g_textDecoder = new TextDecoder("utf-8", { fatal: true });
@@ -17,13 +17,10 @@ export abstract class Task {
         return g_textEncoder.encode(JSON.stringify(value));
     }
 
-    /** 解析标准 UTF-8 JSON 对象载荷（allowEmpty=true 时允许 0 字节视为空对象） */
-    static parseJsonObject(
-        data?: Uint8Array | null,
-        allowEmpty: boolean = false,
-    ): Record<string, unknown> | null {
+    /** 解析标准 UTF-8 JSON 对象载荷。 */
+    static parseJsonObject(data?: Uint8Array | null): Record<string, unknown> | null {
         if (!data || data.byteLength === 0) {
-            return allowEmpty ? {} : null;
+            return null;
         }
         try {
             const text = g_textDecoder.decode(data);
@@ -42,26 +39,28 @@ export abstract class Task {
         return g_textEncoder.encode("{}");
     }
 
-    /** 编码客户端握手标准 JSON 载荷 {"protocol":"rapidlink","version":1} */
-    static encodeHandshakePayload(): Uint8Array {
-        return Task.encodeJson({
+    /** 编码客户端握手标准 JSON 载荷（可选附带 processId / metadata） */
+    static encodeHandshakePayload(identity?: IClientHandshakeIdentity): Uint8Array {
+        const body: Record<string, unknown> = {
             protocol: CONTROL_PROTOCOL_NAME,
             version: CONTROL_WIRE_VERSION,
-        });
+            syncFlag: true,
+        };
+        if (identity !== undefined) {
+            if (typeof identity.processId === "number" && identity.processId > 0) {
+                body.processId = identity.processId >>> 0;
+            }
+            if (identity.metadata !== undefined && identity.metadata.byteLength > 0 && identity.metadata.byteLength <= MAX_CONTROL_METADATA_BYTES) {
+                body.metadata = encodeBase64Bytes(identity.metadata);
+                body.metadataEncoding = "base64";
+            }
+        }
+        return Task.encodeJson(body);
     }
 
-    /** 校验客户端握手或空请求标准 JSON 载荷 */
+    /** 校验客户端握手的协议标识和控制协议版本。 */
     static validateHandshakePayload(data?: Uint8Array | null): boolean {
-        const obj = Task.parseJsonObject(data, false);
-        if (obj === null) {
-            return false;
-        }
-        if (obj.protocol !== undefined && obj.protocol !== CONTROL_PROTOCOL_NAME) {
-            return false;
-        }
-        return true;
+        const obj = Task.parseJsonObject(data);
+        return obj?.protocol === CONTROL_PROTOCOL_NAME && obj.version === CONTROL_WIRE_VERSION;
     }
 }
-
-export const encodeControlPing = Task.encodeHandshakePayload;
-export const parseControlPing = Task.validateHandshakePayload;

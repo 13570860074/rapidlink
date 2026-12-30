@@ -17,15 +17,6 @@
 class SharedMemoryClient
 {
 public:
-	/** 跨进程共享内存缓存行对齐字节数（与 runtime 服务端严格一致，防伪共享） */
-	static constexpr size_t kCacheLineBytes = 128U;
-
-	/** 单个请求/回复槽位的最大负载字节数（须与 runtime 服务端严格一致） */
-	static constexpr uint32_t kChunkCapacity = 1024U * 1024U;
-
-	/** 接收方向允许重组的最大单条消息字节数（兼容 > 1 MiB 分片，同时防异常包头耗尽内存） */
-	static constexpr uint32_t kMaxMessageBytes = 64U * 1024U * 1024U;
-
 	virtual ~SharedMemoryClient() = default;
 
 	/** 按 WebSocket 握手提供的名称打开 runtime 创建的共享内存映射 */
@@ -49,7 +40,7 @@ public:
 	/** 主动唤醒阻塞在 waitForReply() 的线程（用于关闭通道时安全退出） */
 	virtual void wakeReplyWaiter() = 0;
 
-	/** 非阻塞向请求槽写入单个分片（len <= kChunkCapacity）；槽位忙时返回 false */
+	/** 非阻塞向请求槽写入单个分片（len <= kSharedMemoryChunkBytes）；槽位忙时返回 false */
 	virtual bool sendBinaryMsg(const uint8_t *data, uint32_t len) = 0;
 
 	/** 非阻塞读取并归还一个回复槽位（写入 chunk，复用其已有容量） */

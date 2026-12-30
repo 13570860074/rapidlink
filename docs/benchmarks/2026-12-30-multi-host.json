@@ -1,0 +1,399 @@
+{
+  "platform": "darwin",
+  "arch": "arm64",
+  "node": "v24.22.1",
+  "connections": [
+    {
+      "type": "acad2024",
+      "pid": 15845,
+      "port": 12501,
+      "clientId": 1,
+      "fastAtBind": true
+    },
+    {
+      "type": "acad2024",
+      "pid": 15846,
+      "port": 12503,
+      "clientId": 2,
+      "fastAtBind": true
+    },
+    {
+      "type": "acad2026",
+      "pid": 15847,
+      "port": 12500,
+      "clientId": 3,
+      "fastAtBind": true
+    },
+    {
+      "type": "revit",
+      "pid": 15848,
+      "port": 12502,
+      "clientId": 4,
+      "fastAtBind": true
+    }
+  ],
+  "traffic": {
+    "sync": 4000,
+    "async": 4000,
+    "nestedABCDtoA": 100
+  },
+  "borrowed": {
+    "copy": [
+      0,
+      42
+    ],
+    "firstAfterSecond": [
+      1,
+      43
+    ],
+    "second": [
+      1,
+      43
+    ]
+  },
+  "idle": {
+    "baseline": {
+      "data": [
+        1
+      ]
+    },
+    "trace": [
+      [
+        "await",
+        1,
+        false
+      ],
+      [
+        "lateReply",
+        1,
+        true
+      ]
+    ]
+  },
+  "sendAsync": {
+    "rounds": 120,
+    "ms": 20,
+    "waitingAtEntry": 0,
+    "handledBeforeA": 120,
+    "errors": 0,
+    "lateRepliesRejected": 0,
+    "syncReentry": 0,
+    "asyncReentry": 0,
+    "noticeReentry": 0,
+    "firstRound": {
+      "awaited": {
+        "data": [
+          1
+        ]
+      },
+      "immediate": {
+        "data": [
+          2
+        ]
+      },
+      "notice": {
+        "data": [
+          3
+        ]
+      },
+      "deferred": {
+        "data": [
+          2
+        ]
+      },
+      "trace": [
+        [
+          "await",
+          1,
+          false
+        ],
+        [
+          "lateReply",
+          1,
+          true
+        ],
+        [
+          "notice",
+          3,
+          false
+        ],
+        [
+          "sync",
+          3,
+          false
+        ],
+        [
+          "async",
+          2,
+          false
+        ],
+        [
+          "lateReply",
+          2,
+          true
+        ],
+        [
+          "sync",
+          2,
+          false
+        ],
+        [
+          "return",
+          0,
+          0
+        ]
+      ]
+    }
+  },
+  "sendSync": {
+    "rounds": 120,
+    "ms": 20,
+    "waitingAtEntry": 120,
+    "handledBeforeA": 120,
+    "errors": 120,
+    "lateRepliesRejected": 120,
+    "syncReentry": 240,
+    "asyncReentry": 0,
+    "noticeReentry": 120,
+    "firstRound": {
+      "awaited": {
+        "error": "Error: Async handler is not supported during synchronous reentrant wait; reply synchronously"
+      },
+      "immediate": {
+        "data": [
+          2
+        ]
+      },
+      "notice": {
+        "data": [
+          3
+        ]
+      },
+      "deferred": {
+        "data": [
+          2
+        ]
+      },
+      "trace": [
+        [
+          "notice",
+          3,
+          true
+        ],
+        [
+          "await",
+          1,
+          true
+        ],
+        [
+          "sync",
+          2,
+          true
+        ],
+        [
+          "sync",
+          3,
+          true
+        ],
+        [
+          "return",
+          0,
+          0
+        ],
+        [
+          "lateReply",
+          1,
+          false
+        ],
+        [
+          "async",
+          2,
+          false
+        ],
+        [
+          "lateReply",
+          2,
+          true
+        ]
+      ]
+    }
+  },
+  "disconnects": [
+    {
+      "victim": 1,
+      "results": [
+        0,
+        null,
+        2,
+        3
+      ],
+      "trace": [
+        [
+          "return",
+          0,
+          0
+        ],
+        [
+          "close",
+          1,
+          false
+        ]
+      ],
+      "next": {
+        "type": "acad2024",
+        "pid": 15855,
+        "port": 12503,
+        "clientId": 5,
+        "fastAtBind": true
+      }
+    },
+    {
+      "victim": 0,
+      "results": [
+        null,
+        1,
+        2,
+        3
+      ],
+      "trace": [
+        [
+          "return",
+          0,
+          null
+        ],
+        [
+          "close",
+          0,
+          false
+        ]
+      ],
+      "next": {
+        "type": "acad2024",
+        "pid": 15856,
+        "port": 12501,
+        "clientId": 6,
+        "fastAtBind": true
+      }
+    }
+  ],
+  "firstCalls": {
+    "parallel": {
+      "rounds": 1000,
+      "attempts": 4000,
+      "bindFailed": 0,
+      "notFastAtBind": 22,
+      "nullWhenFast": 1,
+      "nullWhenSlow": 7,
+      "retryOk": 8
+    },
+    "serial": {
+      "rounds": 1000,
+      "attempts": 4000,
+      "bindFailed": 0,
+      "notFastAtBind": 0,
+      "nullWhenFast": 0,
+      "nullWhenSlow": 0,
+      "retryOk": 0
+    }
+  },
+  "additionalObservations": {
+    "diagnosticBuild": {
+      "method": "临时 Client 在 TaskManager::sendFrame 因 wire.version 为 0 退回时检查同一 clientId 的 kHostOpen 是否仍在队列中，并与 JS 收到 null 的连接逐一核对。",
+      "firstCalls": {
+        "parallel": {
+          "rounds": 750,
+          "attempts": 3000,
+          "bindFailed": 0,
+          "notFastAtBind": 7,
+          "nullWhenFast": 5,
+          "nullWhenSlow": 7,
+          "retryOk": 12
+        },
+        "serial": {
+          "rounds": 750,
+          "attempts": 3000,
+          "bindFailed": 0,
+          "notFastAtBind": 0,
+          "nullWhenFast": 0,
+          "nullWhenSlow": 0,
+          "retryOk": 0
+        }
+      },
+      "log": [
+        "version=0 id=332 open_in_queue=1",
+        "null id=332 fast=false",
+        "version=0 id=920 open_in_queue=1",
+        "null id=920 fast=false",
+        "version=0 id=1017 open_in_queue=1",
+        "null id=1017 fast=true",
+        "version=0 id=1018 open_in_queue=1",
+        "null id=1018 fast=true",
+        "version=0 id=1148 open_in_queue=1",
+        "null id=1148 fast=true",
+        "version=0 id=1238 open_in_queue=1",
+        "null id=1238 fast=false",
+        "version=0 id=1466 open_in_queue=1",
+        "null id=1466 fast=false",
+        "version=0 id=2235 open_in_queue=1",
+        "null id=2235 fast=false",
+        "version=0 id=2237 open_in_queue=1",
+        "null id=2237 fast=false",
+        "version=0 id=2640 open_in_queue=1",
+        "null id=2640 fast=true",
+        "version=0 id=2641 open_in_queue=1",
+        "null id=2641 fast=true",
+        "version=0 id=2949 open_in_queue=1",
+        "null id=2949 fast=false"
+      ],
+      "afterPromiseAll": {
+        "method": "另一组等四个 connectChannelAsync 全部完成后，再立即分发四个 sendAsync。",
+        "stats": {
+          "n": 750,
+          "mode": "async",
+          "serial": false,
+          "attempts": 3000,
+          "failed": 0,
+          "wrongHost": 0,
+          "notFast": 2,
+          "nullWhenFast": 0,
+          "nullWhenSlow": 2,
+          "rejected": 0,
+          "badPayload": 0,
+          "stillNotFast": 0,
+          "retryFailure": 0
+        },
+        "log": [
+          "version=0 id=218 open_in_queue=1",
+          "version=0 id=219 open_in_queue=1",
+          "null id=218 fast=false",
+          "null id=219 fast=false"
+        ]
+      }
+    },
+    "separateBurst": {
+      "method": "不间隔地连续建连五组，每组 4000 次。前四组并行建连，最后一组串行建连。末组大量建连失败，冷却后独立复测未复现，原因未确认。",
+      "bindFailedByGroup": [
+        0,
+        0,
+        0,
+        0,
+        3730
+      ],
+      "isolatedSerialRetest": {
+        "n": 1000,
+        "mode": "fast",
+        "serial": true,
+        "attempts": 4000,
+        "failed": 0,
+        "wrongHost": 0,
+        "notFast": 0,
+        "nullWhenFast": 0,
+        "nullWhenSlow": 0,
+        "rejected": 0,
+        "badPayload": 0,
+        "stillNotFast": 0,
+        "retryFailure": 0
+      }
+    }
+  }
+}

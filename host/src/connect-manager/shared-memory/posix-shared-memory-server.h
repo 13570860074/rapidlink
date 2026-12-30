@@ -4,10 +4,11 @@
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
 
 #include "shared-memory-server.h"
+#include "shared-memory/native-layout.h"
 #include <atomic>
 #include <semaphore.h>
 
-namespace runtime
+namespace rapidlink
 {
 
 	/** POSIX 共享内存服务端（macOS / Linux 共用）：shm_open + mmap 双向单槽 + 命名信号量按需唤醒 */
@@ -32,6 +33,9 @@ namespace runtime
 		/** 阻塞等待客户端跨进程信号量唤醒 */
 		bool waitForRequest() override;
 
+		/** 回复槽归还后复用请求事件唤醒宿主。 */
+		void notifyWhenReplyWritable() override;
+
 		/** 主动触发信号量唤醒等待线程（用于关闭退出） */
 		void wakeRequestWaiter() override;
 
@@ -41,26 +45,17 @@ namespace runtime
 		/** 解除映射并删除共享内存与信号量对象 */
 		void close() override;
 
-		/** 非阻塞写入回复槽位 */
-		bool sendBinaryMsg(const uint8_t *data, uint32_t len) override;
-
 		/** 非阻塞两段式散聚写入回复槽位（包头 + 负载直写共享内存） */
 		bool sendBinaryParts(const uint8_t *head, uint32_t headLen, const uint8_t *body, uint32_t bodyLen) override;
 
 	private:
-		struct FSharedMemory;
-
-		/** 共享内存名称（macOS POSIX 名称含前导斜杠上限 31 字符；缓冲区留足余量以兼容 Linux 并避免截断告警） */
-		char m_mappingName[128];
+		using FSharedMemory = shm::NativeLayout;
 
 		/** 跨进程请求唤醒信号量名称（<mappingName>.r） */
-		char m_semName[140];
+		std::string m_semName;
 
 		/** 跨进程回复唤醒信号量名称（<mappingName>.w） */
-		char m_replySemName[140];
-
-		/** 绑定的客户端 ID */
-		uint32_t m_clientId;
+		std::string m_replySemName;
 
 		/** shm_open 返回的文件描述符 */
 		int m_fd;
@@ -74,7 +69,7 @@ namespace runtime
 		/** 共享内存映射首地址（原子指针支持无锁读取状态） */
 		std::atomic<FSharedMemory *> m_memory;
 	};
-} // namespace runtime
+} // namespace rapidlink
 
 #endif
 

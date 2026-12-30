@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import * as esbuild from "esbuild";
 
@@ -15,15 +15,19 @@ function listFiles(dir) {
     return out;
 }
 
-/** 将生成的 .d.ts 声明文件中的 @/ 路径别名重写为相对路径 */
-function rewriteDtsAlias(distDir) {
+/** NodeNext 要求声明文件使用完整的相对路径，包括目录入口的 index.js。 */
+function rewriteDeclarationPaths(distDir) {
     for (const file of listFiles(distDir)) {
         if (!file.endsWith(".d.ts")) continue;
         const source = readFileSync(file, "utf8");
-        const updated = source.replace(/(["'])@\/([^"']+)\1/g, (_, quote, spec) => {
-            let rel = path.relative(path.dirname(file), path.join(distDir, spec)).replace(/\\/g, "/");
+        const updated = source.replace(/(\bfrom\s+|\bimport\s*\(\s*)(["'])((?:@|\.{1,2})\/[^"']+)\2/g, (_, prefix, quote, spec) => {
+            const modulePath = spec.replace(/\.js$/, "");
+            const target = modulePath.startsWith("@/") ? path.join(distDir, modulePath.slice(2)) : path.resolve(path.dirname(file), modulePath);
+            const entry = existsSync(target + ".d.ts") ? target : path.join(target, "index");
+            if (!existsSync(entry + ".d.ts")) throw new Error(`Unresolved declaration: ${spec} in ${file}`);
+            let rel = path.relative(path.dirname(file), entry).replace(/\\/g, "/");
             if (!rel.startsWith(".")) rel = "./" + rel;
-            return quote + rel + quote;
+            return prefix + quote + rel + ".js" + quote;
         });
         if (updated !== source) writeFileSync(file, updated);
     }
@@ -31,10 +35,6 @@ function rewriteDtsAlias(distDir) {
 
 const watch = process.argv.includes("--watch");
 const esbuildOptions = {
-    entryPoints: {
-        index: "src/index.ts",
-        browser: "src/browser.ts",
-    },
     bundle: true,
     format: "esm",
     platform: "neutral",
@@ -44,7 +44,6 @@ const esbuildOptions = {
     sourcemap: false,
     splitting: true,
     outdir: "dist",
-    chunkNames: "chunks/[name]-[hash]",
     external: ["@rapidlink/envelope", "node:*"],
     logLevel: "info",
 };
@@ -58,15 +57,24 @@ const emitDts = () => {
         [tscBin, "-p", "tsconfig.json", "--declaration", "--emitDeclarationOnly", "--noEmit", "false", "--outDir", "dist"],
         { stdio: "inherit" },
     );
-    rewriteDtsAlias(path.resolve("dist"));
+    rewriteDeclarationPaths(path.resolve("dist"));
+    copyFileSync("../../LICENSE", "dist/LICENSE");
 };
 
+// 同一环境的主入口与高级入口共享类和原生绑定，Node 和浏览器各自持有默认连接服务。
+// 共享模块保留在 dist 根目录，原生扩展相对于 import.meta.url 定位。
+const targets = [
+    { entryPoints: ["src/index.ts", "src/advanced.ts"], chunkNames: "node-[hash]" },
+    { entryPoints: ["src/browser.ts", "src/advanced.browser.ts"], chunkNames: "browser-[hash]" },
+];
 rmSync("dist", { recursive: true, force: true });
-if (watch) {
-    const ctx = await esbuild.context(esbuildOptions);
-    await ctx.watch();
-    emitDts();
-} else {
-    await esbuild.build(esbuildOptions);
-    emitDts();
+for (const target of targets) {
+    const options = { ...esbuildOptions, ...target };
+    if (watch) {
+        const ctx = await esbuild.context(options);
+        await ctx.watch();
+    } else {
+        await esbuild.build(options);
+    }
 }
+emitDts();

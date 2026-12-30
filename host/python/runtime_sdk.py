@@ -1,11 +1,12 @@
 r"""RapidLink Runtime Host ctypes 绑定（与 C++ / TypeScript / C# RuntimeHost 心智严格统一）。"""
 import ctypes
+import threading
 from dataclasses import dataclass
 from enum import IntEnum, IntFlag
 from ctypes import CFUNCTYPE, POINTER, c_char_p, c_int32, c_uint8, c_uint16, c_uint32, c_uint64, c_void_p
 
 # ABI 与 Envelope 协议版本常量
-ABI_VERSION = 1
+ABI_VERSION = 2
 ENVELOPE_VERSION = 1
 _HEADER_SIZE_V1 = 32
 
@@ -15,8 +16,8 @@ class MessageType(IntEnum):
     REQUEST = 1
     RESPONSE = 2
     STREAM = 3
-    CANCEL = 4
-    EVENT = 5
+    EVENT = 4
+    CANCEL = 5
 
 
 MESSAGE_REQUEST = int(MessageType.REQUEST)
@@ -34,10 +35,12 @@ def envelope_header_size(version=0):
 
 class EnvelopeCtrl(IntFlag):
     """信封控制位掩码（对齐 runtime_envelope_ctrl_t）。"""
-    NONE = 0x00
-    OPEN = 0x01
-    END = 0x02
-    EXPECT_REPLY = 0x04
+    NONE = 0x0000
+    OPEN = 0x0001
+    END = 0x0002
+    ERROR = 0x0004
+    SYNC = 0x0008  # 由运行时按调用入口管理
+    EXPECT_REPLY = 0x0010
 
 
 class StreamType(IntEnum):
@@ -51,7 +54,7 @@ class StreamType(IntEnum):
 class InitOptions:
     """运行时初始化配置（对齐 runtime_init_options_t）。"""
     host_type: object = None
-    host_data: object = None
+    metadata: object = None
 
 
 @dataclass(frozen=True)
@@ -61,10 +64,22 @@ class HostInfo:
     process_id: int
     envelope_proto_version: int = ENVELOPE_VERSION
     host_type: str = ""
-    host_data: bytes = b""
+    metadata: bytes = b""
 
     def __post_init__(self):
-        object.__setattr__(self, "host_data", bytes(self.host_data))
+        object.__setattr__(self, "metadata", bytes(self.metadata))
+
+
+@dataclass(frozen=True)
+class ClientInfo:
+    """已连接客户端身份快照（对齐 runtime_client_info_t）。"""
+    client_id: int
+    process_id: int = 0
+    envelope_proto_version: int = ENVELOPE_VERSION
+    metadata: bytes = b""
+
+    def __post_init__(self):
+        object.__setattr__(self, "metadata", bytes(self.metadata))
 
 
 @dataclass(frozen=True)
@@ -147,10 +162,13 @@ class CancelOptions:
     client_id: int
     task_id: int
     payload: bytes = b""
+    seq: int = 0
 
     def __post_init__(self):
         if not 0 <= self.client_id <= 0xffffffff or not 0 < self.task_id <= 0xffffffffffffffff:
             raise ValueError("invalid client_id or task_id")
+        if not 0 <= self.seq <= 0xffffffffffffffff:
+            raise ValueError("seq must be uint64")
         object.__setattr__(self, "payload", bytes(self.payload))
 
 
@@ -240,7 +258,7 @@ class _NativeReplyOptions(ctypes.Structure):
 class _NativeCancelOptions(ctypes.Structure):
     _pack_ = 8
     _fields_ = [
-        ("clientId", c_uint32), ("taskId", c_uint64),
+        ("clientId", c_uint32), ("taskId", c_uint64), ("seq", c_uint64),
         ("payloadLen", c_uint32), ("payload", POINTER(c_uint8)),
     ]
 
@@ -272,8 +290,8 @@ class _NativeInitOptions(ctypes.Structure):
     _pack_ = 8
     _fields_ = [
         ("hostType", c_char_p),
-        ("hostDataLen", c_uint32),
-        ("hostData", POINTER(c_uint8)),
+        ("metadataSize", c_uint32),
+        ("metadata", POINTER(c_uint8)),
     ]
 
 
@@ -284,8 +302,19 @@ class _NativeHostInfo(ctypes.Structure):
         ("processId", c_uint32),
         ("envelopeProtoVersion", c_uint32),
         ("hostType", c_char_p),
-        ("hostDataLen", c_uint32),
-        ("hostData", POINTER(c_uint8)),
+        ("metadataSize", c_uint32),
+        ("metadata", POINTER(c_uint8)),
+    ]
+
+
+class _NativeClientInfo(ctypes.Structure):
+    _pack_ = 8
+    _fields_ = [
+        ("clientId", c_uint32),
+        ("processId", c_uint32),
+        ("envelopeProtoVersion", c_uint32),
+        ("metadataSize", c_uint32),
+        ("metadata", POINTER(c_uint8)),
     ]
 
 
@@ -338,11 +367,13 @@ class RuntimeHost:
     """RapidLink Runtime 宿主侧 Python 封装（与 C++ / TypeScript / C# RuntimeHost 一一对应）。"""
 
     def __init__(self, path):
-        """按绝对路径加载 Runtime 动态库，绑定全部 25 个 C ABI 导出符号并校验 ABI 版本。"""
+        """按绝对路径加载 Runtime 动态库，绑定全部 29 个 C ABI 导出符号并校验 ABI 版本。"""
         if not path:
             raise ValueError("path must be an absolute library path")
         self._lib = ctypes.CDLL(path)
         self._initialized = False
+        self._owner_thread = None
+        self._callback_state = threading.local()
         self._listener_refs = None
         self._async_callback_ref = None
         self._wakeup_trampoline_ref = None
@@ -362,17 +393,21 @@ class RuntimeHost:
                 "runtime_is_in_sync_wait": (c_uint8, []),
                 "runtime_host_info": (c_uint8, [POINTER(POINTER(_NativeHostInfo))]),
                 "runtime_list_hosts": (c_uint8, [POINTER(POINTER(_NativeHostInfo)), POINTER(c_uint32)]),
+                "runtime_client_info": (c_uint8, [c_uint32, POINTER(POINTER(_NativeClientInfo))]),
+                "runtime_list_clients": (c_uint8, [POINTER(POINTER(_NativeClientInfo)), POINTER(c_uint32)]),
+                "runtime_close_client": (c_uint8, [c_uint32]),
                 "runtime_on": (c_uint32, [POINTER(_NativeCallbacks)]),
                 "runtime_off": (c_uint8, [c_uint32]),
                 "runtime_event_count": (c_uint32, [c_uint32]),
                 "runtime_event_envelopes": (c_uint8, [c_uint32, POINTER(POINTER(_NativeEventItem)), POINTER(c_uint32)]),
                 "runtime_task": (c_uint64, [POINTER(_NativeTaskOptions)]),
-                "runtime_async_task": (c_uint8, [POINTER(_NativeTaskOptions), POINTER(c_void_p), c_void_p]),
+                "runtime_async_task": (c_uint64, [POINTER(_NativeTaskOptions), POINTER(c_void_p), c_void_p]),
                 "runtime_sync_task": (c_uint8, [POINTER(_NativeTaskOptions), POINTER(POINTER(_NativeEnvelope))]),
                 "runtime_stream": (c_uint64, [POINTER(_NativeStreamOptions)]),
                 "runtime_async_stream": (c_uint8, [POINTER(_NativeStreamOptions), POINTER(c_void_p), c_void_p]),
                 "runtime_sync_stream": (c_uint8, [POINTER(_NativeStreamOptions), POINTER(POINTER(_NativeEnvelope))]),
                 "runtime_reply": (c_uint8, [POINTER(_NativeReplyOptions)]),
+                "runtime_reply_error": (c_uint8, [POINTER(_NativeReplyOptions)]),
                 "runtime_cancel": (c_uint8, [POINTER(_NativeCancelOptions)]),
                 "runtime_event": (c_uint8, [POINTER(_NativeEventOptions)]),
                 "runtime_async_event": (c_uint8, [POINTER(_NativeEventOptions), POINTER(c_void_p), c_void_p]),
@@ -403,6 +438,18 @@ class RuntimeHost:
         except Exception:
             pass
 
+    def _check_owner(self):
+        if self._owner_thread is not None and self._owner_thread != threading.get_ident():
+            raise RuntimeSdkError("Use the runtime initialization thread")
+
+    def _invoke_callback(self, callback, *args):
+        depth = getattr(self._callback_state, "depth", 0)
+        self._callback_state.depth = depth + 1
+        try:
+            callback(*args)
+        finally:
+            self._callback_state.depth = depth
+
     def _ensure_wakeup_trampoline(self):
         """绑定到实例生命周期的单一 C 唤醒跳板，杜绝重复 init 时旧 CFUNCTYPE 被 GC 导致悬空指针崩溃。"""
         if self._wakeup_trampoline_ref is None:
@@ -410,7 +457,7 @@ class RuntimeHost:
                 cb = self._wakeup_cb
                 if cb is not None:
                     try:
-                        cb()
+                        self._invoke_callback(cb)
                     except Exception:
                         pass
             self._wakeup_trampoline_ref = WAKEUP_CALLBACK(_trampoline)
@@ -425,33 +472,36 @@ class RuntimeHost:
             raise TypeError("expected InitOptions")
 
         host_type_bytes = _coerce_bytes(options.host_type) if options.host_type else None
-        raw_host_data = _coerce_bytes(options.host_data)
-        host_data_buf = None
-        host_data_ptr = None
-        host_data_len = 0
-        if raw_host_data:
-            host_data_len = len(raw_host_data)
-            host_data_buf = (c_uint8 * host_data_len).from_buffer_copy(raw_host_data)
-            host_data_ptr = ctypes.cast(host_data_buf, POINTER(c_uint8))
+        raw_metadata = _coerce_bytes(options.metadata)
+        metadata_buf = None
+        metadata_ptr = None
+        metadata_size = 0
+        if raw_metadata:
+            metadata_size = len(raw_metadata)
+            metadata_buf = (c_uint8 * metadata_size).from_buffer_copy(raw_metadata)
+            metadata_ptr = ctypes.cast(metadata_buf, POINTER(c_uint8))
 
         native = _NativeInitOptions(
             hostType=host_type_bytes,
-            hostDataLen=host_data_len,
-            hostData=host_data_ptr,
+            metadataSize=metadata_size,
+            metadata=metadata_ptr,
         )
-        return native, host_type_bytes, host_data_buf
+        return native, host_type_bytes, metadata_buf
 
     def init(self, options=None):
         """启动运行时服务（接入平台原生主循环：Windows HWND_MESSAGE / macOS GCD）。"""
+        self._check_owner()
         native, _ht, _hd = self._build_native_init_options(options)
         opts_arg = ctypes.byref(native) if native is not None else None
         ok = self._lib.runtime_init(opts_arg) != 0
         if ok:
             self._initialized = True
+            self._owner_thread = threading.get_ident()
         return ok
 
     def init_external(self, options=None, on_wakeup=None):
         """以【外部主循环托管模式】启动运行时服务（由宿主主线程调用 poll() 排空）。"""
+        self._check_owner()
         native, _ht, _hd = self._build_native_init_options(options)
         prev_wakeup_cb = self._wakeup_cb
         wakeup_ptr = None
@@ -466,6 +516,7 @@ class RuntimeHost:
         ok = self._lib.runtime_init_external(opts_arg, wakeup_ptr, None) != 0
         if ok:
             self._initialized = True
+            self._owner_thread = threading.get_ident()
         else:
             self._wakeup_cb = prev_wakeup_cb
         return ok
@@ -481,6 +532,7 @@ class RuntimeHost:
     def destroy(self):
         """停止并销毁运行时服务，清理全部已注册回调引用。"""
         if self._lib is not None:
+            self._check_owner()
             self._lib.runtime_destroy()
             self._initialized = False
             self._wakeup_cb = None
@@ -497,9 +549,9 @@ class RuntimeHost:
 
     @staticmethod
     def _host_info_from_native(item):
-        raw_data = (
-            ctypes.string_at(item.hostData, item.hostDataLen)
-            if item.hostDataLen and item.hostData
+        raw_metadata = (
+            ctypes.string_at(item.metadata, item.metadataSize)
+            if item.metadataSize and item.metadata
             else b""
         )
         return HostInfo(
@@ -507,7 +559,7 @@ class RuntimeHost:
             process_id=int(item.processId),
             envelope_proto_version=int(item.envelopeProtoVersion),
             host_type=item.hostType.decode("utf-8", errors="replace") if item.hostType else "",
-            host_data=raw_data,
+            metadata=raw_metadata,
         )
 
     def host_info(self):
@@ -541,6 +593,51 @@ class RuntimeHost:
         finally:
             self._lib.runtime_free(ctypes.cast(items_ptr, c_void_p))
 
+    @staticmethod
+    def _client_info_from_native(item):
+        raw_metadata = (
+            ctypes.string_at(item.metadata, item.metadataSize)
+            if item.metadataSize and item.metadata
+            else b""
+        )
+        return ClientInfo(
+            client_id=int(item.clientId),
+            process_id=int(item.processId),
+            envelope_proto_version=int(item.envelopeProtoVersion),
+            metadata=raw_metadata,
+        )
+
+    def client_info(self, client_id):
+        """查询指定客户端的身份快照（on_open 与 on_close 回调内均有效）。"""
+        if self._lib is None or not client_id:
+            return None
+        info_ptr = POINTER(_NativeClientInfo)()
+        ok = self._lib.runtime_client_info(int(client_id), ctypes.byref(info_ptr))
+        if ok == 0 or not info_ptr:
+            if info_ptr:
+                self._lib.runtime_free(ctypes.cast(info_ptr, c_void_p))
+            return None
+        try:
+            return self._client_info_from_native(info_ptr.contents)
+        finally:
+            self._lib.runtime_free(ctypes.cast(info_ptr, c_void_p))
+
+    def list_clients(self):
+        """枚举当前所有在线已握手客户端身份列表。"""
+        if self._lib is None:
+            return []
+        items_ptr = POINTER(_NativeClientInfo)()
+        count = c_uint32(0)
+        ok = self._lib.runtime_list_clients(ctypes.byref(items_ptr), ctypes.byref(count))
+        if ok == 0 or not items_ptr or count.value == 0:
+            if items_ptr:
+                self._lib.runtime_free(ctypes.cast(items_ptr, c_void_p))
+            return []
+        try:
+            return [self._client_info_from_native(items_ptr[i]) for i in range(count.value)]
+        finally:
+            self._lib.runtime_free(ctypes.cast(items_ptr, c_void_p))
+
     def _ensure_listener_refs(self):
         """延迟初始化并持有 C 监听回调跳板引用，防止被 Python GC 回收。"""
         if self._listener_refs is None:
@@ -550,20 +647,34 @@ class RuntimeHost:
                         cbs = self._listeners.get(token)
                         fn = getattr(cbs, attr, None) if cbs is not None else None
                         if fn is not None:
-                            fn(client_id)
+                            self._invoke_callback(fn, client_id)
                     except Exception:
                         pass
                 return CLIENT_CALLBACK(wrapper)
 
             def make_env_cb(attr):
+                auto_error = attr in ("on_task", "on_stream", "on_event")
+
                 def wrapper(token, client_id, pointer):
+                    env = None
                     try:
                         cbs = self._listeners.get(token)
                         fn = getattr(cbs, attr, None) if cbs is not None else None
                         if fn is not None and pointer:
-                            fn(client_id, self._envelope_from_native(pointer.contents))
-                    except Exception:
-                        pass
+                            env = self._envelope_from_native(pointer.contents)
+                            self._invoke_callback(fn, client_id, env)
+                    except Exception as exc:
+                        if (
+                            auto_error
+                            and env is not None
+                            and (env.ctrl & int(EnvelopeCtrl.EXPECT_REPLY)) != 0
+                            and env.id != 0
+                        ):
+                            try:
+                                err_bytes = str(exc).encode("utf-8", errors="replace")
+                                self.reply_error(ReplyOptions(client_id=client_id, task_id=env.id, seq=env.seq, payload=err_bytes))
+                            except Exception:
+                                pass
                 return TASK_CALLBACK(wrapper)
 
             def on_dispose(token):
@@ -677,7 +788,7 @@ class RuntimeHost:
                     if entry is None:
                         return
                     envelope = self._envelope_from_native(pointer.contents) if pointer else None
-                    entry(client_id, envelope)
+                    self._invoke_callback(entry, client_id, envelope)
                 except Exception:
                     pass
             self._async_callback_ref = TASK_CALLBACK(wrapper)
@@ -707,21 +818,27 @@ class RuntimeHost:
         native = _NativeTaskOptions(options.client_id, options.flag, len(options.payload), pointer)
         return self._lib.runtime_task(ctypes.byref(native))
 
+    def close_client(self, client_id):
+        """主动断开指定客户端连接并触发内部清理与 onClose 通知。"""
+        if not self._initialized or not client_id:
+            return False
+        return self._lib.runtime_close_client(int(client_id)) != 0
+
     def task_async(self, options, callback=None):
-        """异步发送普通任务请求，通过 callback 接收回复（取消或断连时回复为 None）。"""
+        """异步发送普通任务请求，通过 callback 接收回复；成功返回非零任务 ID，失败返回 0。"""
         if not isinstance(options, TaskOptions):
             raise TypeError("expected TaskOptions")
         if not self._initialized:
-            return False
+            return 0
         buf = (c_uint8 * len(options.payload)).from_buffer_copy(options.payload) if options.payload else None
         pointer = ctypes.cast(buf, POINTER(c_uint8)) if buf is not None else None
         native = _NativeTaskOptions(options.client_id, options.flag, len(options.payload), pointer)
         token, native_callback, user_data = self._register_async_callback(callback)
         cb_arg = ctypes.byref(native_callback) if native_callback is not None else None
-        ok = self._lib.runtime_async_task(ctypes.byref(native), cb_arg, user_data) != 0
-        if not ok and token is not None:
+        task_id = int(self._lib.runtime_async_task(ctypes.byref(native), cb_arg, user_data))
+        if task_id == 0 and token is not None:
             self._async_registrations.pop(token, None)
-        return ok
+        return task_id
 
     def task_sync(self, options):
         """同步阻塞发送普通任务请求并等待回复（仅主线程调用，自动释放底层回复内存）。"""
@@ -808,6 +925,17 @@ class RuntimeHost:
         native = _NativeReplyOptions(options.client_id, options.task_id, options.seq, len(options.payload), pointer)
         return self._lib.runtime_reply(ctypes.byref(native)) != 0
 
+    def reply_error(self, options):
+        """以 ERROR 控制位向指定客户端发送任务、流或事件的错误回复帧。"""
+        if not isinstance(options, ReplyOptions):
+            raise TypeError("expected ReplyOptions")
+        if not self._initialized:
+            return False
+        buf = (c_uint8 * len(options.payload)).from_buffer_copy(options.payload) if options.payload else None
+        pointer = ctypes.cast(buf, POINTER(c_uint8)) if buf is not None else None
+        native = _NativeReplyOptions(options.client_id, options.task_id, options.seq, len(options.payload), pointer)
+        return self._lib.runtime_reply_error(ctypes.byref(native)) != 0
+
     def cancel(self, options):
         """向指定客户端发送任务或流的取消帧。"""
         if not isinstance(options, CancelOptions):
@@ -816,7 +944,7 @@ class RuntimeHost:
             return False
         buf = (c_uint8 * len(options.payload)).from_buffer_copy(options.payload) if options.payload else None
         pointer = ctypes.cast(buf, POINTER(c_uint8)) if buf is not None else None
-        native = _NativeCancelOptions(options.client_id, options.task_id, len(options.payload), pointer)
+        native = _NativeCancelOptions(options.client_id, options.task_id, options.seq, len(options.payload), pointer)
         return self._lib.runtime_cancel(ctypes.byref(native)) != 0
 
     def event_count(self, flag=0):
@@ -908,16 +1036,15 @@ class RuntimeHost:
         """销毁运行时服务并卸载动态库句柄。"""
         if self._lib is None:
             return
+        self._check_owner()
+        if getattr(self._callback_state, "depth", 0) or self.is_in_sync_wait():
+            raise RuntimeSdkError("Close after all callbacks and runtime calls have returned")
         self.destroy()
         self._wakeup_trampoline_ref = None
         self._listener_refs = None
         self._async_callback_ref = None
         _unload_library(self._lib)
         self._lib = None
-
-
-# 向后兼容别名
-RuntimeSdk = RuntimeHost
 
 
 def runtime_host_open(path):
@@ -929,13 +1056,3 @@ def runtime_host_close(host):
     """关闭并卸载指定的 RuntimeHost 实例。"""
     if host is not None:
         host.close()
-
-
-def runtime_sdk_open(path):
-    """向后兼容别名：按路径打开并返回 RuntimeHost 实例。"""
-    return RuntimeHost(path)
-
-
-def runtime_sdk_close(sdk):
-    """向后兼容别名：关闭并卸载指定的 RuntimeHost 实例。"""
-    runtime_host_close(sdk)

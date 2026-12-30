@@ -1,9 +1,11 @@
 ﻿#ifndef FOBJECTPOOL_H
 #define FOBJECTPOOL_H
 
+#include <memory>
+#include <mutex>
+#include <vector>
 
-
-template<typename T>
+template <typename T>
 class FObjectPool
 {
 public:
@@ -38,10 +40,5 @@ private:
     std::vector<std::unique_ptr<T>> m_objects; // 持有对象，地址稳定
     std::vector<T *> m_free;                   // 空闲对象
 };
-
-
-
-
-
 
 #endif

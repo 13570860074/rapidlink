@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace RapidLink.RuntimeSdk
@@ -15,10 +16,10 @@ namespace RapidLink.RuntimeSdk
         Response = 2,
         /// <summary>流式消息帧。</summary>
         Stream = 3,
-        /// <summary>取消帧。</summary>
-        Cancel = 4,
         /// <summary>事件订阅、退订或触发帧。</summary>
-        Event = 5,
+        Event = 4,
+        /// <summary>取消帧。</summary>
+        Cancel = 5,
     }
 
     /// <summary>信封控制位掩码（对齐 runtime_envelope_ctrl_t）。</summary>
@@ -31,8 +32,12 @@ namespace RapidLink.RuntimeSdk
         Open = 0x0001,
         /// <summary>结束当前流或退订事件。</summary>
         End = 0x0002,
+        /// <summary>错误回复：仅用于 RESPONSE，表示对端处理当前请求、流帧或事件失败。</summary>
+        Error = 0x0004,
+        /// <summary>由运行时按调用入口管理的同步等待标识。</summary>
+        Sync = 0x0008,
         /// <summary>标记该帧期望对端返回 RESPONSE 回复。</summary>
-        ExpectReply = 0x0004,
+        ExpectReply = 0x0010,
     }
 
     /// <summary>流消息阶段类型（对齐 runtime_stream_type_t）。</summary>
@@ -52,7 +57,7 @@ namespace RapidLink.RuntimeSdk
         /// <summary>可选：宿主类型名（UTF-8）。</summary>
         public string HostType;
         /// <summary>可选：初始宿主自定义元数据字节数组（最大 256 KB）。</summary>
-        public byte[] HostData;
+        public byte[] Metadata;
     }
 
     /// <summary>本机在线宿主发现记录快照（对齐 runtime_host_info_t）。</summary>
@@ -62,20 +67,41 @@ namespace RapidLink.RuntimeSdk
         public uint ProcessId { get; private set; }
         public uint EnvelopeProtoVersion { get; private set; }
         public string HostType { get; private set; }
-        public byte[] HostData { get; private set; }
+        public byte[] Metadata { get; private set; }
 
         public RuntimeHostInfo(
             int hostPort,
             uint processId,
             uint envelopeProtoVersion,
             string hostType,
-            byte[] hostData)
+            byte[] metadata)
         {
             HostPort = hostPort;
             ProcessId = processId;
             EnvelopeProtoVersion = envelopeProtoVersion;
             HostType = hostType ?? string.Empty;
-            HostData = hostData ?? new byte[0];
+            Metadata = metadata ?? new byte[0];
+        }
+    }
+
+    /// <summary>已连接客户端身份快照（对齐 runtime_client_info_t）。</summary>
+    public sealed class RuntimeClientInfo
+    {
+        public uint ClientId { get; private set; }
+        public uint ProcessId { get; private set; }
+        public uint EnvelopeProtoVersion { get; private set; }
+        public byte[] Metadata { get; private set; }
+
+        public RuntimeClientInfo(
+            uint clientId,
+            uint processId,
+            uint envelopeProtoVersion,
+            byte[] metadata)
+        {
+            ClientId = clientId;
+            ProcessId = processId;
+            EnvelopeProtoVersion = envelopeProtoVersion;
+            Metadata = metadata ?? new byte[0];
         }
     }
 
@@ -173,13 +199,15 @@ namespace RapidLink.RuntimeSdk
     {
         public uint ClientId { get; private set; }
         public ulong TaskId { get; private set; }
+        public ulong Seq { get; private set; }
         public byte[] Payload { get; private set; }
         public uint PayloadLen { get { return (uint)Payload.Length; } }
 
-        public RuntimeCancelOptions(uint clientId, ulong taskId, byte[] payload = null)
+        public RuntimeCancelOptions(uint clientId, ulong taskId, byte[] payload = null, ulong seq = 0)
         {
             ClientId = clientId;
             TaskId = taskId;
+            Seq = seq;
             Payload = payload ?? new byte[0];
         }
     }
@@ -241,11 +269,11 @@ namespace RapidLink.RuntimeSdk
     public delegate void RuntimeEnvelopeHandler(uint clientId, RuntimeEnvelope envelope);
 
     /// <summary>
-    /// RapidLink Runtime Host C# 面向对象宿主绑定（与 C++ runtime::RuntimeHost / TypeScript RuntimeHost / Python RuntimeHost 统一）。
+    /// RapidLink Runtime Host C# 面向对象宿主绑定（与 C++ rapidlink::RuntimeHost / TypeScript RuntimeHost / Python RuntimeHost 统一）。
     /// </summary>
-    public class RuntimeHost : IDisposable
+    public sealed class RuntimeHost : IDisposable
     {
-        public const uint AbiVersion = 1;
+        public const uint AbiVersion = 2;
         public const uint ProtocolVersion = 1;
         public const ushort MessageRequest = (ushort)RuntimeMessageType.Request;
         public const ushort MessageResponse = (ushort)RuntimeMessageType.Response;
@@ -303,6 +331,7 @@ namespace RapidLink.RuntimeSdk
         {
             public uint ClientId;
             public ulong TaskId;
+            public ulong Seq;
             public uint PayloadLen;
             public IntPtr Payload;
         }
@@ -334,8 +363,8 @@ namespace RapidLink.RuntimeSdk
         private struct FNativeInitOptions
         {
             public IntPtr HostType;
-            public uint HostDataLen;
-            public IntPtr HostData;
+            public uint MetadataSize;
+            public IntPtr Metadata;
         }
 
         [StructLayout(LayoutKind.Sequential, Pack = 8)]
@@ -345,8 +374,18 @@ namespace RapidLink.RuntimeSdk
             public uint ProcessId;
             public uint EnvelopeProtoVersion;
             public IntPtr HostType;
-            public uint HostDataLen;
-            public IntPtr HostData;
+            public uint MetadataSize;
+            public IntPtr Metadata;
+        }
+
+        [StructLayout(LayoutKind.Sequential, Pack = 8)]
+        private struct FNativeClientInfo
+        {
+            public uint ClientId;
+            public uint ProcessId;
+            public uint EnvelopeProtoVersion;
+            public uint MetadataSize;
+            public IntPtr Metadata;
         }
 
         [StructLayout(LayoutKind.Sequential, Pack = 8)]
@@ -387,6 +426,12 @@ namespace RapidLink.RuntimeSdk
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate byte FListHostsDelegate(out IntPtr outHosts, out uint outCount);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate byte FClientInfoDelegate(uint clientId, out IntPtr outInfo);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate byte FListClientsDelegate(out IntPtr outClients, out uint outCount);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate byte FCloseClientDelegate(uint clientId);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate uint FOnDelegate(ref FNativeCallbacks callbacks);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate byte FOffDelegate(uint listenerId);
@@ -405,7 +450,7 @@ namespace RapidLink.RuntimeSdk
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate ulong FAddTaskDelegate(ref FNativeTaskOptions options);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate byte FAsyncTaskDelegate(ref FNativeTaskOptions options, ref IntPtr callback, IntPtr userData);
+        private delegate ulong FAsyncTaskDelegate(ref FNativeTaskOptions options, ref IntPtr callback, IntPtr userData);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate byte FWaitTaskDelegate(ref FNativeTaskOptions options, out IntPtr outReply);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -449,6 +494,9 @@ namespace RapidLink.RuntimeSdk
         private FGetVersionDelegate m_envelopeVersion;
         private FHostInfoDelegate m_hostInfo;
         private FListHostsDelegate m_listHosts;
+        private FClientInfoDelegate m_clientInfo;
+        private FListClientsDelegate m_listClients;
+        private FCloseClientDelegate m_closeClient;
         private FOnDelegate m_on;
         private FOffDelegate m_off;
         private FEventCountDelegate m_eventCount;
@@ -464,6 +512,7 @@ namespace RapidLink.RuntimeSdk
         private FWaitStreamDelegate m_streamSync;
         private FFreeDelegate m_free;
         private FAddReplyDelegate m_reply;
+        private FAddReplyDelegate m_replyError;
         private FCancelDelegate m_cancel;
         private FClientCallbackDelegate m_onOpenCb;
         private FClientCallbackDelegate m_onCloseCb;
@@ -476,18 +525,24 @@ namespace RapidLink.RuntimeSdk
         private uint m_nativeListenerId;
         private readonly List<FAsyncCallbackRegistration> m_asyncCallbacks = new List<FAsyncCallbackRegistration>();
         private bool m_initialized;
+        private int m_ownerThread;
+        private int m_callbackDepth;
 
-        protected RuntimeHost() { }
-
-        /// <summary>按绝对路径加载 Runtime DLL，解析全部 25 个 C ABI 导出符号并校验 ABI 版本。</summary>
-        public static RuntimeHost Open(string absolutePath)
+        private void checkOwner()
         {
-            RuntimeHost host = new RuntimeHost();
-            host.loadModule(absolutePath);
-            return host;
+            if (m_ownerThread != 0 && m_ownerThread != Thread.CurrentThread.ManagedThreadId)
+            {
+                throw new InvalidOperationException("Use the runtime initialization thread");
+            }
         }
 
-        internal void loadModule(string absolutePath)
+        /// <summary>按绝对路径加载 Runtime DLL，解析全部 29 个 C ABI 导出符号并校验 ABI 版本。</summary>
+        public static RuntimeHost Open(string absolutePath)
+        {
+            return new RuntimeHost(absolutePath);
+        }
+
+        private RuntimeHost(string absolutePath)
         {
             if (string.IsNullOrEmpty(absolutePath))
             {
@@ -513,6 +568,9 @@ namespace RapidLink.RuntimeSdk
                 m_envelopeVersion = load<FGetVersionDelegate>("runtime_envelope_version");
                 m_hostInfo = load<FHostInfoDelegate>("runtime_host_info");
                 m_listHosts = load<FListHostsDelegate>("runtime_list_hosts");
+                m_clientInfo = load<FClientInfoDelegate>("runtime_client_info");
+                m_listClients = load<FListClientsDelegate>("runtime_list_clients");
+                m_closeClient = load<FCloseClientDelegate>("runtime_close_client");
                 m_on = load<FOnDelegate>("runtime_on");
                 m_off = load<FOffDelegate>("runtime_off");
                 m_eventCount = load<FEventCountDelegate>("runtime_event_count");
@@ -528,6 +586,7 @@ namespace RapidLink.RuntimeSdk
                 m_streamSync = load<FWaitStreamDelegate>("runtime_sync_stream");
                 m_free = load<FFreeDelegate>("runtime_free");
                 m_reply = load<FAddReplyDelegate>("runtime_reply");
+                m_replyError = load<FAddReplyDelegate>("runtime_reply_error");
                 m_cancel = load<FCancelDelegate>("runtime_cancel");
             }
             catch
@@ -581,17 +640,17 @@ namespace RapidLink.RuntimeSdk
 
         private static RuntimeHostInfo fromNativeHostInfo(FNativeHostInfo native)
         {
-            byte[] hostData = new byte[(int)native.HostDataLen];
-            if (native.HostDataLen != 0U && native.HostData != IntPtr.Zero)
+            byte[] metadata = new byte[(int)native.MetadataSize];
+            if (native.MetadataSize != 0U && native.Metadata != IntPtr.Zero)
             {
-                Marshal.Copy(native.HostData, hostData, 0, hostData.Length);
+                Marshal.Copy(native.Metadata, metadata, 0, metadata.Length);
             }
             return new RuntimeHostInfo(
                 native.HostPort,
                 native.ProcessId,
                 native.EnvelopeProtoVersion,
                 readUtf8Z(native.HostType),
-                hostData);
+                metadata);
         }
 
         /// <summary>查询当前宿主的运行信息快照（未启动时返回 null）。</summary>
@@ -645,6 +704,84 @@ namespace RapidLink.RuntimeSdk
                         IntPtr itemPtr = new IntPtr(itemsPtr.ToInt64() + (long)i * itemSize);
                         FNativeHostInfo native = (FNativeHostInfo)Marshal.PtrToStructure(itemPtr, typeof(FNativeHostInfo));
                         result.Add(fromNativeHostInfo(native));
+                    }
+                }
+                return result;
+            }
+            finally
+            {
+                if (itemsPtr != IntPtr.Zero)
+                {
+                    m_free(itemsPtr);
+                }
+            }
+        }
+
+        private static RuntimeClientInfo fromNativeClientInfo(FNativeClientInfo native)
+        {
+            byte[] metadata = new byte[(int)native.MetadataSize];
+            if (native.MetadataSize != 0U && native.Metadata != IntPtr.Zero)
+            {
+                Marshal.Copy(native.Metadata, metadata, 0, metadata.Length);
+            }
+            return new RuntimeClientInfo(
+                native.ClientId,
+                native.ProcessId,
+                native.EnvelopeProtoVersion,
+                metadata);
+        }
+
+        /// <summary>查询指定客户端的身份快照（Opened 与 Closed 事件回调内均有效）。</summary>
+        public RuntimeClientInfo ClientInfo(uint clientId)
+        {
+            if (m_module == IntPtr.Zero || clientId == 0U)
+            {
+                return null;
+            }
+            IntPtr infoPtr = IntPtr.Zero;
+            if (m_clientInfo(clientId, out infoPtr) == 0 || infoPtr == IntPtr.Zero)
+            {
+                if (infoPtr != IntPtr.Zero)
+                {
+                    m_free(infoPtr);
+                }
+                return null;
+            }
+            try
+            {
+                FNativeClientInfo native = (FNativeClientInfo)Marshal.PtrToStructure(infoPtr, typeof(FNativeClientInfo));
+                return fromNativeClientInfo(native);
+            }
+            finally
+            {
+                m_free(infoPtr);
+            }
+        }
+
+        /// <summary>枚举当前所有在线已握手客户端身份列表。</summary>
+        public List<RuntimeClientInfo> ListClients()
+        {
+            List<RuntimeClientInfo> result = new List<RuntimeClientInfo>();
+            if (m_module == IntPtr.Zero)
+            {
+                return result;
+            }
+            IntPtr itemsPtr = IntPtr.Zero;
+            uint count = 0U;
+            if (m_listClients(out itemsPtr, out count) == 0)
+            {
+                return result;
+            }
+            try
+            {
+                if (itemsPtr != IntPtr.Zero && count != 0U)
+                {
+                    int itemSize = Marshal.SizeOf(typeof(FNativeClientInfo));
+                    for (uint i = 0; i < count; ++i)
+                    {
+                        IntPtr itemPtr = new IntPtr(itemsPtr.ToInt64() + (long)i * itemSize);
+                        FNativeClientInfo native = (FNativeClientInfo)Marshal.PtrToStructure(itemPtr, typeof(FNativeClientInfo));
+                        result.Add(fromNativeClientInfo(native));
                     }
                 }
                 return result;
@@ -769,6 +906,7 @@ namespace RapidLink.RuntimeSdk
 
         private bool initInternal(RuntimeInitOptions options, bool external, Action onWakeup)
         {
+            checkOwner();
             bool wasInitialized = m_initialized;
             if (!ensureNativeListener())
             {
@@ -777,7 +915,7 @@ namespace RapidLink.RuntimeSdk
 
             IntPtr hostTypePtr = IntPtr.Zero;
             IntPtr optionsPtr = IntPtr.Zero;
-            GCHandle hostDataHandle = default(GCHandle);
+            GCHandle metadataHandle = default(GCHandle);
             Action prevWakeupAction = m_wakeupAction;
             try
             {
@@ -789,11 +927,11 @@ namespace RapidLink.RuntimeSdk
                         hostTypePtr = allocUtf8Z(options.HostType);
                         native.HostType = hostTypePtr;
                     }
-                    if (options.HostData != null && options.HostData.Length > 0)
+                    if (options.Metadata != null && options.Metadata.Length > 0)
                     {
-                        hostDataHandle = GCHandle.Alloc(options.HostData, GCHandleType.Pinned);
-                        native.HostData = hostDataHandle.AddrOfPinnedObject();
-                        native.HostDataLen = (uint)options.HostData.Length;
+                        metadataHandle = GCHandle.Alloc(options.Metadata, GCHandleType.Pinned);
+                        native.Metadata = metadataHandle.AddrOfPinnedObject();
+                        native.MetadataSize = (uint)options.Metadata.Length;
                     }
                     optionsPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(FNativeInitOptions)));
                     Marshal.StructureToPtr(native, optionsPtr, false);
@@ -816,6 +954,7 @@ namespace RapidLink.RuntimeSdk
                 if (ok)
                 {
                     m_initialized = true;
+                    m_ownerThread = Thread.CurrentThread.ManagedThreadId;
                 }
                 else
                 {
@@ -842,9 +981,9 @@ namespace RapidLink.RuntimeSdk
                 {
                     Marshal.FreeHGlobal(optionsPtr);
                 }
-                if (hostDataHandle.IsAllocated)
+                if (metadataHandle.IsAllocated)
                 {
-                    hostDataHandle.Free();
+                    metadataHandle.Free();
                 }
                 if (hostTypePtr != IntPtr.Zero)
                 {
@@ -878,6 +1017,7 @@ namespace RapidLink.RuntimeSdk
             {
                 return;
             }
+            checkOwner();
             m_destroy();
             m_initialized = false;
             m_wakeupAction = null;
@@ -936,7 +1076,7 @@ namespace RapidLink.RuntimeSdk
             {
                 throw new ArgumentNullException("options");
             }
-            TaskCompletionSource<RuntimeEnvelope> tcs = new TaskCompletionSource<RuntimeEnvelope>();
+            TaskCompletionSource<RuntimeEnvelope> tcs = new TaskCompletionSource<RuntimeEnvelope>(TaskCreationOptions.RunContinuationsAsynchronously);
             bool submitted = TaskAsync(options, delegate(uint _, RuntimeEnvelope reply)
             {
                 tcs.TrySetResult(reply);
@@ -948,8 +1088,14 @@ namespace RapidLink.RuntimeSdk
             return tcs.Task;
         }
 
-        /// <summary>异步发送普通任务请求，通过 callback 接收回复（取消或断连时 envelope 为 null）。</summary>
-        public bool TaskAsync(RuntimeTaskOptions options, RuntimeEnvelopeHandler callback)
+        /// <summary>主动断开指定客户端连接并触发内部清理与 Closed 通知。</summary>
+        public bool CloseClient(uint clientId)
+        {
+            return m_initialized && clientId != 0U && m_closeClient != null && m_closeClient(clientId) != 0;
+        }
+
+        /// <summary>异步发送普通任务请求，通过 callback 接收回复；成功返回非零任务 ID，失败返回 0。</summary>
+        public ulong TaskAsyncId(RuntimeTaskOptions options, RuntimeEnvelopeHandler callback)
         {
             if (options == null)
             {
@@ -957,7 +1103,7 @@ namespace RapidLink.RuntimeSdk
             }
             if (!m_initialized)
             {
-                return false;
+                return 0UL;
             }
             GCHandle payloadHandle = default(GCHandle);
             FAsyncCallbackRegistration registration = null;
@@ -979,12 +1125,12 @@ namespace RapidLink.RuntimeSdk
                     registration = allocateAsyncRegistration(callback, out nativeCallback);
                     nativeUserData = GCHandle.ToIntPtr(registration.Handle);
                 }
-                bool success = m_taskAsync(ref native, ref nativeCallback, nativeUserData) != 0;
-                if (!success && registration != null)
+                ulong taskId = m_taskAsync(ref native, ref nativeCallback, nativeUserData);
+                if (taskId == 0UL && registration != null)
                 {
                     releaseAsyncRegistration(registration);
                 }
-                return success;
+                return taskId;
             }
             catch
             {
@@ -1001,6 +1147,12 @@ namespace RapidLink.RuntimeSdk
                     payloadHandle.Free();
                 }
             }
+        }
+
+        /// <summary>异步发送普通任务请求，通过 callback 接收回复（取消或断连时 envelope 为 null）。</summary>
+        public bool TaskAsync(RuntimeTaskOptions options, RuntimeEnvelopeHandler callback)
+        {
+            return TaskAsyncId(options, callback) != 0UL;
         }
 
         /// <summary>同步阻塞发送普通任务请求并等待回复（仅主线程调用，自动释放非托管回复内存）。</summary>
@@ -1091,7 +1243,7 @@ namespace RapidLink.RuntimeSdk
             {
                 throw new ArgumentNullException("options");
             }
-            TaskCompletionSource<RuntimeEnvelope> tcs = new TaskCompletionSource<RuntimeEnvelope>();
+            TaskCompletionSource<RuntimeEnvelope> tcs = new TaskCompletionSource<RuntimeEnvelope>(TaskCreationOptions.RunContinuationsAsynchronously);
             bool submitted = StreamAsync(options, delegate(uint _, RuntimeEnvelope reply)
             {
                 tcs.TrySetResult(reply);
@@ -1210,11 +1362,22 @@ namespace RapidLink.RuntimeSdk
         /// <summary>向客户端回复任务、流或事件消息。</summary>
         public bool Reply(RuntimeReplyOptions options)
         {
+            return replyInternal(options, m_reply);
+        }
+
+        /// <summary>以 ERROR 控制位向客户端回复任务、流或事件错误消息。</summary>
+        public bool ReplyError(RuntimeReplyOptions options)
+        {
+            return replyInternal(options, m_replyError);
+        }
+
+        private bool replyInternal(RuntimeReplyOptions options, FAddReplyDelegate fn)
+        {
             if (options == null)
             {
                 throw new ArgumentNullException("options");
             }
-            if (!m_initialized || options.TaskId == 0)
+            if (!m_initialized || options.TaskId == 0 || fn == null)
             {
                 return false;
             }
@@ -1231,7 +1394,7 @@ namespace RapidLink.RuntimeSdk
                     handle = GCHandle.Alloc(options.Payload, GCHandleType.Pinned);
                     native.Payload = handle.AddrOfPinnedObject();
                 }
-                return m_reply(ref native) != 0;
+                return fn(ref native) != 0;
             }
             finally
             {
@@ -1259,6 +1422,7 @@ namespace RapidLink.RuntimeSdk
                 FNativeCancelOptions native = new FNativeCancelOptions();
                 native.ClientId = options.ClientId;
                 native.TaskId = options.TaskId;
+                native.Seq = options.Seq;
                 native.PayloadLen = options.PayloadLen;
                 if (native.PayloadLen != 0)
                 {
@@ -1366,7 +1530,7 @@ namespace RapidLink.RuntimeSdk
             {
                 throw new ArgumentNullException("options");
             }
-            TaskCompletionSource<RuntimeEnvelope> tcs = new TaskCompletionSource<RuntimeEnvelope>();
+            TaskCompletionSource<RuntimeEnvelope> tcs = new TaskCompletionSource<RuntimeEnvelope>(TaskCreationOptions.RunContinuationsAsynchronously);
             bool submitted = EventAsync(options, delegate(uint _, RuntimeEnvelope reply)
             {
                 tcs.TrySetResult(reply);
@@ -1476,12 +1640,17 @@ namespace RapidLink.RuntimeSdk
             }
         }
 
-        /// <summary>销毁运行时并卸载动态库。</summary>
+        /// <summary>在初始化线程退出所有回调后销毁运行时并卸载动态库。</summary>
         public void Close()
         {
             if (m_module == IntPtr.Zero)
             {
                 return;
+            }
+            checkOwner();
+            if (m_callbackDepth != 0 || IsInSyncWait())
+            {
+                throw new InvalidOperationException("Close after all callbacks and runtime calls have returned");
             }
             Destroy();
             m_wakeupTrampoline = null;
@@ -1558,7 +1727,7 @@ namespace RapidLink.RuntimeSdk
             return fromNativeEnvelope(native);
         }
 
-        private static void dispatchClient(RuntimeClientHandler handler, uint clientId)
+        private void dispatchClient(RuntimeClientHandler handler, uint clientId)
         {
             if (handler == null)
             {
@@ -1567,6 +1736,7 @@ namespace RapidLink.RuntimeSdk
             Delegate[] list = handler.GetInvocationList();
             for (int i = 0; i < list.Length; ++i)
             {
+                m_callbackDepth++;
                 try
                 {
                     ((RuntimeClientHandler)list[i])(clientId);
@@ -1575,30 +1745,64 @@ namespace RapidLink.RuntimeSdk
                 {
                     /* 隔离单订阅者异常，避免中断其余订阅者或穿透回本机回调边界 */
                 }
+                finally
+                {
+                    m_callbackDepth--;
+                }
             }
         }
 
-        private static void dispatchEnvelope(RuntimeEnvelopeHandler handler, uint clientId, IntPtr envelopePointer)
+        private void dispatchEnvelope(RuntimeEnvelopeHandler handler, uint clientId, IntPtr envelopePointer, bool autoReplyError)
         {
-            if (handler == null)
-            {
-                return;
-            }
             RuntimeEnvelope envelope = decodeEnvelopePtr(envelopePointer);
             if (envelope == null)
             {
                 return;
             }
+            if (handler == null)
+            {
+                if (autoReplyError && (envelope.Ctrl & RuntimeEnvelopeCtrl.ExpectReply) != 0 && envelope.Id != 0)
+                {
+                    try
+                    {
+                        ReplyError(new RuntimeReplyOptions(clientId, envelope.Id, Encoding.UTF8.GetBytes("No handler registered"), envelope.Seq));
+                    }
+                    catch
+                    {
+                    }
+                }
+                return;
+            }
+            Exception firstEx = null;
             Delegate[] list = handler.GetInvocationList();
             for (int i = 0; i < list.Length; ++i)
             {
+                m_callbackDepth++;
                 try
                 {
                     ((RuntimeEnvelopeHandler)list[i])(clientId, envelope);
                 }
+                catch (Exception ex)
+                {
+                    if (firstEx == null)
+                    {
+                        firstEx = ex;
+                    }
+                }
+                finally
+                {
+                    m_callbackDepth--;
+                }
+            }
+            if (autoReplyError && firstEx != null && (envelope.Ctrl & RuntimeEnvelopeCtrl.ExpectReply) != 0 && envelope.Id != 0)
+            {
+                try
+                {
+                    string message = firstEx.Message ?? "Unhandled host callback exception";
+                    ReplyError(new RuntimeReplyOptions(clientId, envelope.Id, Encoding.UTF8.GetBytes(message), envelope.Seq));
+                }
                 catch
                 {
-                    /* 隔离单订阅者异常，避免中断其余订阅者或穿透回本机回调边界 */
                 }
             }
         }
@@ -1629,7 +1833,7 @@ namespace RapidLink.RuntimeSdk
         {
             try
             {
-                dispatchEnvelope(TaskReceived, clientId, envelopePointer);
+                dispatchEnvelope(TaskReceived, clientId, envelopePointer, true);
             }
             catch
             {
@@ -1640,7 +1844,7 @@ namespace RapidLink.RuntimeSdk
         {
             try
             {
-                dispatchEnvelope(StreamReceived, clientId, envelopePointer);
+                dispatchEnvelope(StreamReceived, clientId, envelopePointer, true);
             }
             catch
             {
@@ -1651,7 +1855,7 @@ namespace RapidLink.RuntimeSdk
         {
             try
             {
-                dispatchEnvelope(EventReceived, clientId, envelopePointer);
+                dispatchEnvelope(EventReceived, clientId, envelopePointer, true);
             }
             catch
             {
@@ -1662,7 +1866,7 @@ namespace RapidLink.RuntimeSdk
         {
             try
             {
-                dispatchEnvelope(CancelReceived, clientId, envelopePointer);
+                dispatchEnvelope(CancelReceived, clientId, envelopePointer, false);
             }
             catch
             {
@@ -1673,7 +1877,7 @@ namespace RapidLink.RuntimeSdk
         {
             try
             {
-                dispatchEnvelope(ReplyReceived, clientId, envelopePointer);
+                dispatchEnvelope(ReplyReceived, clientId, envelopePointer, false);
             }
             catch
             {
@@ -1706,6 +1910,7 @@ namespace RapidLink.RuntimeSdk
 
         private void onRuntimeAsyncCallback(IntPtr userData, uint clientId, IntPtr envelopePointer)
         {
+            m_callbackDepth++;
             try
             {
                 if (userData == IntPtr.Zero)
@@ -1731,6 +1936,10 @@ namespace RapidLink.RuntimeSdk
             {
                 /* 异常不能越过本机回调边界 */
             }
+            finally
+            {
+                m_callbackDepth--;
+            }
         }
 
         private T load<T>(string name) where T : class
@@ -1741,20 +1950,6 @@ namespace RapidLink.RuntimeSdk
                 throw new MissingMethodException("Missing Runtime export: " + name);
             }
             return Marshal.GetDelegateForFunctionPointer(address, typeof(T)) as T;
-        }
-    }
-
-    /// <summary>向后兼容的动态库包装别名（完整继承 RuntimeHost 全部能力）。</summary>
-    public sealed class RuntimeSdkLibrary : RuntimeHost
-    {
-        private RuntimeSdkLibrary() { }
-
-        /// <summary>按绝对路径加载 Runtime DLL 并返回 RuntimeSdkLibrary 实例。</summary>
-        public static new RuntimeSdkLibrary Open(string absolutePath)
-        {
-            RuntimeSdkLibrary library = new RuntimeSdkLibrary();
-            library.loadModule(absolutePath);
-            return library;
         }
     }
 }

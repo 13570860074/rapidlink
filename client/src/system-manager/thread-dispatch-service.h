@@ -32,6 +32,9 @@ public:
 	/** 停止并异步关闭 libuv 句柄，拒绝后续调度请求 */
 	void stop();
 
+	/** 在事件循环所属线程退出前调用一次，等待本线程已提交的句柄关闭回调全部执行。 */
+	static void afterPendingCloses(Callback callback, void *userData);
+
 	/** 线程安全投递回调到 Node 主线程执行（相同 callback + userData 自动合并去重） */
 	void post(Callback callback, void *userData);
 

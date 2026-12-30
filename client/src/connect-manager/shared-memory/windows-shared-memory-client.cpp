@@ -6,17 +6,6 @@
 
 namespace
 {
-	/** 单个双向传输槽位布局（128B 缓存行对齐 + 16B 数据对齐，与 runtime Windows 服务端严格一致） */
-	struct alignas(SharedMemoryClient::kCacheLineBytes) ChunkSlot
-	{
-		/** 0 = 槽位可写；1 = 数据已发布，读取方消费后清零 */
-		volatile LONG sequence;
-		/** 本次写入的有效字节数 */
-		uint32_t size;
-		/** 原始字节块缓冲区（16 字节对齐，与 runtime 侧 FChunkSlot::data 严格一致） */
-		alignas(16) uint8_t data[SharedMemoryClient::kChunkCapacity];
-	};
-
 	inline LONG loadSequence(volatile LONG &sequence)
 	{
 		return ::InterlockedCompareExchange(&sequence, 0, 0);
@@ -27,19 +16,6 @@ namespace
 		::InterlockedExchange(&sequence, value);
 	}
 }
-
-/** 双向共享内存总布局：须与 runtime 侧 FSharedMemory 字节级一致（各自独占 128B 缓存行防伪共享） */
-struct alignas(SharedMemoryClient::kCacheLineBytes) WindowsSharedMemoryClient::SharedMemory
-{
-	alignas(SharedMemoryClient::kCacheLineBytes) ChunkSlot request;
-	alignas(SharedMemoryClient::kCacheLineBytes) ChunkSlot reply;
-	/** 0 = 服务端活跃自旋（零系统调用），1 = 服务端休眠（按需 SetEvent 唤醒） */
-	alignas(SharedMemoryClient::kCacheLineBytes) volatile LONG requestWaiting;
-	/** 0 = 客户端活跃（服务端零系统调用），1 = 客户端休眠（服务端按需 SetEvent 唤醒） */
-	alignas(SharedMemoryClient::kCacheLineBytes) volatile LONG replyWaiting;
-};
-static_assert(offsetof(ChunkSlot, data) == 16U, "ChunkSlot::data must be 16-byte aligned");
-static_assert(sizeof(ChunkSlot) % SharedMemoryClient::kCacheLineBytes == 0U, "ChunkSlot size must align to cache line");
 
 WindowsSharedMemoryClient::WindowsSharedMemoryClient()
 	: m_mapping(nullptr), m_reqEvent(nullptr), m_replyEvent(nullptr), m_memory(nullptr)
@@ -83,7 +59,7 @@ bool WindowsSharedMemoryClient::open(const std::string &channelName)
 		return false;
 	}
 	if (static_cast<uint32_t>(loadSequence(memory->request.sequence)) > 1U ||
-		static_cast<uint32_t>(loadSequence(memory->reply.sequence)) > 1U)
+		static_cast<uint32_t>(loadSequence(memory->reply.sequence)) > rapidlink::shm::kReplyNotifyOnRelease)
 	{
 		::UnmapViewOfFile(memory);
 		this->close();
@@ -92,11 +68,18 @@ bool WindowsSharedMemoryClient::open(const std::string &channelName)
 
 	/** 打开服务端创建的跨进程请求/回复唤醒事件（<channelName>.r / .w） */
 	std::wstring reqEventName(name.data());
-	reqEventName += L".r";
+	reqEventName += rapidlink::shm::kRequestSuffix;
 	this->m_reqEvent = ::OpenEventW(EVENT_MODIFY_STATE, FALSE, reqEventName.c_str());
 	std::wstring replyEventName(name.data());
-	replyEventName += L".w";
+	replyEventName += rapidlink::shm::kReplySuffix;
 	this->m_replyEvent = ::OpenEventW(SYNCHRONIZE | EVENT_MODIFY_STATE, FALSE, replyEventName.c_str());
+
+	if (this->m_reqEvent == nullptr || this->m_replyEvent == nullptr)
+	{
+		::UnmapViewOfFile(memory);
+		this->close();
+		return false;
+	}
 
 	this->m_faulted.store(false, std::memory_order_release);
 	this->m_memory.store(memory, std::memory_order_release);
@@ -170,11 +153,11 @@ void WindowsSharedMemoryClient::wakeReplyWaiter()
 bool WindowsSharedMemoryClient::sendBinaryMsg(const uint8_t *data, uint32_t len)
 {
 	SharedMemory *memory = this->m_memory.load(std::memory_order_acquire);
-	if (memory == nullptr || data == nullptr || len == 0U || len > kChunkCapacity)
+	if (memory == nullptr || data == nullptr || len == 0U || len > rapidlink::kSharedMemoryChunkBytes)
 	{
 		return false;
 	}
-	ChunkSlot &slot = memory->request;
+	auto &slot = memory->request;
 	if (loadSequence(slot.sequence) != 0)
 	{
 		return false;
@@ -206,13 +189,13 @@ bool WindowsSharedMemoryClient::peekReplySlot(const uint8_t *&data, uint32_t &le
 	{
 		return false;
 	}
-	ChunkSlot &slot = memory->reply;
+	auto &slot = memory->reply;
 	if (loadSequence(slot.sequence) == 0)
 	{
 		return false;
 	}
 	const uint32_t slotLen = slot.size;
-	if (slotLen == 0U || slotLen > kChunkCapacity)
+	if (slotLen == 0U || slotLen > rapidlink::kSharedMemoryChunkBytes)
 	{
 		storeSequence(slot.sequence, 0);
 		this->markFaulted();
@@ -226,9 +209,10 @@ bool WindowsSharedMemoryClient::peekReplySlot(const uint8_t *&data, uint32_t &le
 void WindowsSharedMemoryClient::releaseReplySlot()
 {
 	SharedMemory *memory = this->m_memory.load(std::memory_order_acquire);
-	if (memory != nullptr)
+	/** 清零和取出唤醒标记一次完成。普通回复释放时不触发内核事件。 */
+	if (memory != nullptr && ::InterlockedExchange(&memory->reply.sequence, 0) == rapidlink::shm::kReplyNotifyOnRelease)
 	{
-		storeSequence(memory->reply.sequence, 0);
+		::SetEvent(this->m_reqEvent);
 	}
 }
 

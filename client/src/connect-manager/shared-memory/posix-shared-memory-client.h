@@ -4,6 +4,7 @@
 #if defined(__APPLE__) || defined(__linux__)
 
 #include "shared-memory-client.h"
+#include "shared-memory/native-layout.h"
 #include <atomic>
 #include <semaphore.h>
 
@@ -51,7 +52,7 @@ public:
 	void releaseReplySlot() override;
 
 private:
-	struct SharedMemory;
+	using SharedMemory = rapidlink::shm::NativeLayout;
 
 	/** shm_open 返回的文件描述符 */
 	int m_fd;

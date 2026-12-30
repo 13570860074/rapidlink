@@ -9,12 +9,12 @@
 #include <algorithm>
 #include <utility>
 
-namespace runtime
+namespace rapidlink
 {
 
-	FWasmHostConnectService::FWasmHostConnectService() = default;
+	FWasmHostConnectionService::FWasmHostConnectionService() = default;
 
-	FWasmHostConnectService::~FWasmHostConnectService()
+	FWasmHostConnectionService::~FWasmHostConnectionService()
 	{
 		auto slots = std::move(this->m_wasmSlots);
 		this->m_wasmSlots.clear();
@@ -28,7 +28,7 @@ namespace runtime
 		}
 	}
 
-	void FWasmHostConnectService::onInit()
+	void FWasmHostConnectionService::onInit()
 	{
 		const int boundPort = this->port();
 		if (boundPort > 0)
@@ -37,13 +37,13 @@ namespace runtime
 		}
 	}
 
-	void FWasmHostConnectService::onWasmSlotRecv(void *userData, const uint8_t *data, uint32_t len)
+	void FWasmHostConnectionService::onWasmSlotRecv(void *userData, const uint8_t *data, uint32_t len)
 	{
 		FWasmSlot *slot = static_cast<FWasmSlot *>(userData);
-		slot->service->handleRecvBinaryMsg(slot->clientId, data, len);
+		slot->service->handleBinaryMessage(slot->clientId, data, len);
 	}
 
-	bool FWasmHostConnectService::reconcileWasmSlots()
+	bool FWasmHostConnectionService::reconcileWasmSlots()
 	{
 		if (!FWasmSabHub::ensureAttached())
 		{
@@ -63,6 +63,14 @@ namespace runtime
 			const uint32_t slotCid = FWasmSabHub::slotClientId(slotIdx);
 			std::shared_ptr<FWasmSlot> &slot = this->m_wasmSlots[slotIdx];
 
+			// 客户端在宿主首次轮询前撤销握手，尚未创建 transport，也要回收槽位。
+			if (!slot && state == FWasmSabHub::kSlotStateClosing)
+			{
+				FWasmSabHub::resetSlotToFree(slotIdx);
+				hasActivity = true;
+				continue;
+			}
+
 			if (slot != nullptr &&
 				(state == FWasmSabHub::kSlotStateClosing ||
 				 state == FWasmSabHub::kSlotStateFree ||
@@ -74,29 +82,24 @@ namespace runtime
 					dead->transport->cancelSends();
 					dead->transport->close();
 				}
-				if (FWasmSabHub::slotState(slotIdx) == FWasmSabHub::kSlotStateClosing)
-				{
-					FWasmSabHub::resetSlotToFree(slotIdx);
-				}
 				this->handleDisconnected(dead->clientId);
 				hasActivity = true;
 			}
 
 			if (this->m_wasmSlots[slotIdx] == nullptr &&
 				state == FWasmSabHub::kSlotStateConnecting &&
-				slotCid != 0U)
+				slotCid != 0U && FWasmSabHub::tryOpenSlot(slotIdx, slotCid))
 			{
-				FWasmSabHub::setSlotState(slotIdx, FWasmSabHub::kSlotStateOpen);
-				std::shared_ptr<FWasmSlot> next(new FWasmSlot());
+				auto next = std::make_shared<FWasmSlot>();
 				next->service = this;
 				next->clientId = slotCid;
 				std::unique_ptr<FSharedMemoryServer> server(new FWasmSharedMemoryServer(slotIdx));
 				next->transport.reset(new FSharedMemoryTransport(std::move(server)));
 				if (next->transport->listen(slotCid, localVersion))
 				{
-					next->transport->setRecvCallback(&FWasmHostConnectService::onWasmSlotRecv, next.get());
+					next->transport->setRecvCallback(&FWasmHostConnectionService::onWasmSlotRecv, next.get());
 					this->m_wasmSlots[slotIdx] = std::move(next);
-					this->handleConnection(slotCid);
+					this->handleConnected(slotCid);
 					hasActivity = true;
 				}
 				else
@@ -108,12 +111,12 @@ namespace runtime
 		return hasActivity;
 	}
 
-	int FWasmHostConnectService::port()
+	int FWasmHostConnectionService::port()
 	{
 		return FWasmSabHub::virtualPort();
 	}
 
-	bool FWasmHostConnectService::poll()
+	bool FWasmHostConnectionService::poll()
 	{
 		bool hasActivity = this->reconcileWasmSlots();
 		for (size_t i = 0U; i < this->m_wasmSlots.size(); ++i)
@@ -127,7 +130,7 @@ namespace runtime
 		return hasActivity;
 	}
 
-	bool FWasmHostConnectService::sendBinaryParts(unsigned int client, const uint8_t *head, uint32_t headLen, const uint8_t *body, uint32_t bodyLen)
+	bool FWasmHostConnectionService::sendBinaryParts(uint32_t clientId, const uint8_t *head, uint32_t headLen, const uint8_t *body, uint32_t bodyLen)
 	{
 		if (head == nullptr || headLen == 0U || (bodyLen > 0U && body == nullptr))
 		{
@@ -136,7 +139,7 @@ namespace runtime
 		for (size_t i = 0U; i < this->m_wasmSlots.size(); ++i)
 		{
 			std::shared_ptr<FWasmSlot> slot = this->m_wasmSlots[i];
-			if (slot && slot->clientId == client && slot->transport)
+			if (slot && slot->clientId == clientId && slot->transport)
 			{
 				return slot->transport->sendParts(head, headLen, body, bodyLen);
 			}
@@ -144,7 +147,7 @@ namespace runtime
 		return false;
 	}
 
-	void FWasmHostConnectService::closeFastChannel(unsigned int clientId)
+	void FWasmHostConnectionService::closeFastChannel(uint32_t clientId)
 	{
 		for (size_t i = 0U; i < this->m_wasmSlots.size(); ++i)
 		{
@@ -161,13 +164,13 @@ namespace runtime
 		}
 	}
 
-	void FWasmHostConnectService::closeClient(uint32_t clientId)
+	void FWasmHostConnectionService::closeClient(uint32_t clientId)
 	{
 		this->closeFastChannel(clientId);
 		this->handleDisconnected(clientId);
 	}
 
-	bool FWasmHostConnectService::waitForRequest()
+	bool FWasmHostConnectionService::waitForRequest()
 	{
 		uint32_t pendingMask = 0U;
 		const size_t count = std::min<size_t>(this->m_wasmSlots.size(), FWasmSabHub::kMaxSupportedClients);
@@ -182,10 +185,10 @@ namespace runtime
 		return FWasmSabHub::waitForWake(pendingMask);
 	}
 
-	bool FWasmHostConnectService::supportsSyncWait() const
+	bool FWasmHostConnectionService::supportsSyncWait() const
 	{
 		return FWasmSabHub::supportsSyncWait();
 	}
-} // namespace runtime
+} // namespace rapidlink
 
 #endif

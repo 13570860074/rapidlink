@@ -3,7 +3,7 @@ import { EventManager } from "@/event/event.manager";
 import { TaskManager } from "@/task/task.manager";
 import { Manager } from "./manager";
 
-/** 脚本客户端应用容器：按依赖顺序管理事件、任务与连接三大管理器生命周期 */
+/** 客户端应用容器，按依赖顺序管理事件、任务与连接三大管理器的生命周期。 */
 export class Application {
     private readonly m_eventManager = new EventManager(this);
     private readonly m_taskManager = new TaskManager(this);

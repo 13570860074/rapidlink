@@ -1,10 +1,10 @@
 #ifndef RAPIDLINK_CLIENT_SHARED_MEMORY_TRANSPORT_H
 #define RAPIDLINK_CLIENT_SHARED_MEMORY_TRANSPORT_H
 
+#include "protocol/wire-limits.h"
 #include "shared-memory-client.h"
 
 #include <atomic>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -17,9 +17,9 @@
  *
  * 职责：
  * 1. 串行化发送并屏蔽底层单槽读写细节；
- * 2. 支持任意大小消息（含 > 1 MiB）：按 1 MiB 分片阻塞发送，总超时 2 秒；
+ * 2. 支持任意大小消息（含 > 1 MiB）：按 1 MiB 分片阻塞发送直至写入或对端断开/取消；
  * 3. 接收方向支持握手原始块读取（pollRawChunk）与 Envelope 流式粘包/分片重组（pollOne）；
- * 4. 支持跨线程立即取消阻塞发送（cancelSends/close）与无锁可读探测（hasReadableData）。
+ * 4. 支持跨线程立即取消阻塞发送（cancelSends/abort/close）与无锁可读探测（hasReadableData）。
  */
 class SharedMemoryTransport
 {
@@ -35,7 +35,7 @@ public:
 
 	/**
 	 * 阻塞发送完整消息（兼容 > 1 MiB 分片发送）：
-	 * 等待槽位空闲并逐片写入，全部写完返回 true；超时（2 秒）、取消或断开返回 false。
+	 * 等待槽位空闲并逐片写入，全部写完返回 true；取消、中止或断开返回 false。
 	 */
 	bool send(const uint8_t *data, uint32_t len);
 
@@ -59,9 +59,6 @@ public:
 	/** 非阻塞读取一条完整 Envelope 业务消息（优先尝试 tryDirect 零中间拷贝消费，未命中则写入 message） */
 	PollResult pollOne(std::vector<uint8_t> &message, DirectConsumeFn tryDirect = nullptr, void *userData = nullptr);
 
-	/** 无锁判断当前是否有待消费的缓存数据或可读回复槽 */
-	bool hasReadableData() const;
-
 	/** 线程安全无锁检查底层回复槽位是否有未消费数据（供后台唤醒线程调用） */
 	bool hasReadableSlot() const;
 
@@ -77,6 +74,12 @@ public:
 	/** 判断传输通道是否仍可用 */
 	bool isOpen() const;
 
+	/** 设置跨线程发送中止标志（WebSocket 断开时由后台线程置位） */
+	void setAbortFlag(std::shared_ptr<std::atomic_bool> flag)
+	{
+		this->m_abort = std::move(flag);
+	}
+
 	/** 立即唤醒并中止正在阻塞的发送 */
 	void cancelSends();
 
@@ -85,13 +88,10 @@ public:
 
 private:
 	/** 单槽最大传输字节数（1 MiB） */
-	static constexpr uint32_t kMaxChunkBytes = SharedMemoryClient::kChunkCapacity;
+	static constexpr uint32_t kMaxChunkBytes = rapidlink::kSharedMemoryChunkBytes;
 
 	/** 接收方向允许重组的最大单条消息字节数（64 MiB） */
-	static constexpr uint32_t kMaxMessageBytes = SharedMemoryClient::kMaxMessageBytes;
-
-	/** 单次 send() 阻塞发送总超时（2 秒，与 runtime 保持一致） */
-	static constexpr auto kBlockingSendTimeout = std::chrono::seconds(2);
+	static constexpr uint32_t kMaxMessageBytes = rapidlink::kMaxWireFrameBytes;
 
 	/** 槽位忙时先短促 yield 次数，超出后转为休眠 */
 	static constexpr uint32_t kSpinYieldCount = 32U;
@@ -99,8 +99,8 @@ private:
 	/** 阻塞发送重试休眠间隔（500 微秒，由 nanotime_sleep 执行） */
 	static constexpr uint64_t kSendRetrySleepNs = 500000ULL;
 
-	/** 阻塞等待请求槽空闲并写入单个分片 */
-	bool sendChunkBlocking(const uint8_t *data, uint32_t len, const std::chrono::steady_clock::time_point &deadline);
+	/** 阻塞等待请求槽空闲并写入单个分片；直至写入或取消/中止/断开 */
+	bool sendChunkBlocking(const uint8_t *data, uint32_t len);
 
 	/** 尝试从 m_recvBuffer 中提取一条完整 Envelope 消息；包头异常时关闭通道 */
 	bool extractBufferedMessage(std::vector<uint8_t> &message);
@@ -120,8 +120,7 @@ private:
 	/** 复用的单槽临时读取缓冲 */
 	std::vector<uint8_t> m_chunkScratch;
 
-	/** 协商后的 Envelope 协议版本与头部长度（通过 envelope_header_size 动态获取） */
-	uint32_t m_envelopeVersion = 0U;
+	/** 协商后的 Envelope 头部长度（通过 envelope_header_size 动态获取） */
 	uint32_t m_headerSize = 0U;
 
 	/** 通道是否已打开 */
@@ -129,6 +128,9 @@ private:
 
 	/** 是否已请求取消发送（原子标志，可跨线程立即唤醒阻塞发送） */
 	std::atomic_bool m_cancelled{false};
+
+	/** 跨线程断开中止标志（由 HostFastChannel 在 open 时注入，WS 断开线程可安全置位） */
+	std::shared_ptr<std::atomic_bool> m_abort;
 };
 
 #endif

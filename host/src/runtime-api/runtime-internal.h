@@ -3,6 +3,16 @@
 
 #include "runtime-sdk.h"
 
+/** 标记当前主线程正在执行 Runtime 回调/轮询/同步等待栈，延迟期间调用的 runtime_destroy 避免 UAF */
+struct FRuntimeActiveScope
+{
+    FRuntimeActiveScope();
+    ~FRuntimeActiveScope();
+};
+
+/** 查询是否已请求延迟销毁（用于及时中断突发轮询循环） */
+bool runtime_is_destroy_pending(void);
+
 /** 派发客户端连接打开回调 */
 void runtime_dispatch_open(uint32_t clientId);
 

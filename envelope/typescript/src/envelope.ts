@@ -51,8 +51,8 @@ export enum EnvelopeType {
     Request = 1,
     Response = 2,
     Stream = 3,
-    Cancel = 4,
-    Event = 5,
+    Event = 4,
+    Cancel = 5,
 }
 
 /** 正交控制位图（与业务 flag 完全隔离） */
@@ -60,10 +60,13 @@ export enum EnvelopeCtrl {
     None = 0x0000,
     Open = 0x0001,
     End = 0x0002,
-    ExpectReply = 0x0004,
+    Error = 0x0004,
+    /** 发送端正在同步等待本帧回复，须同时设置 ExpectReply。 */
+    Sync = 0x0008,
+    ExpectReply = 0x0010,
 }
 
-const ALLOWED_CTRL_MASK_V1: number = EnvelopeCtrl.Open | EnvelopeCtrl.End | EnvelopeCtrl.ExpectReply;
+const ALLOWED_CTRL_MASK_V1: number = EnvelopeCtrl.Open | EnvelopeCtrl.End | EnvelopeCtrl.ExpectReply | EnvelopeCtrl.Error | EnvelopeCtrl.Sync;
 
 /** Envelope 编码入参接口（version 默认当前协议版本，ctrl 默认 None，seq 默认 0） */
 export interface IEnvelope {
@@ -80,7 +83,8 @@ export interface IEnvelope {
 function envelopeHeaderFieldsValid(version: number, type: number, ctrl: number, id: number, seq: number, flag: number, payloadLen: number): boolean {
     /** v1 */
     if (version === EEnvelopeProtoVersion.v1_0_0) {
-        if ((ctrl | 0) !== ctrl || ctrl < 0 || ctrl > 0xffff || (ctrl & ~ALLOWED_CTRL_MASK_V1) !== 0) {
+        if ((ctrl | 0) !== ctrl || ctrl < 0 || ctrl > 0xffff || (ctrl & ~ALLOWED_CTRL_MASK_V1) !== 0 ||
+            ((ctrl & EnvelopeCtrl.Sync) !== 0 && (ctrl & EnvelopeCtrl.ExpectReply) === 0)) {
             return false;
         }
         if (!Number.isSafeInteger(id) || id < 0) {
@@ -95,7 +99,7 @@ function envelopeHeaderFieldsValid(version: number, type: number, ctrl: number, 
 
         switch (type) {
             case EnvelopeType.Request:
-                if ((ctrl & (EnvelopeCtrl.Open | EnvelopeCtrl.End)) !== 0) {
+                if ((ctrl & (EnvelopeCtrl.Open | EnvelopeCtrl.End | EnvelopeCtrl.Error)) !== 0) {
                     return false;
                 }
                 if ((ctrl & EnvelopeCtrl.ExpectReply) !== 0 && id === 0) {
@@ -103,13 +107,16 @@ function envelopeHeaderFieldsValid(version: number, type: number, ctrl: number, 
                 }
                 break;
             case EnvelopeType.Response:
-                if (id === 0 || ctrl !== EnvelopeCtrl.None) {
+                if (id === 0 || (ctrl & ~EnvelopeCtrl.Error) !== 0) {
                     return false;
                 }
                 break;
             case EnvelopeType.Stream:
             case EnvelopeType.Event:
                 if (id === 0) {
+                    return false;
+                }
+                if ((ctrl & EnvelopeCtrl.Error) !== 0) {
                     return false;
                 }
                 if ((ctrl & (EnvelopeCtrl.Open | EnvelopeCtrl.End)) === (EnvelopeCtrl.Open | EnvelopeCtrl.End)) {

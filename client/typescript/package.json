@@ -16,6 +16,12 @@
       "browser": "./dist/browser.js",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./advanced": {
+      "types": "./dist/advanced.d.ts",
+      "browser": "./dist/advanced.browser.js",
+      "import": "./dist/advanced.js",
+      "default": "./dist/advanced.js"
     }
   },
   "files": [
@@ -34,12 +40,15 @@
     "native:macos:arm64": "cmake -S .. --preset release-node-macos-arm64 && cmake --build ../build/macos-release-arm64 --target node_native --parallel",
     "native:macos:x64": "cmake -S .. --preset release-node-macos-x86_64 && cmake --build ../build/macos-release-x86_64 --target node_native --parallel",
     "native:linux:x64": "cmake -S .. --preset release-node-linux && cmake --build ../build/linux-release-x64 --target node_native --parallel",
-    "test": "npm run build && node --test test/native-binding.test.mjs test/wasm-sab.test.mjs test/host-client-e2e.test.mjs",
-    "test:integration": "node --test test/shared-memory.test.mjs",
+    "test": "npm run build && node test/run.mjs",
+    "test:integration": "npm run build && node test/run.mjs --strict",
+    "test:pack": "node test/run.mjs --pack",
+    "prepack": "npm run build",
+    "prepublishOnly": "npm run test:pack",
     "pack:check": "npm pack --dry-run"
   },
   "dependencies": {
-    "@rapidlink/envelope": "file:../../envelope/typescript"
+    "@rapidlink/envelope": "^1.1.0"
   },
   "devDependencies": {
     "@types/node": "^22.15.18",

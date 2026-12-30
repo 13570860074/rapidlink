@@ -1,6 +1,7 @@
 #ifndef RAPIDLINK_CLIENT_HOST_FAST_CHANNEL_H
 #define RAPIDLINK_CLIENT_HOST_FAST_CHANNEL_H
 
+#include "connect-manager/connection-types.h"
 #include "connect-manager/shared-memory/shared-memory-transport.h"
 
 #include <atomic>
@@ -9,6 +10,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -21,7 +23,7 @@
  * 2. 提供 trySend() 统一业务发送路由（未激活返回 Inactive 交由调用方回退 WS）；
  * 3. 在主线程 poll() 中驱动握手核对、超时回退与业务消息批量收割，并通过全局 EventManager 分发事件。
  */
-class HostFastChannel
+class HostFastChannel : public std::enable_shared_from_this<HostFastChannel>
 {
 public:
 	/** 发送结果（与 runtime 的 FHostFastChannel::SendResult 保持一致） */
@@ -43,7 +45,7 @@ public:
 		void (*onFallback)(void *userData, uint32_t clientId) = nullptr;
 	};
 
-	HostFastChannel();
+	explicit HostFastChannel(const ConnectionDispatch &dispatch);
 	~HostFastChannel();
 
 	HostFastChannel(const HostFastChannel &) = delete;
@@ -61,8 +63,8 @@ public:
 	/** 判断指定客户端是否处于升级等待中 */
 	bool isOpening(uint32_t clientId) const;
 
-	/** 判断指定客户端是否已激活共享内存通道 */
-	bool isActive(uint32_t clientId) const;
+	/** 任意线程调用：WebSocket 断开时立即中止该客户端阻塞中的共享内存发送 */
+	void abortSends(uint32_t clientId);
 
 	/** 关闭并移除指定客户端的共享内存通道 */
 	void close(uint32_t clientId);
@@ -72,9 +74,6 @@ public:
 
 	/** 尝试通过加速通道发送业务消息 */
 	SendResult trySend(uint32_t clientId, const uint8_t *data, uint32_t len);
-
-	/** 同步直通消费回调（仅允许做同步等待匹配与拷贝，不得触发 JS 回调或重入） */
-	using DirectMessageFn = bool (*)(void *userData, uint32_t clientId, const uint8_t *data, uint32_t len);
 
 	/** 驱动所有通道的握手核对、超时检查和业务回复批量收割；返回本次处理的业务消息条数 */
 	size_t poll(size_t maxEvents, DirectMessageFn tryDirect = nullptr, void *userData = nullptr);
@@ -108,6 +107,7 @@ private:
 		std::string channelName;
 		std::chrono::steady_clock::time_point deadline;
 		std::unique_ptr<SharedMemoryTransport> transport;
+		std::shared_ptr<std::atomic_bool> sendAbort;
 		std::unique_ptr<std::atomic_bool> stopWake;
 		std::thread wakeThread;
 	};
@@ -127,7 +127,7 @@ private:
 	/** 同步突发退出到事件循环后恢复休眠门控并执行 Dekker 复查 */
 	void reArmAfterSyncBurst();
 
-	/** 主线程事件收割与突发续期轮询主循环（对标 runtime 侧 onPollTimer） */
+	/** 主线程事件收割与突发续期轮询主循环（对标 runtime 侧 onPollDispatch） */
 	void runDispatchLoop();
 
 	/** 批量设置所有通道的客户端休眠门控位；waiting=true 时执行 Dekker 复查并返回是否存在漏网可读槽位 */
@@ -147,6 +147,9 @@ private:
 
 	/** 刷新单通道热路径缓存 */
 	void refreshSingleChannelCache();
+
+	/** 唤醒线程也读取调度回调，不随主线程的通道状态回调一起重置。 */
+	const ConnectionDispatch m_dispatch;
 
 	/** 所属连接服务回调 */
 	Callbacks m_callbacks;
@@ -172,6 +175,10 @@ private:
 
 	/** 复用的单条接收消息缓冲，避免逐包重新分配 */
 	std::vector<uint8_t> m_receivedPacket;
+
+	/** 跨线程断开中止标志表（WS 线程调用 abortSends() 时仅加此锁置位） */
+	std::mutex m_abortMutex;
+	std::map<uint32_t, std::shared_ptr<std::atomic_bool>> m_abortFlags;
 };
 
 #endif

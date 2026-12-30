@@ -2,6 +2,20 @@
 
 Runtime Envelope 的独立 CMake 子项目。模块只负责 32 字节对齐 Envelope 头（头部长度通过 `envelope_header_size(version)` 查询）和不透明 payload 的编解码，不依赖 Rapidbuf 或具体业务协议。
 
+V1 采用 32 字节小端包头。消息类型 `Request`、`Response`、`Stream`、`Event`、`Cancel` 依次为 `1`、`2`、`3`、`4`、`5`。
+
+| 控制位 | 数值 | 用途 |
+| --- | --- | --- |
+| `OPEN` | `0x0001` | 开流或订阅 |
+| `END` | `0x0002` | 结束流或退订 |
+| `ERROR` | `0x0004` | 错误回复，仅用于 `RESPONSE` |
+| `SYNC` | `0x0008` | 发送方同步等待，必须同时设置 `EXPECT_REPLY` |
+| `EXPECT_REPLY` | `0x0010` | 要求对端回复 |
+
+仅请求、流和事件可以要求回复。双方声明支持 `syncFlag` 时，RapidLink SDK 自动为同步调用设置 `SYNC | EXPECT_REPLY`（`0x0018`）。异步请求需要回复时使用 `EXPECT_REPLY`（`0x0010`）。
+
+**兼容性提示**　消息编号和控制位重排后仍使用版本号 1。握手无法识别旧编号，升级时请同步更新两端及其 SDK。
+
 ## CMake
 
 作为子项目使用：

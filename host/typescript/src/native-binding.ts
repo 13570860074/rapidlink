@@ -1,12 +1,14 @@
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import type { INativeRuntimeBinding } from "./types";
+import type { INativeRuntimeBinding } from "./types.js";
 
 /** 与 host/CMakeLists.txt 中的 RAPIDLINK_RUNTIME_VERSION 保持一致 */
 const RUNTIME_VERSION = "v1.0.0";
 
-let g_addon: { runtime?: INativeRuntimeBinding } | undefined;
+const ABI_VERSION = 2;
+const ENVELOPE_VERSION = 1;
+let g_binding: INativeRuntimeBinding | undefined;
 
 /** 映射 Node.js 平台标识到预构建产物命名标签 */
 function platformTag(): string {
@@ -27,15 +29,6 @@ function archTag(): string {
     return process.arch;
 }
 
-/** 加载缓存的 runtime_node 原生绑定对象 */
-export function loadNativeRuntimeBinding(): INativeRuntimeBinding {
-    const runtime = loadNativeAddon().runtime;
-    if (runtime === undefined) {
-        throw new Error("[@rapidlink/host] Invalid native module: runtime export is missing.");
-    }
-    return runtime;
-}
-
 /** 在源码目录或打包产物相邻的 prebuilds 目录中定位 .node 预构建文件 */
 function resolvePrebuildUrl(fileName: string): URL | null {
     const candidates = [
@@ -51,9 +44,9 @@ function resolvePrebuildUrl(fileName: string): URL | null {
 }
 
 /** 按当前平台与架构加载并缓存原生 .node 扩展模块 */
-function loadNativeAddon(): { runtime?: INativeRuntimeBinding } {
-    if (g_addon !== undefined) {
-        return g_addon;
+export function loadNativeRuntimeBinding(): INativeRuntimeBinding {
+    if (g_binding !== undefined) {
+        return g_binding;
     }
 
     const fileName = `runtime_node_${platformTag()}_${archTag()}_${RUNTIME_VERSION}.node`;
@@ -67,6 +60,18 @@ function loadNativeAddon(): { runtime?: INativeRuntimeBinding } {
     }
 
     const require = createRequire(import.meta.url);
-    g_addon = require(fileURLToPath(addonUrl)) as { runtime?: INativeRuntimeBinding };
-    return g_addon;
+    const { runtime } = require(fileURLToPath(addonUrl)) as { runtime?: INativeRuntimeBinding };
+    if (typeof runtime?.abiVersion !== "function" || typeof runtime.envelopeVersion !== "function") {
+        throw new Error(`[@rapidlink/host] Missing runtime version exports in ${fileName}.`);
+    }
+    const abi = runtime.abiVersion();
+    const envelope = runtime.envelopeVersion();
+    if (abi !== ABI_VERSION || envelope !== ENVELOPE_VERSION) {
+        throw new Error(
+            `[@rapidlink/host] Incompatible ${fileName}: expected ABI ${ABI_VERSION}, Envelope ${ENVELOPE_VERSION}, ` +
+            `got ABI ${abi}, Envelope ${envelope}. Rebuild the runtime_node target.`,
+        );
+    }
+    g_binding = runtime;
+    return runtime;
 }

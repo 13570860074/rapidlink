@@ -10,7 +10,7 @@
 #include <vector>
 #include "shared-memory/shared-memory-transport.h"
 
-namespace runtime
+namespace rapidlink
 {
 
 	class FHostFastChannel;
@@ -41,7 +41,7 @@ namespace runtime
 	 * 宿主与脚本之间的可选共享内存加速通道（Fast Track）。
 	 *
 	 * 生命周期由 WebSocket 控制面协商：prepare() 创建映射 -> WS 回复成功 -> activate() 启用；
-	 * 空闲时通过内核事件按需唤醒主线程（0% CPU），突发流量期在 200us 自旋窗口内零系统调用连续收割。
+	 * 空闲时阻塞等待内核事件，唤醒主线程后用 200us 自旋窗口连续收发。
 	 */
 	class FHostFastChannel
 	{
@@ -49,10 +49,7 @@ namespace runtime
 		FHostFastChannel();
 		~FHostFastChannel();
 
-		/** 启动主线程 5ms 兜底轮询定时器（不自动创建任何客户端映射） */
-		void onInit();
-
-		/** 停止定时器并释放全部通道 */
+		/** 停止监听并释放全部通道 */
 		void close();
 
 		/** 为指定客户端创建共享内存映射并写入握手名称；activate() 前仍处于 Pending 状态 */
@@ -70,11 +67,11 @@ namespace runtime
 		/** 主线程进入同步等待前关闭服务端休眠门控，避免客户端回执触发多余跨进程唤醒 */
 		void beginSyncWait();
 
+		/** 在任何派发深度下均可短暂休眠。置位后复查槽位，返回 true 表示无需阻塞。 */
+		bool setSyncSleeping(bool sleeping) { return setClientsRequestWaiting(sleeping); }
+
 		/** 主线程退出同步等待后恢复服务端休眠门控（Dekker 复查，若已有新数据立即补发调度） */
 		void endSyncWait();
-
-		/** 根据当前进程 PID 与客户端 ID 生成跨平台共享内存名称 */
-		static std::string channelName(unsigned int clientId);
 
 		/** 发送结果：Inactive 表示未激活（可回退 WS），Sent 表示成功，Failed 表示发送失败 */
 		enum class SendResult
@@ -84,20 +81,16 @@ namespace runtime
 			Failed
 		};
 
-		/** 尝试通过已激活的加速通道发送业务消息 */
-		SendResult trySend(unsigned int clientId, const uint8_t *data, uint32_t len);
-
 		/** 尝试通过已激活的加速通道两段式直写发送业务消息（包头 + 负载，仅主线程无锁快路径） */
 		SendResult trySendParts(unsigned int clientId, const uint8_t *head, uint32_t headLen, const uint8_t *body, uint32_t bodyLen);
 
 	private:
 		using Clients = std::vector<std::shared_ptr<FHostFastChannelClient>>;
 
-		/** 定时轮询周期（毫秒） */
-		static constexpr uint32_t kPollIntervalMs = 5U;
-
-		/** 定时器触发有任务后的续期探测窗口（微秒） */
+		/** 收发有进展后的续期探测窗口（微秒） */
 		static constexpr uint32_t kBurstContinueWindowUs = 200U;
+		/** 每轮普通派发的时间预算。按批检查，不打断正在执行的回调。 */
+		static constexpr uint32_t kDispatchBudgetUs = 2000U;
 
 		/** 修改客户端集合前执行写时复制，避免影响重入 poll() 持有的快照 */
 		Clients &clientsForUpdate();
@@ -111,11 +104,14 @@ namespace runtime
 		/** 批量设置所有活跃客户端的服务端休眠门控位；waiting=true 时同时检查是否有漏网可读数据 */
 		bool setClientsRequestWaiting(bool waiting);
 
+		/** 将收包交还给主循环，补派已到达但没有触发唤醒的请求。 */
+		void resumeRequestNotifications();
+
 		/** 刷新单客户端主线程直达缓存（调用方需持有 m_mutex 且处于主线程） */
 		void refreshSingleClientCacheLocked();
 
-		/** 主线程定时与唤醒统一入口（有任务时自动进入 200us 细粒度续期轮询） */
-		static void onPollTimer(void *parameter);
+		/** 主线程处理请求到达、回复槽可写和连接关闭通知（有任务时自动进入 200us 细粒度续期轮询） */
+		static void onPollDispatch(void *parameter);
 
 		/** 底层共享内存强类型接收回调 */
 		static void onRecvBinaryMsg(void *userData, const uint8_t *data, uint32_t len);
@@ -133,8 +129,8 @@ namespace runtime
 		/** 当前主线程 poll() 嵌套深度（>0 时推迟 processPendingCloses 释放，避免重入同步等待期间释放正在执行的 transport） */
 		uint32_t m_pollDepth = 0U;
 
-		/** 当前主线程 onPollTimer 嵌套深度（>0 时推迟恢复服务端休眠门控） */
-		uint32_t m_pollTimerDepth = 0U;
+		/** 当前主线程 onPollDispatch 嵌套深度（>0 时推迟恢复服务端休眠门控） */
+		uint32_t m_pollDispatchDepth = 0U;
 
 		/** 等待主线程释放的客户端 ID 列表 */
 		std::vector<uint32_t> m_closeClients;
@@ -148,12 +144,9 @@ namespace runtime
 		/** 无锁标记：是否存在等待主线程处理的关闭请求 */
 		std::atomic_bool m_hasClientChanges{false};
 
-		/** 主线程 5ms 周期定时器 ID */
-		uint32_t m_pollTimerId;
-
 		/** 服务是否正在关闭 */
 		std::atomic_bool m_closing;
 	};
-} // namespace runtime
+} // namespace rapidlink
 
 #endif

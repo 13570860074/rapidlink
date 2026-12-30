@@ -3,11 +3,13 @@
 #include "connect-manager/connect-manager.h"
 #include "event-manager/event-manager.h"
 #include "nanotime.h"
+#include "sync-limits.h"
 #include "system-manager/system-manager.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <utility>
 
 #if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
 #include <intrin.h>
@@ -48,7 +50,8 @@ namespace
 	struct SyncWaitGateGuard
 	{
 		ConnectManager *connectManager = nullptr;
-		explicit SyncWaitGateGuard(bool active)
+		const std::shared_ptr<bool> alive;
+		SyncWaitGateGuard(bool active, const std::shared_ptr<bool> &lifetime) : alive(lifetime)
 		{
 			if (active)
 			{
@@ -64,7 +67,8 @@ namespace
 		}
 		~SyncWaitGateGuard()
 		{
-			if (this->connectManager != nullptr)
+			/** 同步回调可以销毁整个客户端，此时连接管理器也已释放。 */
+			if (*alive && this->connectManager != nullptr)
 			{
 				this->connectManager->endSyncWait();
 			}
@@ -72,36 +76,23 @@ namespace
 	};
 }
 
-TaskManager::TaskManager() : FManager()
-{
-	this->m_callbacks = {};
-}
-
 TaskManager::~TaskManager()
 {
-	if (this->m_alive)
-	{
-		*this->m_alive = false;
-	}
-	this->m_callbacks = {};
-
+	*this->m_alive = false;
 	for (FSyncWait *wait : this->m_syncWaits)
 	{
 		wait->ok = false;
 		wait->done = true;
 	}
-	this->m_syncWaits.clear();
+}
 
-	std::vector<PendingEvent *> leftover;
-	{
-		std::lock_guard<std::mutex> lock(this->m_queueMutex);
-		leftover.swap(this->m_pendingEvents);
-		this->m_hasPending.store(false);
-	}
-	for (PendingEvent *event : leftover)
-	{
-		this->m_eventPool.release(event);
-	}
+bool TaskManager::enqueue(PendingEvent event)
+{
+	std::lock_guard<std::mutex> lock(this->m_queueMutex);
+	const bool first = this->m_pendingEvents.empty();
+	this->m_pendingEvents.push_back(std::move(event));
+	this->m_hasPending.store(true, std::memory_order_release);
+	return first;
 }
 
 void TaskManager::onPlatformTaskDispatch(void *userData)
@@ -109,38 +100,22 @@ void TaskManager::onPlatformTaskDispatch(void *userData)
 	static_cast<TaskManager *>(userData)->implement();
 }
 
-void TaskManager::onHostOpenEvent(void *userData, uint32_t clientId, uint32_t envelopeVersion)
+void TaskManager::onHostOpenEvent(void *userData, uint32_t clientId, uint32_t envelopeVersion, bool syncFlag)
 {
 	TaskManager *self = static_cast<TaskManager *>(userData);
 	if (clientId == 0U)
 	{
 		return;
 	}
-	PendingEvent *event = self->m_eventPool.acquire();
-	event->type = ETaskEventType::kHostOpen;
-	event->clientId = clientId;
-	event->envelopeVersion = envelopeVersion;
-	{
-		std::lock_guard<std::mutex> lock(self->m_queueMutex);
-		self->m_pendingEvents.push_back(event);
-		self->m_hasPending.store(true);
-	}
-	/** 始终先于后续 kHostBridge_Bind 投递主线程，确保业务回调拿到 clientId 时版本号已登记 */
+	self->enqueue({kHostOpen, clientId, {envelopeVersion, syncFlag}, {}});
+	/** 主线程投递会合并，绑定层以 kHostOpen 实际处理完成为准。 */
 	postToMainThread(&TaskManager::onPlatformTaskDispatch, self);
 }
 
 void TaskManager::onHostCloseEvent(void *userData, uint32_t clientId)
 {
 	TaskManager *self = static_cast<TaskManager *>(userData);
-	PendingEvent *event = self->m_eventPool.acquire();
-	event->type = ETaskEventType::kHostClose;
-	event->clientId = clientId;
-	{
-		std::lock_guard<std::mutex> lock(self->m_queueMutex);
-		self->m_pendingEvents.push_back(event);
-		self->m_hasPending.store(true);
-	}
-	if (self->isWaitingSync() == false)
+	if (self->enqueue({kHostClose, clientId, {}, {}}) && !self->isWaitingSync())
 	{
 		postToMainThread(&TaskManager::onPlatformTaskDispatch, self);
 	}
@@ -175,21 +150,42 @@ bool TaskManager::tryConsumeDirectMessage(void *userData, uint32_t clientId, con
 	}
 	envelope_t header = {};
 	if (envelope_decode(data, len, &header) != ENVELOPE_TRUE ||
-		header.type != ENVELOPE_MESSAGE_RESPONSE)
+		header.type != ENVELOPE_MESSAGE_RESPONSE || header.version != self->wireOptions(clientId).version)
 	{
 		return false;
 	}
-	for (auto it = self->m_syncWaits.begin(); it != self->m_syncWaits.end(); ++it)
+	return self->consumeSyncReply(clientId, header, data, len);
+}
+
+bool TaskManager::consumeSyncReply(uint32_t clientId, const envelope_t &header, const uint8_t *data, uint32_t len)
+{
+	for (auto it = this->m_syncWaits.begin(); it != this->m_syncWaits.end(); ++it)
 	{
 		FSyncWait *wait = *it;
 		if (wait->clientId == clientId && wait->taskId == header.id && wait->seq == header.seq)
 		{
-			self->m_syncWaits.erase(it);
+			this->m_syncWaits.erase(it);
 			deliverSyncReply(wait, data, len);
 			return true;
 		}
 	}
 	return false;
+}
+
+bool TaskManager::cancelSyncWaits(uint32_t clientId, uint64_t taskId, uint64_t seq)
+{
+	const auto end = std::remove_if(this->m_syncWaits.begin(), this->m_syncWaits.end(), [=](FSyncWait *wait) {
+		if (wait->clientId != clientId || (taskId && wait->taskId != taskId) || (seq && wait->seq != seq))
+		{
+			return false;
+		}
+		wait->ok = false;
+		wait->done = true;
+		return true;
+	});
+	const bool matched = end != this->m_syncWaits.end();
+	this->m_syncWaits.erase(end, this->m_syncWaits.end());
+	return matched;
 }
 
 void TaskManager::onHostMessageEvent(void *userData, uint32_t clientId, const uint8_t *data, uint32_t len)
@@ -201,34 +197,21 @@ void TaskManager::onHostMessageEvent(void *userData, uint32_t clientId, const ui
 		return;
 	}
 
-	/**
-	 * 非直通消息（异步事件、请求、取消等）统一经 m_pendingEvents 延迟到 poll() 退出后再派发，
-	 * 确保 JS 回调内嵌套调用 sendSync/sendSyncInto 时 HostConnectionService::m_inPoll 已复位，彻底避免重入死锁。
-	 */
-	PendingEvent *event = self->m_eventPool.acquire();
-	event->type = ETaskEventType::kHostMessage;
-	event->clientId = clientId;
-	event->raw.assign(data, data + len);
+	/** poll() 返回后再派发，保证回调内可重入 sendSync。 */
+	if (!self->enqueue({kHostMessage, clientId, {}, {data, data + len}}) || self->isWaitingSync())
 	{
-		std::lock_guard<std::mutex> lock(self->m_queueMutex);
-		self->m_pendingEvents.push_back(event);
-		self->m_hasPending.store(true);
+		return;
 	}
-	if (self->isWaitingSync() == false)
+	if (self->isMainThread())
 	{
-		/** 主线程加速通道突发派发循环中 poll() 返回后立刻 flushPending()，跳过多余的 uv_async_send */
-		if (self->isMainThread())
+		/** 加速通道本轮 poll 后会主动调用 flushPending。 */
+		ConnectManager *connect = Application::instance()->connectManager();
+		if (connect != nullptr && connect->isFastChannelDispatching())
 		{
-			if (Application *app = Application::instance())
-			{
-				if (app->connectManager() != nullptr && app->connectManager()->isFastChannelDispatching())
-				{
-					return;
-				}
-			}
+			return;
 		}
-		postToMainThread(&TaskManager::onPlatformTaskDispatch, self);
 	}
+	postToMainThread(&TaskManager::onPlatformTaskDispatch, self);
 }
 
 void TaskManager::flushPending()
@@ -242,7 +225,6 @@ void TaskManager::flushPending()
 void TaskManager::onInit()
 {
 	this->m_initThreadId = std::this_thread::get_id();
-	this->m_envelopeVersion = envelope_proto_version();
 	EventManager *eventManager = Application::instance()->eventManager();
 	eventManager->on(EEventType::kHostBridge_Open, reinterpret_cast<void *>(&TaskManager::onHostOpenEvent), this);
 	eventManager->on(EEventType::kHostBridge_Close, reinterpret_cast<void *>(&TaskManager::onHostCloseEvent), this);
@@ -252,102 +234,62 @@ void TaskManager::onInit()
 void TaskManager::setCallbacks(const FTaskCallbacks &callbacks) { this->m_callbacks = callbacks; }
 bool TaskManager::isMainThread() const { return std::this_thread::get_id() == this->m_initThreadId; }
 
-uint32_t TaskManager::envelopeVersion(uint32_t clientId) const
+TaskManager::WireOptions TaskManager::wireOptions(uint32_t clientId) const
 {
-	if (clientId != 0U && clientId == this->m_cachedVersionClientId)
+	if (clientId != 0U && clientId == this->m_cachedClientId)
 	{
-		return this->m_cachedNegotiatedVersion;
+		return this->m_cachedWire;
 	}
-	const auto client = this->m_hostEnvelopeVersions.find(clientId);
-	if (client == this->m_hostEnvelopeVersions.end())
+	const auto client = this->m_hosts.find(clientId);
+	if (client == this->m_hosts.end())
 	{
-		return 0U;
+		return {};
 	}
-	const uint32_t version = std::min(this->m_envelopeVersion, client->second);
-	this->m_cachedVersionClientId = clientId;
-	this->m_cachedNegotiatedVersion = version;
-	return version;
-}
-
-bool TaskManager::sendRaw(uint32_t clientId, uint32_t negotiatedVersion, uint32_t frameVersion,
-						  const uint8_t *data, uint32_t len)
-{
-	const uint8_t *sendData = data;
-	// 当调用方编码的协议版本与当前连接协商版本不一致时，在复用缓冲中原地覆写前 4 字节小端版本号
-	if (frameVersion != negotiatedVersion)
-	{
-		this->m_sendBytes.assign(data, data + len);
-		this->m_sendBytes[0] = static_cast<uint8_t>(negotiatedVersion);
-		this->m_sendBytes[1] = static_cast<uint8_t>(negotiatedVersion >> 8);
-		this->m_sendBytes[2] = static_cast<uint8_t>(negotiatedVersion >> 16);
-		this->m_sendBytes[3] = static_cast<uint8_t>(negotiatedVersion >> 24);
-		sendData = this->m_sendBytes.data();
-	}
-	return Application::instance()->connectManager()->sendBinaryMsg(clientId, sendData, len);
+	this->m_cachedClientId = clientId;
+	this->m_cachedWire = client->second;
+	return this->m_cachedWire;
 }
 
 void TaskManager::implement()
 {
-	if (this->m_hasPending.load() == false)
-	{
-		return;
-	}
-
-	std::vector<PendingEvent *> batch;
-	{
-		std::lock_guard<std::mutex> lock(this->m_queueMutex);
-		batch.swap(this->m_pendingEvents);
-		this->m_hasPending.store(false);
-	}
-
 	const std::shared_ptr<bool> alive = this->m_alive;
-	for (PendingEvent *event : batch)
+	while (*alive && this->m_hasPending.load(std::memory_order_acquire))
 	{
-		if (*alive == false)
+		/** 回调可再次 sendSync。只取当前事件，确保内层能看到所有已到达的帧。 */
+		PendingEvent event;
 		{
-			break;
+			std::lock_guard<std::mutex> lock(this->m_queueMutex);
+			event = std::move(this->m_pendingEvents.front());
+			this->m_pendingEvents.pop_front();
+			this->m_hasPending.store(!this->m_pendingEvents.empty(), std::memory_order_release);
 		}
-		const ETaskEventType type = event->type;
-		const uint32_t clientId = event->clientId;
-		const uint32_t envelopeVersion = event->envelopeVersion;
-		std::vector<uint8_t> raw;
-		raw.swap(event->raw);
-		this->m_eventPool.release(event);
-
-		switch (type)
+		const uint32_t clientId = event.clientId;
+		switch (event.type)
 		{
 		case ETaskEventType::kHostOpen:
-			this->m_hostEnvelopeVersions[clientId] = envelopeVersion;
-			this->m_cachedVersionClientId = clientId;
-			this->m_cachedNegotiatedVersion = std::min(this->m_envelopeVersion, envelopeVersion);
+			this->m_hosts[clientId] = event.wire;
+			this->m_cachedClientId = clientId;
+			this->m_cachedWire = event.wire;
+			if (this->m_callbacks.onHostRegistered != nullptr)
+			{
+				this->m_callbacks.onHostRegistered(this->m_callbacks.userData);
+			}
 			break;
 		case ETaskEventType::kHostClose:
-			this->m_hostEnvelopeVersions.erase(clientId);
-			if (this->m_cachedVersionClientId == clientId)
+			this->m_hosts.erase(clientId);
+			if (this->m_cachedClientId == clientId)
 			{
-				this->m_cachedVersionClientId = 0U;
-				this->m_cachedNegotiatedVersion = 0U;
+				this->m_cachedClientId = 0U;
+				this->m_cachedWire = {};
 			}
-			for (auto it = this->m_syncWaits.begin(); it != this->m_syncWaits.end();)
-			{
-				if ((*it)->clientId == clientId)
-				{
-					(*it)->ok = false;
-					(*it)->done = true;
-					it = this->m_syncWaits.erase(it);
-				}
-				else
-				{
-					++it;
-				}
-			}
+			this->cancelSyncWaits(clientId);
 			if (this->m_callbacks.onClose != nullptr)
 			{
 				this->m_callbacks.onClose(this->m_callbacks.userData, clientId);
 			}
 			break;
 		case ETaskEventType::kHostMessage:
-			this->handleMessage(clientId, raw.data(), static_cast<uint32_t>(raw.size()));
+			this->handleMessage(clientId, event.raw.data(), static_cast<uint32_t>(event.raw.size()));
 			break;
 		}
 	}
@@ -356,44 +298,20 @@ void TaskManager::implement()
 void TaskManager::handleMessage(uint32_t clientId, const uint8_t *data, uint32_t len)
 {
 	envelope_t header = {};
-	if (envelope_decode(data, len, &header) != ENVELOPE_TRUE)
+	if (envelope_decode(data, len, &header) != ENVELOPE_TRUE || header.version != this->wireOptions(clientId).version)
 	{
 		return;
 	}
 
-	if (header.type == ENVELOPE_MESSAGE_RESPONSE)
+	if (header.type == ENVELOPE_MESSAGE_RESPONSE && this->consumeSyncReply(clientId, header, data, len))
 	{
-		for (auto it = this->m_syncWaits.begin(); it != this->m_syncWaits.end(); ++it)
-		{
-			FSyncWait *wait = *it;
-			if (wait->clientId == clientId && wait->taskId == header.id && wait->seq == header.seq)
-			{
-				this->m_syncWaits.erase(it);
-				deliverSyncReply(wait, data, len);
-				return;
-			}
-		}
+		return;
 	}
-	else if (header.type == ENVELOPE_MESSAGE_CANCEL)
+	if (header.type == ENVELOPE_MESSAGE_CANCEL)
 	{
-		bool consumed = false;
-		for (auto it = this->m_syncWaits.begin(); it != this->m_syncWaits.end();)
-		{
-			FSyncWait *wait = *it;
-			if (wait->clientId == clientId && wait->taskId == header.id &&
-				(header.seq == 0ULL || wait->seq == header.seq))
-			{
-				wait->ok = false;
-				wait->done = true;
-				it = this->m_syncWaits.erase(it);
-				consumed = true;
-			}
-			else
-			{
-				++it;
-			}
-		}
-		if (consumed == true)
+		/** 整流取消还要交给脚本层清理同一 ID 下的异步等待。 */
+		const bool matched = this->cancelSyncWaits(clientId, header.id, header.seq);
+		if (matched && header.seq != 0)
 		{
 			return;
 		}
@@ -407,7 +325,17 @@ void TaskManager::handleMessage(uint32_t clientId, const uint8_t *data, uint32_t
 
 bool TaskManager::sync(FSyncWait &wait)
 {
+	const std::shared_ptr<bool> alive = this->m_alive;
 	this->m_waitDepth.fetch_add(1U);
+	/** 此时已发出请求，重入发送可安全复用请求缓冲区。 */
+	if (this->m_callbacks.onSyncEnter != nullptr)
+	{
+		this->m_callbacks.onSyncEnter(this->m_callbacks.userData);
+		if (!*alive)
+		{
+			return false;
+		}
+	}
 
 	ConnectManager *connectManager = Application::instance()->connectManager();
 	bool hasDeadline = false;
@@ -415,17 +343,29 @@ bool TaskManager::sync(FSyncWait &wait)
 	uint32_t idleSpins = 0U;
 	while (wait.done == false)
 	{
+		if (!*alive)
+		{
+			return false;
+		}
 		bool hadQueued = false;
 		if (this->m_hasPending.load(std::memory_order_acquire))
 		{
 			hadQueued = true;
 			this->implement();
+			if (!*alive)
+			{
+				return false;
+			}
 			if (wait.done == true)
 			{
 				break;
 			}
 		}
 		const size_t polled = connectManager->poll(kWaitPollBatchSize, &TaskManager::tryConsumeDirectMessage, this);
+		if (!*alive)
+		{
+			return false;
+		}
 		if (wait.done == true)
 		{
 			break;
@@ -454,12 +394,45 @@ bool TaskManager::sync(FSyncWait &wait)
 		spinPause();
 	}
 
+	if (!*alive)
+	{
+		return false;
+	}
 	this->m_waitDepth.fetch_sub(1U);
 	if (this->isWaitingSync() == false && this->m_hasPending.load(std::memory_order_acquire) == true)
 	{
 		postToMainThread(&TaskManager::onPlatformTaskDispatch, this);
 	}
 	return wait.ok;
+}
+
+bool TaskManager::sendFrame(uint32_t clientId, const envelope_t &frame, const uint8_t *data, uint32_t len, bool sync)
+{
+	const auto wire = this->wireOptions(clientId);
+	if (wire.version == 0U)
+	{
+		return false;
+	}
+	auto *connect = Application::instance()->connectManager();
+	// 高层 SDK 已写好标识，直接转发。直接使用原生入口的调用方也无需构造 Sync 位。
+	const bool markSync = sync && wire.syncFlag;
+	if (frame.version == wire.version && ((frame.ctrl & ENVELOPE_CTRL_SYNC) != 0U) == markSync)
+	{
+		return connect->sendBinary(clientId, data, len);
+	}
+
+	/** 低层调用方可能按本地最高版本编码，不能假定两个版本的包头布局相同。 */
+	envelope_t target = frame;
+	target.version = wire.version;
+	target.ctrl = markSync ? frame.ctrl | ENVELOPE_CTRL_SYNC : frame.ctrl & ~ENVELOPE_CTRL_SYNC;
+	uint8_t *encoded = nullptr;
+	uint32_t size = 0U;
+	if (envelope_encode(&target, encoded, &size) != ENVELOPE_TRUE)
+	{
+		return false;
+	}
+	std::unique_ptr<uint8_t[]> packet(encoded);
+	return connect->sendBinary(clientId, packet.get(), size);
 }
 
 bool TaskManager::send(uint32_t clientId, const uint8_t *data, uint32_t len)
@@ -470,84 +443,57 @@ bool TaskManager::send(uint32_t clientId, const uint8_t *data, uint32_t len)
 	{
 		return false;
 	}
-	const uint32_t version = this->envelopeVersion(clientId);
-	if (version == 0U || this->sendRaw(clientId, version, header.version, data, len) == false)
+	if (!this->sendFrame(clientId, header, data, len, false))
 	{
 		return false;
 	}
 
-	if (header.type == ENVELOPE_MESSAGE_CANCEL && header.id != 0ULL)
+	if (header.type == ENVELOPE_MESSAGE_CANCEL)
 	{
-		for (auto it = this->m_syncWaits.begin(); it != this->m_syncWaits.end();)
-		{
-			FSyncWait *wait = *it;
-			if (wait->clientId == clientId && wait->taskId == header.id &&
-				(header.seq == 0ULL || wait->seq == header.seq))
-			{
-				wait->ok = false;
-				wait->done = true;
-				it = this->m_syncWaits.erase(it);
-			}
-			else
-			{
-				++it;
-			}
-		}
+		this->cancelSyncWaits(clientId, header.id, header.seq);
 	}
 	return true;
 }
 
 bool TaskManager::sendSync(uint32_t clientId, const uint8_t *data, uint32_t len, std::vector<uint8_t> &outReply)
 {
-	outReply.clear();
-	envelope_t header = {};
-	if (this->isMainThread() == false ||
-		envelope_decode(data, len, &header) != ENVELOPE_TRUE ||
-		header.id == 0ULL)
-	{
-		return false;
-	}
-	const uint32_t version = this->envelopeVersion(clientId);
-	if (version == 0U)
-	{
-		return false;
-	}
-
-	SyncWaitGateGuard syncGate(!this->isWaitingSync());
-	FSyncWait wait = {};
-	wait.clientId = clientId;
-	wait.taskId = header.id;
-	wait.seq = header.seq;
-	wait.outReply = &outReply;
-	this->m_syncWaits.push_back(&wait);
-
-	if (this->sendRaw(clientId, version, header.version, data, len) == false)
-	{
-		this->m_syncWaits.pop_back();
-		return false;
-	}
-	return this->sync(wait);
+	return this->sendAndWait(clientId, data, len, nullptr, 0U, outReply) != 0;
 }
 
 int32_t TaskManager::sendSyncInto(
 	uint32_t clientId, const uint8_t *data, uint32_t len,
 	uint8_t *replyBuf, uint32_t replyCap, std::vector<uint8_t> &overflowOut)
 {
+	return this->sendAndWait(clientId, data, len, replyBuf, replyCap, overflowOut);
+}
+
+int32_t TaskManager::sendSyncFast(
+	uint32_t clientId, const uint8_t *data, uint32_t len, uint64_t taskId, uint32_t frameVersion,
+	uint8_t *replyBuf, uint32_t replyCap, std::vector<uint8_t> &overflowOut)
+{
+	if (taskId == 0ULL)
+	{
+		overflowOut.clear();
+		return 0;
+	}
+	return this->sendAndWait(clientId, data, len, replyBuf, replyCap, overflowOut, taskId, frameVersion);
+}
+
+int32_t TaskManager::sendAndWait(
+	uint32_t clientId, const uint8_t *data, uint32_t len,
+	uint8_t *replyBuf, uint32_t replyCap, std::vector<uint8_t> &overflowOut,
+	uint64_t expectedId, uint32_t expectedVersion)
+{
 	overflowOut.clear();
 	envelope_t header = {};
-	if (this->isMainThread() == false ||
+	if (!this->isMainThread() || this->m_waitDepth.load(std::memory_order_relaxed) >= rapidlink::kMaxSyncDepth ||
 		envelope_decode(data, len, &header) != ENVELOPE_TRUE ||
-		header.id == 0ULL)
+		(header.ctrl & ENVELOPE_CTRL_EXPECT_REPLY) == 0U ||
+		(expectedId && (expectedId != header.id || expectedVersion != header.version)))
 	{
 		return 0;
 	}
-	const uint32_t version = this->envelopeVersion(clientId);
-	if (version == 0U)
-	{
-		return 0;
-	}
-
-	SyncWaitGateGuard syncGate(!this->isWaitingSync());
+	SyncWaitGateGuard syncGate(!this->isWaitingSync(), this->m_alive);
 	FSyncWait wait = {};
 	wait.clientId = clientId;
 	wait.taskId = header.id;
@@ -557,49 +503,7 @@ int32_t TaskManager::sendSyncInto(
 	wait.outReply = &overflowOut;
 	this->m_syncWaits.push_back(&wait);
 
-	if (this->sendRaw(clientId, version, header.version, data, len) == false)
-	{
-		this->m_syncWaits.pop_back();
-		return 0;
-	}
-	if (!this->sync(wait) || wait.outLen == 0U)
-	{
-		return 0;
-	}
-	if (wait.outLen <= replyCap && overflowOut.empty())
-	{
-		return static_cast<int32_t>(wait.outLen);
-	}
-	return -static_cast<int32_t>(wait.outLen);
-}
-
-int32_t TaskManager::sendSyncFast(
-	uint32_t clientId, const uint8_t *data, uint32_t len,
-	uint64_t taskId, uint32_t frameVersion,
-	uint8_t *replyBuf, uint32_t replyCap, std::vector<uint8_t> &overflowOut)
-{
-	overflowOut.clear();
-	if (this->isMainThread() == false || data == nullptr || len < 32U || taskId == 0ULL)
-	{
-		return 0;
-	}
-	const uint32_t version = this->envelopeVersion(clientId);
-	if (version == 0U)
-	{
-		return 0;
-	}
-
-	SyncWaitGateGuard syncGate(!this->isWaitingSync());
-	FSyncWait wait = {};
-	wait.clientId = clientId;
-	wait.taskId = taskId;
-	wait.seq = 0ULL;
-	wait.outBuf = replyBuf;
-	wait.outCap = replyCap;
-	wait.outReply = &overflowOut;
-	this->m_syncWaits.push_back(&wait);
-
-	if (this->sendRaw(clientId, version, frameVersion, data, len) == false)
+	if (!this->sendFrame(clientId, header, data, len, true))
 	{
 		this->m_syncWaits.pop_back();
 		return 0;

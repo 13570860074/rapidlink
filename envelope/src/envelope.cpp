@@ -7,7 +7,7 @@
 
 namespace
 {
-    const uint16_t kAllowedCtrlMask = ENVELOPE_CTRL_OPEN | ENVELOPE_CTRL_END | ENVELOPE_CTRL_EXPECT_REPLY;
+    const uint16_t kAllowedCtrlMask = ENVELOPE_CTRL_OPEN | ENVELOPE_CTRL_END | ENVELOPE_CTRL_EXPECT_REPLY | ENVELOPE_CTRL_ERROR | ENVELOPE_CTRL_SYNC;
 
     uint16_t read_u16(const uint8_t *bytes)
     {
@@ -69,7 +69,8 @@ namespace
         {
             return false;
         }
-        if ((envelope->ctrl & static_cast<uint16_t>(~kAllowedCtrlMask)) != 0U)
+        if ((envelope->ctrl & static_cast<uint16_t>(~kAllowedCtrlMask)) != 0U ||
+            ((envelope->ctrl & ENVELOPE_CTRL_SYNC) != 0U && (envelope->ctrl & ENVELOPE_CTRL_EXPECT_REPLY) == 0U))
         {
             return false;
         }
@@ -77,7 +78,7 @@ namespace
         switch (envelope->type)
         {
         case ENVELOPE_MESSAGE_REQUEST:
-            if ((envelope->ctrl & (ENVELOPE_CTRL_OPEN | ENVELOPE_CTRL_END)) != 0U)
+            if ((envelope->ctrl & (ENVELOPE_CTRL_OPEN | ENVELOPE_CTRL_END | ENVELOPE_CTRL_ERROR)) != 0U)
             {
                 return false;
             }
@@ -87,7 +88,7 @@ namespace
             }
             break;
         case ENVELOPE_MESSAGE_RESPONSE:
-            if (envelope->id == 0ULL || envelope->ctrl != ENVELOPE_CTRL_NONE)
+            if (envelope->id == 0ULL || (envelope->ctrl & static_cast<uint16_t>(~ENVELOPE_CTRL_ERROR)) != 0U)
             {
                 return false;
             }
@@ -95,6 +96,10 @@ namespace
         case ENVELOPE_MESSAGE_STREAM:
         case ENVELOPE_MESSAGE_EVENT:
             if (envelope->id == 0ULL)
+            {
+                return false;
+            }
+            if ((envelope->ctrl & ENVELOPE_CTRL_ERROR) != 0U)
             {
                 return false;
             }

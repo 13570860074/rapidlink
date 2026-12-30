@@ -1,0 +1,78 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { cpSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { build } from "esbuild";
+import { hostUrl } from "./support.mjs";
+
+const tsc = createRequire(import.meta.url).resolve("typescript/bin/tsc");
+const npm = process.env.npm_execpath;
+const pack = process.argv.includes("--pack");
+const strict = pack || process.argv.includes("--strict");
+
+function run(cwd, ...args) {
+    execFileSync(process.execPath, args, {
+        cwd, stdio: "inherit",
+        env: { ...process.env, RAPIDLINK_TEST_HOST_URL: hostUrl.href, RAPIDLINK_STRICT_TESTS: strict ? "1" : "0" },
+    });
+}
+
+function suite(cwd) {
+    if (strict) {
+        run(cwd, "--input-type=module", "-e", `
+            import { loadNativeConnectionBinding } from "@rapidlink/client/advanced";
+            import { loadNativeRuntimeBinding } from ${JSON.stringify(hostUrl.href)};
+            loadNativeConnectionBinding();
+            loadNativeRuntimeBinding();
+        `);
+    }
+    for (const [mode, resolution] of [["NodeNext", "NodeNext"], ["ESNext", "Bundler"]]) {
+        run(cwd, tsc, "--strict", "--noEmit", "--target", "ES2022", "--module", mode,
+            "--moduleResolution", resolution, "test/sdk-types.mts");
+    }
+    const tests = readdirSync(join(cwd, "test")).filter(name => name.endsWith(".test.mjs"));
+    run(cwd, "--test", "--test-concurrency=1", ...tests.map(name => join("test", name)));
+}
+
+/** 在仓库外安装实际 tarball，避免源码、开发依赖或工作区的原生文件掩盖漏包。 */
+async function testPackage() {
+    const dir = mkdtempSync(join(tmpdir(), "rapidlink-client-pack-"));
+    try {
+        run(process.cwd(), npm, "pack", "--pack-destination", dir);
+        // 同时验证本仓库的编解码器 tarball，无需先发布新版依赖。
+        run(process.cwd(), npm, "pack", "../../envelope/typescript", "--pack-destination", dir);
+        const tarballs = readdirSync(dir).filter(name => name.endsWith(".tgz")).map(name => join(dir, name));
+        writeFileSync(join(dir, "package.json"), '{"private":true,"type":"module"}');
+        run(dir, npm, "install", "--prefer-offline", "--ignore-scripts", "--no-audit", "--no-fund", ...tarballs);
+        const installed = join(dir, "node_modules", "@rapidlink", "client");
+        assert.deepEqual(readFileSync(join(installed, "dist", "LICENSE")), readFileSync("../../LICENSE"));
+        await build({
+            absWorkingDir: dir, platform: "browser", bundle: true, write: false, format: "esm",
+            stdin: { contents: 'export * from "@rapidlink/client"; export * from "@rapidlink/client/advanced";', resolveDir: dir },
+        });
+        cpSync("test", join(dir, "test"), { recursive: true });
+        suite(dir);
+        run(dir, "test/invalid-binding.mjs");
+        renameSync(join(installed, "prebuilds"), join(dir, "disabled-prebuilds"));
+        run(dir, "--input-type=module", "-e", `
+            import assert from "node:assert/strict";
+            import { RuntimeClient } from "@rapidlink/client";
+            import { loadNativeConnectionBinding } from "@rapidlink/client/advanced";
+            assert.throws(loadNativeConnectionBinding, /Native module not found/);
+            const client = new RuntimeClient();
+            await client.init();
+            assert.equal(client.connectManager().readHostRegistryJson(), null);
+            client.destroy();
+        `);
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+}
+
+if (pack) {
+    await testPackage();
+} else {
+    suite(process.cwd());
+}

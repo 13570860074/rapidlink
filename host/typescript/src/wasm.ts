@@ -16,6 +16,7 @@ export const WASM_HOST_SAB_PROTOCOL = {
     HDR_WAKE_WAITING: 5,
     HDR_HOST_CLOSED: 6,
     HDR_REPLY_WAKE_SEQ: 7,
+    HDR_LAST_CLIENT_ID: 8,
     HDR_VIRTUAL_PORT: 9,
     SLOT_CTRL_BYTES: 32,
     SLOT_CTRL_I32_COUNT: 8,
@@ -25,7 +26,7 @@ export const WASM_HOST_SAB_PROTOCOL = {
     SLOT_REQ_LEN: 3,
     SLOT_REP_SEQ: 4,
     SLOT_REP_LEN: 5,
-    SLOT_EXTRA_META: 6,
+    SLOT_REP_NOTIFY_SEQ: 6,
     SLOT_REP_WAITING: 7,
     SLOT_STATE_FREE: 0,
     SLOT_STATE_OPENING: 1,
@@ -88,12 +89,12 @@ const fallbackActiveSlots = new Set();
 const fallbackReqQueues = new Map();
 let draining = false;
 
-globalThis.__rapidlinkOnHostMeta = (hostType, hostData) => {
-    const copy = hostData instanceof Uint8Array ? new Uint8Array(hostData) : new Uint8Array(0);
+globalThis.__rapidlinkOnHostMeta = (hostType, metadata) => {
+    const copy = metadata instanceof Uint8Array ? new Uint8Array(metadata) : new Uint8Array(0);
     postOut({
         type: "host-meta",
         hostType: String(hostType ?? ""),
-        hostData: copy,
+        metadata: copy,
     }, copy.byteLength > 0 ? [copy.buffer] : []);
 };
 
@@ -308,7 +309,7 @@ onIn((msg) => {
             fallbackI32[base + ${P.SLOT_REQ_LEN}] = 0;
             fallbackI32[base + ${P.SLOT_REP_SEQ}] = 0;
             fallbackI32[base + ${P.SLOT_REP_LEN}] = 0;
-            fallbackI32[base + ${P.SLOT_EXTRA_META}] = 0;
+            fallbackI32[base + ${P.SLOT_REP_NOTIFY_SEQ}] = 0;
             fallbackI32[base + ${P.SLOT_CLIENT_ID}] = msg.clientId | 0;
             fallbackI32[base + ${P.SLOT_STATE}] = ${P.SLOT_STATE_OPENING};
             fallbackActiveSlots.add(slotIdx);

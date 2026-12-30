@@ -4,7 +4,7 @@
 
 #include <emscripten.h>
 
-namespace runtime
+namespace rapidlink
 {
 
 	namespace
@@ -13,83 +13,80 @@ namespace runtime
 		 * 初始化并缓存 globalThis.__rapidlinkWasmSab 视图，并挂载统一的 load/store/add/notify 辅助；
 		 * 同时兼容 SharedArrayBuffer（Atomics）与非 COOP/COEP 环境下的普通 ArrayBuffer（Worker postMessage 桥）。
 		 */
-	EM_JS(int32_t, jsWasmSabEnsure, (), {
-			var sab = globalThis.__rapidlinkWasmSab;
-			var isShared = typeof SharedArrayBuffer != = "undefined" && (sab instanceof SharedArrayBuffer);
-			var isPlain = typeof ArrayBuffer != = "undefined" && (sab instanceof ArrayBuffer);
-			if (!sab || (!isShared && !isPlain))
-			{
-				globalThis.__rapidlinkWasmSabView = null;
-				return 0;
-			}
-			var view = globalThis.__rapidlinkWasmSabView;
-			if (view &&view.sab == = sab)
-			{
-				return 1;
-			}
-			if (sab.byteLength < 64)
-			{
-				return 0;
-			}
-			var i32 = new Int32Array(sab);
-			var load = isShared	 ? function(idx) { return Atomics.load(i32, idx); } : function(idx) { return i32[idx] | 0; };
-			var store = isShared ? function(idx, val) { Atomics.store(i32, idx, val); } : function(idx, val) { i32[idx] = val | 0; };
-			var add = isShared	 ? function(idx, delta) { return Atomics.add(i32, idx, delta); } : function(idx, delta)
-			{
-				var old = i32[idx] | 0;
-				i32[idx] = (old + delta) | 0;
-				return old;
-			};
-			var notify = isShared
-				? function(idx) { Atomics.notify(i32, idx); }
-			: function(_idx)
-			{
-				if (typeof globalThis.__rapidlinkWasmOnNotify == = "function")
-				{
-					globalThis.__rapidlinkWasmOnNotify();
-				}
-			};
-			var magic = load(0) >>> 0;
-			var version = load(1) >>> 0;
-			var maxClients = load(2) >>> 0;
-			var chunkCapacity = load(3) >>> 0;
-			if (magic != = 0x52504C57 || version != = 1 || maxClients == = 0 || maxClients > 32 || chunkCapacity == = 0)
-			{
-				return 0;
-			}
-			var slotStride = 32 + 2 * chunkCapacity;
-			if (sab.byteLength < 64 + maxClients * slotStride)
-			{
-				return 0;
-			}
-			var slotStrideI32 = slotStride >> 2;
-			globalThis.__rapidlinkWasmSabView = {
-				sab : sab,
-				isShared : isShared,
-				i32 : i32,
-				u8 : new Uint8Array(sab),
-				maxClients : maxClients,
-				chunkCapacity : chunkCapacity,
-				slotStride : slotStride,
-				slotStrideI32 : slotStrideI32,
-				load : load,
-				store : store,
-				add : add,
-				notify : notify,
-				notifyReply : function(slotIdx){
-					if (slotIdx >= 0 && slotIdx < maxClients){
-						var base = 16 + slotIdx * slotStrideI32;
-			add(base + 6, 1);
-			if (load(base + 7) != = 0)
-			{
-				notify(base + 6);
-			}
-				}
-				add(7, 1);
-				notify(7);
+EM_JS(int32_t, jsWasmSabEnsure, (), {
+	var sab = globalThis.__rapidlinkWasmSab;
+	var isShared = typeof SharedArrayBuffer !== "undefined" && (sab instanceof SharedArrayBuffer);
+	var isPlain = typeof ArrayBuffer !== "undefined" && (sab instanceof ArrayBuffer);
+	if (!sab || (!isShared && !isPlain))
+	{
+		globalThis.__rapidlinkWasmSabView = null;
+		return 0;
 	}
-};
-return 1;
+	var view = globalThis.__rapidlinkWasmSabView;
+	if (view && view.sab === sab)
+	{
+		return 1;
+	}
+	if (sab.byteLength < 64)
+	{
+		return 0;
+	}
+	var i32 = new Int32Array(sab);
+	var load = isShared ? function(idx) { return Atomics.load(i32, idx); } : function(idx) { return i32[idx] | 0; };
+	var store = isShared ? function(idx, val) { Atomics.store(i32, idx, val); } : function(idx, val) { i32[idx] = val | 0; };
+	var add = isShared ? function(idx, delta) { return Atomics.add(i32, idx, delta); } : function(idx, delta)
+	{
+		var old = i32[idx] | 0;
+		i32[idx] = (old + delta) | 0;
+		return old;
+	};
+	var notify = isShared
+		? function(idx) { Atomics.notify(i32, idx); }
+	: function(_idx)
+	{
+		if (typeof globalThis.__rapidlinkWasmOnNotify === "function")
+		{
+			globalThis.__rapidlinkWasmOnNotify();
+		}
+	};
+	var magic = load(0) >>> 0;
+	var version = load(1) >>> 0;
+	var maxClients = load(2) >>> 0;
+	var chunkCapacity = load(3) >>> 0;
+	if (magic !== 0x52504C57 || version !== 1 || maxClients === 0 || maxClients > 32 || chunkCapacity === 0)
+	{
+		return 0;
+	}
+	var slotStride = 32 + 2 * chunkCapacity;
+	if (sab.byteLength < 64 + maxClients * slotStride)
+	{
+		return 0;
+	}
+	var slotStrideI32 = slotStride >> 2;
+	globalThis.__rapidlinkWasmSabView = {
+		sab : sab,
+		isShared : isShared,
+		i32 : i32,
+		u8 : new Uint8Array(sab),
+		maxClients : maxClients,
+		chunkCapacity : chunkCapacity,
+		slotStride : slotStride,
+		slotStrideI32 : slotStrideI32,
+		load : load,
+		store : store,
+		add : add,
+		notify : notify,
+		notifyReply : function(slotIdx) {
+			if (slotIdx >= 0 && slotIdx < maxClients) {
+				var base = 16 + slotIdx * slotStrideI32;
+				add(base + 6, 1);
+				if (load(base + 7) !== 0) notify(base + 6);
+			}
+			add(7, 1);
+			notify(7);
+		}
+	};
+	return 1;
 });
 
 EM_JS(int32_t, jsWasmSabHeaderLoad, (int32_t idx), {
@@ -106,14 +103,19 @@ EM_JS(int32_t, jsWasmSabSlotLoad, (int32_t slotIdx, int32_t fieldIdx), {
 	return v.load(16 + slotIdx * v.slotStrideI32 + fieldIdx);
 });
 
-EM_JS(void, jsWasmSabSetSlotState, (int32_t slotIdx, int32_t state), {
+EM_JS(int32_t, jsWasmSabTryOpenSlot, (int32_t slotIdx, uint32_t clientId), {
 	var v = globalThis.__rapidlinkWasmSabView;
-	if (!v || slotIdx < 0 || slotIdx >= v.maxClients)
-	{
-		return;
+	if (!v || slotIdx < 0 || slotIdx >= v.maxClients) return 0;
+	var base = 16 + slotIdx * v.slotStrideI32;
+	if ((v.load(base + 1) >>> 0) !== (clientId >>> 0)) return 0;
+	if (v.isShared) {
+		if (Atomics.compareExchange(v.i32, base, 1, 2) !== 1) return 0;
+	} else {
+		if (v.load(base) !== 1) return 0;
+		v.store(base, 2);
 	}
-	v.store(16 + slotIdx * v.slotStrideI32, state);
 	v.notifyReply(slotIdx);
+	return 1;
 });
 
 EM_JS(void, jsWasmSabResetSlotToFree, (int32_t slotIdx), {
@@ -144,12 +146,12 @@ EM_JS(int32_t, jsWasmSabReadRequest, (int32_t slotIdx, uint8_t *dstPtr, uint32_t
 		return 0;
 	}
 	var base = 16 + slotIdx * v.slotStrideI32;
-	if (v.load(base + 2) == = 0)
+	if (v.load(base + 2) === 0)
 	{
 		return 0;
 	}
 	var len = v.load(base + 3) >>> 0;
-	if (len == = 0 || len > v.chunkCapacity || len > (maxLen >>> 0))
+	if (len === 0 || len > v.chunkCapacity || len > (maxLen >>> 0))
 	{
 		v.store(base + 2, 0);
 		v.notify(base + 2);
@@ -164,29 +166,33 @@ EM_JS(int32_t, jsWasmSabReadRequest, (int32_t slotIdx, uint8_t *dstPtr, uint32_t
 });
 
 /** 非阻塞写入回复槽：成功返回 1，槽忙或已关闭返回 0 */
-EM_JS(int32_t, jsWasmSabWriteReply, (int32_t slotIdx, const uint8_t *srcPtr, uint32_t len), {
+EM_JS(int32_t, jsWasmSabWriteReply, (int32_t slotIdx, const uint8_t *head, uint32_t headLen, const uint8_t *body, uint32_t bodyLen), {
 	var v = globalThis.__rapidlinkWasmSabView;
 	if (!v || slotIdx < 0 || slotIdx >= v.maxClients)
 	{
 		return 0;
 	}
-	var n = len >>> 0;
-	if (n == = 0 || n > v.chunkCapacity)
+	var n = (headLen + bodyLen) >>> 0;
+	if (n === 0 || n > v.chunkCapacity)
 	{
 		return 0;
 	}
 	var base = 16 + slotIdx * v.slotStrideI32;
-	if (v.load(base + 0) != = 2)
+	if (v.load(base + 0) !== 2)
 	{
 		return 0;
 	}
-	if (v.load(base + 4) != = 0)
+	if (v.load(base + 4) !== 0)
 	{
 		return 0;
 	}
 	var repByteOff = 64 + slotIdx * v.slotStride + 32 + v.chunkCapacity;
-	var ptr = srcPtr >>> 0;
-	v.u8.set(HEAPU8.subarray(ptr, ptr + n), repByteOff);
+	var ptr = head >>> 0;
+	v.u8.set(HEAPU8.subarray(ptr, ptr + headLen), repByteOff);
+	if (bodyLen > 0) {
+		ptr = body >>> 0;
+		v.u8.set(HEAPU8.subarray(ptr, ptr + bodyLen), repByteOff + headLen);
+	}
 	v.store(base + 5, n | 0);
 	v.store(base + 4, 1);
 	v.notifyReply(slotIdx);
@@ -201,15 +207,15 @@ EM_JS(int32_t, jsWasmSabWaitReplyWritable, (int32_t slotIdx, uint32_t timeoutMs)
 		return 0;
 	}
 	var base = 16 + slotIdx * v.slotStrideI32;
-	if (v.load(base + 0) != = 2)
+	if (v.load(base + 0) !== 2)
 	{
 		return 1;
 	}
-	if (v.load(base + 4) == = 0)
+	if (v.load(base + 4) === 0)
 	{
 		return 1;
 	}
-	if (v.isShared &&typeof Atomics.wait == = "function")
+	if (v.isShared && typeof Atomics.wait === "function")
 	{
 		try
 		{
@@ -230,14 +236,14 @@ EM_JS(int32_t, jsWasmSabWaitReplyWritable, (int32_t slotIdx, uint32_t timeoutMs)
  */
 EM_JS(int32_t, jsWasmSabWaitForWake, (uint32_t pendingMask), {
 	var v = globalThis.__rapidlinkWasmSabView;
-	if (!v || v.load(6) != = 0)
+	if (!v || v.load(6) !== 0)
 	{
 		return 0;
 	}
 
 	function hasAnyActivity()
 	{
-		if (v.load(6) != = 0)
+		if (v.load(6) !== 0)
 		{
 			return true;
 		}
@@ -245,17 +251,17 @@ EM_JS(int32_t, jsWasmSabWaitForWake, (uint32_t pendingMask), {
 		{
 			var base = 16 + i * v.slotStrideI32;
 			var st = v.load(base + 0);
-			if (st == = 1 || st == = 3)
+			if ((st === 1 && v.load(base + 1) !== 0) || st === 3)
 			{
 				return true;
 			}
-			if (st == = 2)
+			if (st === 2)
 			{
-				if (v.load(base + 2) != = 0)
+				if (v.load(base + 2) !== 0)
 				{
 					return true;
 				}
-				if (((pendingMask >>> i) & 1) != = 0 && v.load(base + 4) == = 0)
+				if (((pendingMask >>> i) & 1) !== 0 && v.load(base + 4) === 0)
 				{
 					return true;
 				}
@@ -266,10 +272,10 @@ EM_JS(int32_t, jsWasmSabWaitForWake, (uint32_t pendingMask), {
 
 	if (hasAnyActivity())
 	{
-		return v.load(6) == = 0 ? 1 : 0;
+		return v.load(6) === 0 ? 1 : 0;
 	}
 
-	if (!v.isShared || typeof Atomics == = "undefined" || typeof Atomics.wait != = "function")
+	if (!v.isShared || typeof Atomics === "undefined" || typeof Atomics.wait !== "function")
 	{
 		return 0;
 	}
@@ -279,7 +285,7 @@ EM_JS(int32_t, jsWasmSabWaitForWake, (uint32_t pendingMask), {
 	if (hasAnyActivity())
 	{
 		v.store(5, 0);
-		return v.load(6) == = 0 ? 1 : 0;
+		return v.load(6) === 0 ? 1 : 0;
 	}
 
 	try
@@ -292,7 +298,7 @@ EM_JS(int32_t, jsWasmSabWaitForWake, (uint32_t pendingMask), {
 		return 0;
 	}
 	v.store(5, 0);
-	return v.load(6) == = 0 ? 1 : 0;
+	return v.load(6) === 0 ? 1 : 0;
 });
 EM_JS(int32_t, jsWasmSabSupportsSyncWait, (), {
 	var v = globalThis.__rapidlinkWasmSabView;
@@ -301,7 +307,7 @@ EM_JS(int32_t, jsWasmSabSupportsSyncWait, (), {
 		return 0;
 	}
 	v = globalThis.__rapidlinkWasmSabView;
-	return (v && v.isShared == = true && typeof Atomics == = "object" && typeof Atomics.wait == = "function") ? 1 : 0;
+	return (v && v.isShared === true && typeof Atomics === "object" && typeof Atomics.wait === "function") ? 1 : 0;
 });
 }
 
@@ -328,7 +334,7 @@ uint32_t FWasmSabHub::maxClients()
 uint32_t FWasmSabHub::chunkCapacity()
 {
 	const uint32_t cap = static_cast<uint32_t>(jsWasmSabHeaderLoad(3));
-	return cap > FSharedMemoryServer::kChunkCapacity ? FSharedMemoryServer::kChunkCapacity : cap;
+	return cap > kSharedMemoryChunkBytes ? kSharedMemoryChunkBytes : cap;
 }
 
 uint32_t FWasmSabHub::slotState(uint32_t slotIndex)
@@ -341,9 +347,9 @@ uint32_t FWasmSabHub::slotClientId(uint32_t slotIndex)
 	return static_cast<uint32_t>(jsWasmSabSlotLoad(static_cast<int32_t>(slotIndex), 1));
 }
 
-void FWasmSabHub::setSlotState(uint32_t slotIndex, uint32_t state)
+bool FWasmSabHub::tryOpenSlot(uint32_t slotIndex, uint32_t clientId)
 {
-	jsWasmSabSetSlotState(static_cast<int32_t>(slotIndex), static_cast<int32_t>(state));
+	return jsWasmSabTryOpenSlot(static_cast<int32_t>(slotIndex), clientId) != 0;
 }
 
 void FWasmSabHub::resetSlotToFree(uint32_t slotIndex)
@@ -370,7 +376,7 @@ FWasmSharedMemoryServer::~FWasmSharedMemoryServer()
 	this->close();
 }
 
-bool FWasmSharedMemoryServer::listen(const uint32_t & /*client*/)
+bool FWasmSharedMemoryServer::listen(const uint32_t &clientId)
 {
 	if (this->m_open || !FWasmSabHub::ensureAttached())
 	{
@@ -385,6 +391,7 @@ bool FWasmSharedMemoryServer::listen(const uint32_t & /*client*/)
 	{
 		return false;
 	}
+	this->m_clientId = clientId;
 	this->m_chunkCapacity = cap;
 	this->m_dataBuffer.clear();
 	this->m_open = true;
@@ -393,7 +400,7 @@ bool FWasmSharedMemoryServer::listen(const uint32_t & /*client*/)
 
 bool FWasmSharedMemoryServer::hasReadableData() const
 {
-	return this->m_open && jsWasmSabSlotLoad(static_cast<int32_t>(this->m_slotIndex), 2) != 0;
+	return this->isOpen() && jsWasmSabSlotLoad(static_cast<int32_t>(this->m_slotIndex), 2) != 0;
 }
 
 bool FWasmSharedMemoryServer::poll()
@@ -403,13 +410,26 @@ bool FWasmSharedMemoryServer::poll()
 		return false;
 	}
 	const int32_t slot = static_cast<int32_t>(this->m_slotIndex);
-	return this->consumeChunkInPlace(this->m_chunkCapacity, [slot](uint8_t *dst, uint32_t maxLen)
-									 { return jsWasmSabReadRequest(slot, dst, maxLen); });
+	return this->consumeChunkInPlace(this->m_chunkCapacity, [this, slot](uint8_t *dst, uint32_t maxLen) -> int32_t
+	{
+		const int32_t count = jsWasmSabReadRequest(slot, dst, maxLen);
+		/** SAB 在握手前已建立。首片按对端版本拆帧，高版本首包不进入重组缓冲。 */
+		if (count > 0 && this->m_dataBuffer.empty())
+		{
+			const uint32_t version = envelope_payload_version(dst, static_cast<uint32_t>(count));
+			if (version == 0U || version > envelope_proto_version() || !this->setEnvelopeVersion(version))
+			{
+				return 0;
+			}
+		}
+		return count;
+	});
 }
 
 bool FWasmSharedMemoryServer::isOpen() const
 {
-	return this->m_open && FWasmSabHub::slotState(this->m_slotIndex) == FWasmSabHub::kSlotStateOpen;
+	return this->m_open && FWasmSabHub::slotState(this->m_slotIndex) == FWasmSabHub::kSlotStateOpen &&
+		   FWasmSabHub::slotClientId(this->m_slotIndex) == this->m_clientId;
 }
 
 void FWasmSharedMemoryServer::close()
@@ -420,30 +440,31 @@ void FWasmSharedMemoryServer::close()
 	}
 	this->m_open = false;
 	this->m_dataBuffer.clear();
-	if (FWasmSabHub::ensureAttached())
+	if (FWasmSabHub::ensureAttached() && FWasmSabHub::slotClientId(this->m_slotIndex) == this->m_clientId)
 	{
 		FWasmSabHub::resetSlotToFree(this->m_slotIndex);
 	}
 }
 
-bool FWasmSharedMemoryServer::sendBinaryMsg(const uint8_t *data, uint32_t len)
+bool FWasmSharedMemoryServer::sendBinaryParts(const uint8_t *head, uint32_t headLen, const uint8_t *body, uint32_t bodyLen)
 {
-	if (!this->m_open || data == NULL || len == 0U || len > this->m_chunkCapacity)
+	if (!this->isOpen() || !head || !headLen || (bodyLen && !body) ||
+		headLen > this->m_chunkCapacity || bodyLen > this->m_chunkCapacity - headLen)
 	{
 		return false;
 	}
-	return jsWasmSabWriteReply(static_cast<int32_t>(this->m_slotIndex), data, len) != 0;
+	return jsWasmSabWriteReply(static_cast<int32_t>(this->m_slotIndex), head, headLen, body, bodyLen) != 0;
 }
 
 uint32_t FWasmSharedMemoryServer::maxChunkBytes() const
 {
-	return this->m_chunkCapacity > 0U ? this->m_chunkCapacity : kChunkCapacity;
+	return this->m_chunkCapacity > 0U ? this->m_chunkCapacity : kSharedMemoryChunkBytes;
 }
 
 bool FWasmSharedMemoryServer::waitForReplyWritable(uint32_t timeoutMs)
 {
 	return this->m_open && jsWasmSabWaitReplyWritable(static_cast<int32_t>(this->m_slotIndex), timeoutMs) != 0;
 }
-} // namespace runtime
+} // namespace rapidlink
 
 #endif

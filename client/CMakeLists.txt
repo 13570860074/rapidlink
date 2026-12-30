@@ -4,7 +4,8 @@ project(RapidLinkNodeNative LANGUAGES CXX)
 
 set(RAPIDLINK_NODE_NATIVE_VERSION "v1.0.0")
 
-cmake_policy(SET CMP0091 NEW)
+set(RAPIDLINK_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>" CACHE STRING "MSVC runtime library for RapidLink libraries")
+set(CMAKE_MSVC_RUNTIME_LIBRARY "${RAPIDLINK_MSVC_RUNTIME_LIBRARY}")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -59,6 +60,10 @@ get_filename_component(RAPIDLINK_ROOT "${NODE_NATIVE_ROOT}/.." ABSOLUTE)
 set(RAPID_RUNTIME_ENVELOPE_DIR "${RAPIDLINK_ROOT}/envelope" CACHE PATH "Path to envelope directory")
 set(RAPID_RUNTIME_3RDPARTY_DIR "${RAPIDLINK_ROOT}/3rdparty" CACHE PATH "Path to 3rdparty directory")
 set(ENGINE_NATIVE_PREBUILDS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/typescript/prebuilds" CACHE PATH "Prebuilds directory for TypeScript client package")
+
+if(NOT TARGET RapidLink::Common)
+  add_subdirectory("${RAPIDLINK_ROOT}/common" "${CMAKE_CURRENT_BINARY_DIR}/common")
+endif()
 
 if(NOT TARGET RapidLink::EnvelopeStatic)
   set(ENVELOPE_BUILD_SHARED OFF)
@@ -138,18 +143,17 @@ message(STATUS "NODE_UV_INCLUDE_DIR=${NODE_UV_INCLUDE_DIR}")
 set(NODE_NATIVE_SOURCES
   "${NODE_NATIVE_SOURCE}/node-binding/addon.cpp"
   "${NODE_NATIVE_SOURCE}/application/application.cpp"
-  "${NODE_NATIVE_SOURCE}/application/manager.cpp"
   "${NODE_NATIVE_SOURCE}/node-binding/connection-binding.cpp"
+  "${NODE_NATIVE_SOURCE}/node-binding/connection-callbacks.cpp"
+  "${NODE_NATIVE_SOURCE}/node-binding/connection-send.cpp"
   "${NODE_NATIVE_SOURCE}/host-manager/host-manager.cpp"
-  "${NODE_NATIVE_SOURCE}/host-manager/runtime-host-service.cpp"
-  "${NODE_NATIVE_SOURCE}/event-manager/event-manager.cpp"
   "${NODE_NATIVE_SOURCE}/system-manager/system-manager.cpp"
   "${NODE_NATIVE_SOURCE}/system-manager/thread-dispatch-service.cpp"
   "${NODE_NATIVE_SOURCE}/task-manager/task-manager.cpp"
   "${NODE_NATIVE_SOURCE}/connect-manager/connect-manager.cpp"
-  "${NODE_NATIVE_SOURCE}/connect-manager/host-connect-service.cpp"
+  "${NODE_NATIVE_SOURCE}/connect-manager/host-connect/host-connect-service.cpp"
   "${NODE_NATIVE_SOURCE}/connect-manager/host-fast-channel/host-fast-channel.cpp"
-  "${NODE_NATIVE_SOURCE}/connect-manager/websocket/websocket-client.cpp"
+  "${NODE_NATIVE_SOURCE}/connect-manager/http-websocket/websocket-client.cpp"
   "${NODE_NATIVE_SOURCE}/connect-manager/shared-memory/shared-memory-client.cpp"
   "${NODE_NATIVE_SOURCE}/connect-manager/shared-memory/shared-memory-transport.cpp"
   "${NODE_NATIVE_SOURCE}/connect-manager/shared-memory/posix-shared-memory-client.cpp"
@@ -157,7 +161,7 @@ set(NODE_NATIVE_SOURCES
 )
 
 add_library(node_native MODULE ${NODE_NATIVE_SOURCES})
-target_link_libraries(node_native PRIVATE RapidLink::EnvelopeStatic)
+target_link_libraries(node_native PRIVATE RapidLink::EnvelopeStatic RapidLink::Common)
 
 target_include_directories(node_native PRIVATE
   "${NODE_HEADER_ROOT}/include/node"
@@ -209,14 +213,29 @@ add_custom_command(TARGET node_native POST_BUILD
 )
 
 if(WIN32)
-  if(CMAKE_SIZEOF_VOID_P EQUAL 8)
-    set(NODE_LIBRARY_ARCH x64)
-  else()
+  set(NODE_LIBRARY_ARCH "${NODE_NATIVE_ARCH}")
+  if(NODE_NATIVE_ARCH STREQUAL "x86")
     set(NODE_LIBRARY_ARCH ia32)
+  endif()
+  if(NOT EXISTS "${NODE_HEADER_ROOT}/${NODE_LIBRARY_ARCH}/node.lib")
+    message(FATAL_ERROR "Missing ${NODE_HEADER_ROOT}/${NODE_LIBRARY_ARCH}/node.lib. Set NODE_HEADER_ROOT to the matching node-gyp cache.")
+  endif()
+  if(MSVC)
+    target_sources(node_native PRIVATE "${NODE_NATIVE_SOURCE}/node-binding/win-delay-load-hook.cpp")
+    target_link_libraries(node_native PRIVATE delayimp)
+    target_link_options(node_native PRIVATE "/DELAYLOAD:node.exe")
   endif()
   target_link_libraries(node_native PRIVATE "${NODE_HEADER_ROOT}/${NODE_LIBRARY_ARCH}/node.lib" ws2_32 mswsock bcrypt)
 elseif(APPLE)
   target_link_options(node_native PRIVATE "-undefined" "dynamic_lookup")
+  # Apple Silicon 默认由链接器签名，Intel 构建也生成本地签名以供 Rosetta 加载。
+  if(NODE_NATIVE_ARCH STREQUAL "x64")
+    include(CheckLinkerFlag)
+    check_linker_flag(CXX "LINKER:-adhoc_codesign" NODE_NATIVE_HAS_ADHOC_CODESIGN)
+    if(NODE_NATIVE_HAS_ADHOC_CODESIGN)
+      target_link_options(node_native PRIVATE "LINKER:-adhoc_codesign")
+    endif()
+  endif()
   set_target_properties(node_native PROPERTIES BUILD_RPATH "@loader_path" INSTALL_RPATH "@loader_path")
   find_package(Threads REQUIRED)
   target_link_libraries(node_native PRIVATE Threads::Threads)

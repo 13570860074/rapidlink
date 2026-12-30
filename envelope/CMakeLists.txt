@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.14)
+cmake_minimum_required(VERSION 3.21)
 
 project(RapidLinkEnvelope LANGUAGES CXX)
 
@@ -17,10 +17,6 @@ endif()
 set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-
-if(POLICY CMP0091)
-    cmake_policy(SET CMP0091 NEW)
-endif()
 
 if(EMSCRIPTEN)
     set(ENVELOPE_ARCH "wasm32")
@@ -47,6 +43,7 @@ endif()
 option(ENVELOPE_BUILD_SHARED "Build the Envelope shared library" OFF)
 option(ENVELOPE_BUILD_STATIC "Build the Envelope static library" ON)
 set(RAPIDLINK_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>" CACHE STRING "MSVC runtime library for RapidLink libraries")
+set(CMAKE_MSVC_RUNTIME_LIBRARY "${RAPIDLINK_MSVC_RUNTIME_LIBRARY}")
 
 set(ENVELOPE_SOURCE
     src/envelope.cpp
@@ -68,7 +65,6 @@ function(envelope_configure_target target output_name)
     )
 
     if(MSVC)
-        set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY "${RAPIDLINK_MSVC_RUNTIME_LIBRARY}")
         target_compile_options(${target} PRIVATE /utf-8 /W3)
     elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(${target} PRIVATE -finput-charset=UTF-8)

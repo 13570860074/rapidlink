@@ -3,29 +3,17 @@
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
 
 #include <cerrno>
-#include <cstdio>
 #include <cstring>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-namespace runtime
+namespace rapidlink
 {
 
 	namespace
 	{
-		/** 单个双向传输槽位布局（128B 缓存行对齐 + 16B 数据对齐，与客户端严格一致） */
-		struct alignas(FSharedMemoryServer::kCacheLineBytes) FChunkSlot
-		{
-			/** 0 = 槽位可写；1 = 数据已发布，读取方消费后清零 */
-			volatile uint32_t sequence;
-			/** 本次写入的有效字节数 */
-			uint32_t size;
-			/** 原始字节块缓冲区（16 字节对齐，使 32B 包头后的业务负载同样 16B 对齐） */
-			alignas(16) uint8_t data[FSharedMemoryServer::kChunkCapacity];
-		};
-
 		/** acquire 语义读取原子位 */
 		inline uint32_t loadSequence(const volatile uint32_t &sequence)
 		{
@@ -39,25 +27,14 @@ namespace runtime
 		}
 	}
 
-	/** 双向共享内存总布局：request / reply / 双侧休眠门控各自独占 128B 缓存行，彻底消除伪共享 */
-	struct alignas(FSharedMemoryServer::kCacheLineBytes) FPosixSharedMemoryServer::FSharedMemory
+	std::unique_ptr<FSharedMemoryServer> FSharedMemoryServer::createNative()
 	{
-		alignas(FSharedMemoryServer::kCacheLineBytes) FChunkSlot request;
-		alignas(FSharedMemoryServer::kCacheLineBytes) FChunkSlot reply;
-		/** 0 = 服务端活跃自旋（客户端零系统调用），1 = 服务端已休眠（客户端按需 sem_post） */
-		alignas(FSharedMemoryServer::kCacheLineBytes) volatile uint32_t requestWaiting;
-		/** 0 = 客户端活跃（服务端零系统调用），1 = 客户端已休眠（服务端按需 sem_post） */
-		alignas(FSharedMemoryServer::kCacheLineBytes) volatile uint32_t replyWaiting;
-	};
-	static_assert(offsetof(FChunkSlot, data) == 16U, "FChunkSlot::data must be 16-byte aligned");
-	static_assert(sizeof(FChunkSlot) % FSharedMemoryServer::kCacheLineBytes == 0U, "FChunkSlot size must align to cache line");
+		return std::unique_ptr<FSharedMemoryServer>(new FPosixSharedMemoryServer());
+	}
 
 	FPosixSharedMemoryServer::FPosixSharedMemoryServer()
-		: m_clientId(0U), m_fd(-1), m_reqSem(SEM_FAILED), m_replySem(SEM_FAILED), m_memory(nullptr)
+		: m_fd(-1), m_reqSem(SEM_FAILED), m_replySem(SEM_FAILED), m_memory(nullptr)
 	{
-		this->m_mappingName[0] = '\0';
-		this->m_semName[0] = '\0';
-		this->m_replySemName[0] = '\0';
 	}
 
 	FPosixSharedMemoryServer::~FPosixSharedMemoryServer()
@@ -72,17 +49,23 @@ namespace runtime
 			return false;
 		}
 
-		this->m_clientId = client;
 		this->m_dataBuffer.clear();
 
-		/** macOS 名称需带前导斜杠且总长度不超过 31 字符 */
-		std::snprintf(this->m_mappingName, sizeof(this->m_mappingName), "/rpl.shm.%u.%u",
-					  static_cast<unsigned int>(::getpid()), static_cast<unsigned int>(this->m_clientId));
-		std::snprintf(this->m_semName, sizeof(this->m_semName), "%s.r", this->m_mappingName);
-		std::snprintf(this->m_replySemName, sizeof(this->m_replySemName), "%s.w", this->m_mappingName);
-
-		/** 独占创建共享内存映射 */
-		this->m_fd = ::shm_open(this->m_mappingName, O_RDWR | O_CREAT | O_EXCL, 0600);
+		// PID 复用时可能遇到异常退出遗留的映射。仅对重名换用短后缀，保留已有对象。
+		const std::string baseName = "/rpl.shm." + std::to_string(::getpid()) + "." + std::to_string(client);
+		this->m_mappingName = baseName;
+		for (unsigned attempt = 0; attempt < 4; ++attempt)
+		{
+			if (attempt != 0)
+			{
+				this->m_mappingName = baseName + "." + std::to_string(attempt);
+			}
+			this->m_fd = ::shm_open(this->m_mappingName.c_str(), O_RDWR | O_CREAT | O_EXCL, 0600);
+			if (this->m_fd >= 0 || errno != EEXIST)
+			{
+				break;
+			}
+		}
 		if (this->m_fd < 0 || ::ftruncate(this->m_fd, sizeof(FSharedMemory)) != 0)
 		{
 			this->close();
@@ -96,17 +79,19 @@ namespace runtime
 			return false;
 		}
 
-		/** 创建跨进程请求与回复唤醒信号量（清理同 PID 残留名后独占创建，初值 0） */
-		::sem_unlink(this->m_semName);
-		this->m_reqSem = ::sem_open(this->m_semName, O_CREAT | O_EXCL, 0600, 0U);
+		/** 信号量与最终选中的映射同名并附加方向后缀，macOS 总长度不超过 31 字符。 */
+		this->m_semName = this->m_mappingName + shm::kRequestSuffix;
+		this->m_replySemName = this->m_mappingName + shm::kReplySuffix;
+		::sem_unlink(this->m_semName.c_str());
+		this->m_reqSem = ::sem_open(this->m_semName.c_str(), O_CREAT | O_EXCL, 0600, 0U);
 		if (this->m_reqSem == SEM_FAILED)
 		{
 			::munmap(mapped, sizeof(FSharedMemory));
 			this->close();
 			return false;
 		}
-		::sem_unlink(this->m_replySemName);
-		this->m_replySem = ::sem_open(this->m_replySemName, O_CREAT | O_EXCL, 0600, 0U);
+		::sem_unlink(this->m_replySemName.c_str());
+		this->m_replySem = ::sem_open(this->m_replySemName.c_str(), O_CREAT | O_EXCL, 0600, 0U);
 		if (this->m_replySem == SEM_FAILED)
 		{
 			::munmap(mapped, sizeof(FSharedMemory));
@@ -138,8 +123,12 @@ namespace runtime
 		FSharedMemory *memory = this->m_memory.load(std::memory_order_acquire);
 		if (memory != nullptr)
 		{
-			/** SEQ_CST 写入保证与客户端“写 sequence -> 读 requestWaiting”形成全序，杜绝丢失唤醒 */
-			__atomic_store_n(&memory->requestWaiting, waiting ? 1U : 0U, __ATOMIC_SEQ_CST);
+			storeSequence(memory->requestWaiting, waiting ? 1U : 0U);
+			if (waiting)
+			{
+				/** 先发布休眠标志，再复查请求槽。与客户端发布请求后检查标志的屏障配对。 */
+				__atomic_thread_fence(__ATOMIC_SEQ_CST);
+			}
 		}
 	}
 
@@ -163,6 +152,22 @@ namespace runtime
 		return this->isOpen();
 	}
 
+	void FPosixSharedMemoryServer::notifyWhenReplyWritable()
+	{
+		FSharedMemory *memory = this->m_memory.load(std::memory_order_acquire);
+		if (memory == nullptr)
+		{
+			return;
+		}
+		/** 与客户端归还槽位的 exchange 互斥。若对端先清零，直接补发唤醒，避免错过本次释放。 */
+		uint32_t expected = 1U;
+		if (!__atomic_compare_exchange_n(&memory->reply.sequence, &expected, shm::kReplyNotifyOnRelease,
+										 false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) && expected == 0U)
+		{
+			this->wakeRequestWaiter();
+		}
+	}
+
 	void FPosixSharedMemoryServer::wakeRequestWaiter()
 	{
 		if (this->m_reqSem != SEM_FAILED)
@@ -178,13 +183,13 @@ namespace runtime
 		{
 			return false;
 		}
-		FChunkSlot &slot = memory->request;
+		auto &slot = memory->request;
 		if (loadSequence(slot.sequence) == 0U)
 		{
 			return false;
 		}
 		const uint32_t len = slot.size;
-		if (len > kChunkCapacity)
+		if (len > kSharedMemoryChunkBytes)
 		{
 			storeSequence(slot.sequence, 0U);
 			this->markFaulted();
@@ -205,51 +210,35 @@ namespace runtime
 		{
 			::sem_post(this->m_reqSem);
 			::sem_close(this->m_reqSem);
+			::sem_unlink(this->m_semName.c_str());
 			this->m_reqSem = SEM_FAILED;
 		}
 		if (this->m_replySem != SEM_FAILED)
 		{
 			::sem_post(this->m_replySem);
 			::sem_close(this->m_replySem);
+			::sem_unlink(this->m_replySemName.c_str());
 			this->m_replySem = SEM_FAILED;
-		}
-		if (this->m_semName[0] != '\0')
-		{
-			::sem_unlink(this->m_semName);
-			this->m_semName[0] = '\0';
-		}
-		if (this->m_replySemName[0] != '\0')
-		{
-			::sem_unlink(this->m_replySemName);
-			this->m_replySemName[0] = '\0';
 		}
 		if (this->m_fd >= 0)
 		{
-			if (this->m_mappingName[0] != '\0')
-			{
-				::shm_unlink(this->m_mappingName);
-			}
+			::shm_unlink(this->m_mappingName.c_str());
 			::close(this->m_fd);
 			this->m_fd = -1;
 		}
-		this->m_mappingName[0] = '\0';
-	}
-
-	bool FPosixSharedMemoryServer::sendBinaryMsg(const uint8_t *data, uint32_t len)
-	{
-		return this->sendBinaryParts(data, len, nullptr, 0U);
+		this->m_mappingName.clear();
 	}
 
 	bool FPosixSharedMemoryServer::sendBinaryParts(const uint8_t *head, uint32_t headLen, const uint8_t *body, uint32_t bodyLen)
 	{
 		FSharedMemory *memory = this->m_memory.load(std::memory_order_acquire);
 		if (head == nullptr || headLen == 0U || (bodyLen > 0U && body == nullptr) ||
-			headLen > kChunkCapacity || bodyLen > kChunkCapacity - headLen || memory == nullptr)
+			headLen > kSharedMemoryChunkBytes || bodyLen > kSharedMemoryChunkBytes - headLen || memory == nullptr)
 		{
 			return false;
 		}
 
-		FChunkSlot &slot = memory->reply;
+		auto &slot = memory->reply;
 		if (loadSequence(slot.sequence) != 0U)
 		{
 			return false;
@@ -275,6 +264,6 @@ namespace runtime
 		}
 		return true;
 	}
-} // namespace runtime
+} // namespace rapidlink
 
 #endif

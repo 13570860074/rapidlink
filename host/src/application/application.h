@@ -1,26 +1,29 @@
 #ifndef FAPPMODULE_H
 #define FAPPMODULE_H
 
-#include "connect-manager/connect-manager.h"
-#include "event-manager/event-manager.h"
-#include "host-manager/host-manager.h"
-#include "script-manager/script-manager.h"
-#include "system-manager/system-manager.h"
-#include "task-manager/task-manager.h"
+#include <memory>
 
-namespace runtime
+namespace rapidlink
 {
-	/** Runtime 宿主应用根容器（按确定性拓扑顺序初始化与逆序析构全部核心子系统） */
+	struct FThreadDispatchConfig;
+	class FSystemManager;
+	class FEventManager;
+	class FHostManager;
+	class FScriptManager;
+	class FTaskManager;
+	class FConnectManager;
+
 	class FApplication
 	{
 	public:
-		explicit FApplication(const FThreadDispatchConfig &dispatchConfig = FThreadDispatchConfig());
+		FApplication();
+		explicit FApplication(const FThreadDispatchConfig &dispatchConfig);
 		~FApplication();
 
 		FApplication(const FApplication &) = delete;
 		FApplication &operator=(const FApplication &) = delete;
 
-		void onInit();
+		bool onInit();
 
 		FConnectManager *connectManager();
 		FTaskManager *taskManager();
@@ -30,15 +33,16 @@ namespace runtime
 		FScriptManager *scriptManager();
 
 	private:
-		FSystemManager *m_systemManager;
-		FEventManager *m_eventManager;
-		FHostManager *m_hostManager;
-		FScriptManager *m_scriptManager;
-		FTaskManager *m_taskManager;
-		FConnectManager *m_connectManager;
+		/** 依赖方声明在后，销毁时先释放连接，再释放任务与底层服务。 */
+		std::unique_ptr<FSystemManager> m_systemManager;
+		std::unique_ptr<FEventManager> m_eventManager;
+		std::unique_ptr<FHostManager> m_hostManager;
+		std::unique_ptr<FScriptManager> m_scriptManager;
+		std::unique_ptr<FTaskManager> m_taskManager;
+		std::unique_ptr<FConnectManager> m_connectManager;
 	};
 
 	extern FApplication *pApplication;
-} // namespace runtime
+} // namespace rapidlink
 
 #endif
