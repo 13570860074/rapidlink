@@ -1,8 +1,12 @@
 /** 运行中的宿主应用信息 */
 export interface IRunHostApp {
+    /** 传给 connectChannel 的宿主端口，也可能是同进程 WASM 宿主的虚拟端口。 */
     hostPort: number;
+    /** 业务约定的宿主类型。同类型可以同时运行多个实例。 */
     hostType: string;
+    /** 宿主进程 ID，部分运行环境无法提供。 */
     processId?: number;
+    /** 宿主声明的协议版本，建连后以握手结果为准。 */
     envelopeProtoVersion?: number;
     /** 宿主自定义元数据字节数组 */
     metadata?: Uint8Array;
@@ -10,12 +14,15 @@ export interface IRunHostApp {
 
 /** 连接层交给任务层的握手结果，能力字段不传给业务回调。 */
 export interface IConnectedHostApp extends IRunHostApp {
+    /** 对端是否支持区分同步请求的控制位，与本地通道能否阻塞等待分开判断。 */
     syncFlag?: boolean;
 }
 
 /** 内部握手传递的客户端身份信息 */
 export interface IClientHandshakeIdentity {
+    /** 握手时发送给宿主的客户端元数据。 */
     metadata?: Uint8Array;
+    /** 客户端进程 ID，供宿主区分同一应用的多个进程。 */
     processId?: number;
 }
 

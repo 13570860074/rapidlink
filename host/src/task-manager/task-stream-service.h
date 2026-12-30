@@ -2,6 +2,7 @@
 #define FTASK_STREAM_SERVICE_H
 
 #include "runtime-sdk.h"
+#include "envelope.h"
 #include <cstddef>
 #include <cstdint>
 
@@ -21,7 +22,7 @@ namespace rapidlink
         FTaskStreamService &operator=(const FTaskStreamService &) = delete;
 
         /** 发送流消息（waitReply=true 时在主线程阻塞等待回复） */
-        uint64_t stream(const runtime_stream_options_t &options, bool waitReply = false, envelope_t **outReply = NULL);
+        uint64_t stream(const runtime_stream_options_t &options, bool waitReply = false, runtime_envelope_t **outReply = NULL);
 
         /** 异步发送流消息并可选注册单次回复回调 */
         bool asyncStream(const runtime_stream_options_t &options, runtime_stream_callback_t callback, void *userData);

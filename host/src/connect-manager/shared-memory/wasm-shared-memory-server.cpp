@@ -410,25 +410,17 @@ bool FWasmSharedMemoryServer::poll()
 		return false;
 	}
 	const int32_t slot = static_cast<int32_t>(this->m_slotIndex);
-	return this->consumeChunkInPlace(this->m_chunkCapacity, [this, slot](uint8_t *dst, uint32_t maxLen) -> int32_t
+	return this->consumeChunkInPlace(this->m_chunkCapacity, [slot](uint8_t *dst, uint32_t maxLen) -> int32_t
 	{
-		const int32_t count = jsWasmSabReadRequest(slot, dst, maxLen);
-		/** SAB 在握手前已建立。首片按对端版本拆帧，高版本首包不进入重组缓冲。 */
-		if (count > 0 && this->m_dataBuffer.empty())
-		{
-			const uint32_t version = envelope_payload_version(dst, static_cast<uint32_t>(count));
-			if (version == 0U || version > envelope_proto_version() || !this->setEnvelopeVersion(version))
-			{
-				return 0;
-			}
-		}
-		return count;
+		// 版本前缀也可能跨分片，由共享拆帧逻辑统一验证。
+		return jsWasmSabReadRequest(slot, dst, maxLen);
 	});
 }
 
 bool FWasmSharedMemoryServer::isOpen() const
 {
-	return this->m_open && FWasmSabHub::slotState(this->m_slotIndex) == FWasmSabHub::kSlotStateOpen &&
+	return this->m_open && !this->m_faulted.load(std::memory_order_acquire) &&
+		   FWasmSabHub::slotState(this->m_slotIndex) == FWasmSabHub::kSlotStateOpen &&
 		   FWasmSabHub::slotClientId(this->m_slotIndex) == this->m_clientId;
 }
 

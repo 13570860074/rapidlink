@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 using RapidLink.RuntimeSdk;
@@ -27,10 +28,20 @@ class RuntimeSdkTest
     static int Main(string[] args)
     {
         Check((ushort)RuntimeMessageType.Event == 4 && (ushort)RuntimeMessageType.Cancel == 5);
-        Check((ushort)RuntimeEnvelopeCtrl.Error == 0x0004 && (ushort)RuntimeEnvelopeCtrl.Sync == 0x0008 &&
+        Check(!Enum.IsDefined(typeof(RuntimeEnvelopeCtrl), "Sync"));
+        Check(typeof(RuntimeEnvelope).GetField("Version") == null);
+        foreach (string name in new[] { "FNativeEnvelope", "FNativeEventItem" })
+        {
+            Type native = typeof(RuntimeHost).GetNestedType(name, BindingFlags.NonPublic);
+            Check(Marshal.OffsetOf(native, "Type").ToInt32() == (name == "FNativeEnvelope" ? 0 : 4));
+            Check(Marshal.OffsetOf(native, "Id").ToInt32() == 8);
+            Check(Marshal.OffsetOf(native, "Payload").ToInt32() == 32);
+            Check(Marshal.SizeOf(native) == 40);
+        }
+        Check((ushort)RuntimeEnvelopeCtrl.Error == 0x0004 &&
               (ushort)RuntimeEnvelopeCtrl.ExpectReply == 0x0010);
-        Check(RuntimeEnvelope.HeaderSize() == 32U);
-        Check(RuntimeEnvelope.HeaderSize(RuntimeHost.ProtocolVersion) == 32U);
+        Check(RuntimeEnvelope.HeaderSize() == 48U);
+        Check(RuntimeEnvelope.HeaderSize(RuntimeHost.ProtocolVersion) == 48U);
         Check(RuntimeEnvelope.HeaderSize(99U) == 0U);
 
         RuntimeEnvelope envelope = new RuntimeEnvelope
@@ -94,6 +105,13 @@ class RuntimeSdkTest
                     Metadata = Encoding.UTF8.GetBytes("{\"project\":\"demo\"}"),
                 },
                 delegate() { }));
+            using (RuntimeHost other = RuntimeHost.Open(args[0]))
+            {
+                Check(!other.InitExternal(null, delegate() { }));
+                other.Destroy();
+                Check(runtime.HostInfo() != null);
+            }
+            Check(runtime.HostInfo() != null);
             bool rejected = false;
             System.Threading.Thread worker = new System.Threading.Thread(delegate()
             {

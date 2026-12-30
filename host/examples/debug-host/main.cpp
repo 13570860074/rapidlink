@@ -45,7 +45,7 @@ namespace
             std::fprintf(stderr, "Unexpected callback thread\n");
             return;
         }
-        if ((env->ctrl & ENVELOPE_CTRL_EXPECT_REPLY) != 0)
+        if ((env->ctrl & RUNTIME_CTRL_EXPECT_REPLY) != 0)
         {
             runtime_reply_options_t reply = {};
             reply.clientId = clientId;

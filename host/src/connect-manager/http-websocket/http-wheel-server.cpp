@@ -104,7 +104,7 @@ namespace rapidlink
             while (offset < total)
             {
                 const size_t remain = total - offset;
-                if (remain < 32U)
+                if (remain < envelope_header_size(0U))
                 {
                     return false;
                 }
@@ -218,6 +218,7 @@ namespace rapidlink
         }
     }
 
+    /** 在会话锁内按顺序合并下行帧，每帧保留原包头，客户端可独立拆分。 */
     std::string FHttpWheelServer::drainQueueLocked(std::vector<std::string> &queue)
     {
         if (queue.empty())
@@ -239,25 +240,26 @@ namespace rapidlink
         return merged;
     }
 
+    /** 同一连接上的嵌套同步请求可以同时等待，按消息 ID 和帧序号去重。 */
     void FHttpWheelServer::FClientSession::addWait(uint64_t id, uint64_t seq)
     {
-        for (const auto &entry : pendingWaits)
-        {
-            if (entry.id == id && entry.seq == seq)
-            {
-                return;
-            }
-        }
-        pendingWaits.push_back({id, seq});
+        pendingWaits.emplace(id, seq);
     }
 
+    /** 用有序索引直接定位单帧或整个 ID 的范围，避免持锁逐帧扫描所有等待项。 */
     void FHttpWheelServer::FClientSession::removeWait(uint64_t id, uint64_t seq, bool allSeq)
     {
-        pendingWaits.erase(std::remove_if(pendingWaits.begin(), pendingWaits.end(), [=](const FWaitEntry &entry) {
-            return entry.id == id && (allSeq || entry.seq == seq);
-        }), pendingWaits.end());
+        if (allSeq)
+        {
+            pendingWaits.erase(pendingWaits.lower_bound({id, 0ULL}), pendingWaits.upper_bound({id, UINT64_MAX}));
+        }
+        else
+        {
+            pendingWaits.erase({id, seq});
+        }
     }
 
+    /** 将同步 HTTP 请求关联到已有 WebSocket 会话，处理上行批次和下行长轮询。 */
     bool FHttpWheelServer::handleHttp(
         const FHttpRequest &req,
         FHttpResponse &resp,
@@ -405,6 +407,7 @@ namespace rapidlink
         return deferred;
     }
 
+    /** 超时只结束与令牌匹配的这一次 HTTP 挂起，业务调用可以继续等待下一轮轮询。 */
     void FHttpWheelServer::expireDeferred(uint32_t clientId, uint64_t deferToken)
     {
         if (clientId == 0U || deferToken == 0ULL)
@@ -432,6 +435,7 @@ namespace rapidlink
         }
     }
 
+    /** 判定下行帧是否应由 HTTP 接管。已有挂起请求时可直接唤醒并交付积压数据。 */
     bool FHttpWheelServer::tryEnqueueOutbound(uint32_t clientId, const uint8_t *msg, uint32_t len)
     {
         if (clientId == 0U || msg == NULL || len == 0U)
@@ -459,7 +463,7 @@ namespace rapidlink
             /** 同步 XHR 期间所有下行帧都走同一队列，包括宿主发起的嵌套调用。 */
             session.sendQueue.push_back(std::string(reinterpret_cast<const char *>(msg), static_cast<size_t>(len)));
 
-            if (len >= 32U)
+            if (len >= envelope_header_size(0U))
             {
                 const uint16_t type = envelope_payload_type(msg, len);
                 const uint64_t id = envelope_payload_id(msg, len);

@@ -70,7 +70,7 @@ namespace rapidlink
             return ::runtime_close_client(clientId) == RUNTIME_SDK_TRUE;
         }
 
-        /** 启动运行时服务（接入平台原生主循环：Windows HWND_MESSAGE / macOS GCD） */
+        /** 启动运行时服务（接入平台原生主循环：Windows HWND_MESSAGE / macOS CFRunLoop） */
         bool init() const { return ::runtime_init(NULL) == RUNTIME_SDK_TRUE; }
 
         /** 按指定宿主信息启动运行时服务（接入平台原生主循环） */

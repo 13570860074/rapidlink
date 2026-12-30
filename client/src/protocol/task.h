@@ -30,7 +30,7 @@ namespace Task
 		return !outDoc.HasParseError() && outDoc.IsObject();
 	}
 
-	/** 将标准 JSON 载荷打包为完整 32 字节对齐二进制 Envelope 帧 */
+	/** 将标准 JSON 载荷打包为含 48 字节包头的二进制 Envelope 帧 */
 	inline std::vector<uint8_t> encodeEnvelopePacket(
 		uint32_t version,
 		uint64_t id,

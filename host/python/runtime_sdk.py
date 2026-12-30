@@ -6,9 +6,9 @@ from enum import IntEnum, IntFlag
 from ctypes import CFUNCTYPE, POINTER, c_char_p, c_int32, c_uint8, c_uint16, c_uint32, c_uint64, c_void_p
 
 # ABI 与 Envelope 协议版本常量
-ABI_VERSION = 2
+ABI_VERSION = 1
 ENVELOPE_VERSION = 1
-_HEADER_SIZE_V1 = 32
+_HEADER_SIZE_V1 = 48
 
 
 class MessageType(IntEnum):
@@ -39,7 +39,6 @@ class EnvelopeCtrl(IntFlag):
     OPEN = 0x0001
     END = 0x0002
     ERROR = 0x0004
-    SYNC = 0x0008  # 由运行时按调用入口管理
     EXPECT_REPLY = 0x0010
 
 
@@ -84,13 +83,12 @@ class ClientInfo:
 
 @dataclass(frozen=True)
 class Envelope:
-    """C ABI 回调交付的 32 字节对齐信封对象（载荷已深拷贝为 Python bytes）。"""
+    """回调或同步调用交付的业务消息，载荷已复制为 Python bytes。"""
     id: int
     type: int = MESSAGE_REQUEST
     ctrl: int = int(EnvelopeCtrl.NONE)
     flag: int = 0
     payload: bytes = b""
-    version: int = ENVELOPE_VERSION
     seq: int = 0
 
     def __post_init__(self):
@@ -196,7 +194,6 @@ class EventItem:
     ctrl: int = int(EnvelopeCtrl.OPEN)
     flag: int = 0
     payload: bytes = b""
-    version: int = ENVELOPE_VERSION
     seq: int = 0
 
     def __post_init__(self):
@@ -211,21 +208,29 @@ class EventItem:
 @dataclass(frozen=True)
 class RuntimeCallbacks:
     """运行时入站事件监听回调集合（对齐 runtime_callbacks_t）。"""
+    # 握手完成后可通过 client_info 读取客户端身份。
     on_open: object = None
+    # 已完成订阅清理，返回前仍可查询刚断开的客户端。
     on_close: object = None
+    # 普通任务。带 EXPECT_REPLY 的请求需要按原 id 回复。
     on_task: object = None
+    # 同一条流上的多次发送由 seq 区分，回复时同时带回 id 和 seq。
     on_stream: object = None
+    # OPEN 为订阅或更新，END 为退订或断连，其他事件帧表示触发。
     on_event: object = None
+    # 未由专属等待处理的取消通知。
     on_cancel: object = None
+    # 异步调用未提供专属回调时接收对应回复。
     on_reply: object = None
 
 
 # ==================== ctypes 原生 C ABI 结构体映射（8 字节对齐） ====================
 
+# 对齐 runtime_envelope_t 的内存布局。线上版本、调用链和预留字段由原生层处理。
 class _NativeEnvelope(ctypes.Structure):
     _pack_ = 8
     _fields_ = [
-        ("version", c_uint32), ("type", c_uint16), ("ctrl", c_uint16),
+        ("type", c_uint16), ("ctrl", c_uint16),
         ("id", c_uint64), ("seq", c_uint64),
         ("flag", c_uint32), ("payloadLen", c_uint32), ("payload", POINTER(c_uint8)),
     ]
@@ -275,7 +280,6 @@ class _NativeEventItem(ctypes.Structure):
     _pack_ = 8
     _fields_ = [
         ("clientId", c_uint32),
-        ("version", c_uint32),
         ("type", c_uint16),
         ("ctrl", c_uint16),
         ("id", c_uint64),
@@ -366,8 +370,12 @@ def _coerce_bytes(value):
 class RuntimeHost:
     """RapidLink Runtime 宿主侧 Python 封装（与 C++ / TypeScript / C# RuntimeHost 一一对应）。"""
 
+    # 同一模块只有一个运行时。原生层只持有函数指针，必须保留包装实例直到显式销毁或注销。
+    _owners = {}
+    _live_listeners = {}
+
     def __init__(self, path):
-        """按绝对路径加载 Runtime 动态库，绑定全部 29 个 C ABI 导出符号并校验 ABI 版本。"""
+        """按绝对路径加载 Runtime 动态库，绑定 C ABI 导出符号并校验 ABI 版本。"""
         if not path:
             raise ValueError("path must be an absolute library path")
         self._lib = ctypes.CDLL(path)
@@ -379,6 +387,7 @@ class RuntimeHost:
         self._wakeup_trampoline_ref = None
         self._wakeup_cb = None
         self._listeners = {}
+        self._listener_ids = {}
         self._async_registrations = {}
         self._next_registration = 1
         try:
@@ -431,17 +440,26 @@ class RuntimeHost:
         self.close()
         return False
 
-    def __del__(self):
-        try:
-            if getattr(self, "_lib", None) is not None and getattr(self, "_initialized", False):
-                self.destroy()
-        except Exception:
-            pass
-
+    # 析构线程不可预测。通过 close 或 with 显式结束会话，避免从 GC 回调卸载活动模块。
     def _check_owner(self):
         if self._owner_thread is not None and self._owner_thread != threading.get_ident():
             raise RuntimeSdkError("Use the runtime initialization thread")
 
+    def _start(self, init, *args):
+        handle = self._lib._handle
+        if self._owners.setdefault(handle, self) is not self:
+            return False
+        try:
+            if not init(*args):
+                return False
+            self._initialized = True
+            self._owner_thread = threading.get_ident()
+            return True
+        finally:
+            if not self._initialized:
+                self._owners.pop(handle, None)
+
+    # 分线程维护回调深度，让 close 能识别重入，异常退出也要恢复上一层计数。
     def _invoke_callback(self, callback, *args):
         depth = getattr(self._callback_state, "depth", 0)
         self._callback_state.depth = depth + 1
@@ -453,6 +471,7 @@ class RuntimeHost:
     def _ensure_wakeup_trampoline(self):
         """绑定到实例生命周期的单一 C 唤醒跳板，杜绝重复 init 时旧 CFUNCTYPE 被 GC 导致悬空指针崩溃。"""
         if self._wakeup_trampoline_ref is None:
+            # 原生层保留同一函数地址，每次调用时读取当前安装的唤醒回调。
             def _trampoline(_ud):
                 cb = self._wakeup_cb
                 if cb is not None:
@@ -489,15 +508,11 @@ class RuntimeHost:
         return native, host_type_bytes, metadata_buf
 
     def init(self, options=None):
-        """启动运行时服务（接入平台原生主循环：Windows HWND_MESSAGE / macOS GCD）。"""
+        """启动运行时服务（接入平台原生主循环：Windows HWND_MESSAGE / macOS CFRunLoop）。"""
         self._check_owner()
         native, _ht, _hd = self._build_native_init_options(options)
         opts_arg = ctypes.byref(native) if native is not None else None
-        ok = self._lib.runtime_init(opts_arg) != 0
-        if ok:
-            self._initialized = True
-            self._owner_thread = threading.get_ident()
-        return ok
+        return self._start(self._lib.runtime_init, opts_arg)
 
     def init_external(self, options=None, on_wakeup=None):
         """以【外部主循环托管模式】启动运行时服务（由宿主主线程调用 poll() 排空）。"""
@@ -513,11 +528,8 @@ class RuntimeHost:
             wakeup_ptr = ctypes.cast(trampoline, c_void_p).value
 
         opts_arg = ctypes.byref(native) if native is not None else None
-        ok = self._lib.runtime_init_external(opts_arg, wakeup_ptr, None) != 0
-        if ok:
-            self._initialized = True
-            self._owner_thread = threading.get_ident()
-        else:
+        ok = self._start(self._lib.runtime_init_external, opts_arg, wakeup_ptr, None)
+        if not ok:
             self._wakeup_cb = prev_wakeup_cb
         return ok
 
@@ -530,14 +542,19 @@ class RuntimeHost:
         return self._initialized and self._lib.runtime_is_in_sync_wait() != 0
 
     def destroy(self):
-        """停止并销毁运行时服务，清理全部已注册回调引用。"""
-        if self._lib is not None:
-            self._check_owner()
-            self._lib.runtime_destroy()
-            self._initialized = False
-            self._wakeup_cb = None
-            self._listeners.clear()
-            self._async_registrations.clear()
+        """所有者结束会话，其他包装对象只注销自身监听。"""
+        if self._lib is None:
+            return
+        self._check_owner()
+        if not self._initialized:
+            for listener_id in list(self._listener_ids.values()):
+                self.off(listener_id)
+            return
+        self._lib.runtime_destroy()
+        self._initialized = False
+        self._owners.pop(self._lib._handle, None)
+        self._wakeup_cb = None
+        self._async_registrations.clear()
 
     def abi_version(self):
         """获取动态库导出的 C ABI 版本号。"""
@@ -652,6 +669,7 @@ class RuntimeHost:
                         pass
                 return CLIENT_CALLBACK(wrapper)
 
+            # 只有请求、流和事件可以要求回复，取消与回复通知中的异常不得产生新的回包。
             def make_env_cb(attr):
                 auto_error = attr in ("on_task", "on_stream", "on_event")
 
@@ -677,9 +695,12 @@ class RuntimeHost:
                                 pass
                 return TASK_CALLBACK(wrapper)
 
+            # 等待原生层释放最后一个监听快照再删除 Python 引用，允许在回调内移除监听。
             def on_dispose(token):
                 try:
                     self._listeners.pop(token, None)
+                    self._listener_ids.pop(token, None)
+                    self._live_listeners.pop((id(self), token), None)
                 except Exception:
                     pass
 
@@ -734,6 +755,9 @@ class RuntimeHost:
         listener_id = self._lib.runtime_on(ctypes.byref(native))
         if listener_id == 0:
             self._listeners.pop(token, None)
+        else:
+            self._listener_ids[token] = listener_id
+            self._live_listeners[(id(self), token)] = self
         return listener_id
 
     def off(self, listener_id):
@@ -759,7 +783,7 @@ class RuntimeHost:
         return 0 if not callable(listener) else self.on(RuntimeCallbacks(on_stream=listener))
 
     def on_event(self, listener):
-        """监听客户端事件订阅/退订/断连消息。"""
+        """监听客户端事件。按位检查 ctrl，OPEN 表示订阅或更新，END 表示退订或断连，其余为触发。"""
         return 0 if not callable(listener) else self.on(RuntimeCallbacks(on_event=listener))
 
     def on_cancel(self, listener):
@@ -776,7 +800,7 @@ class RuntimeHost:
         payload = ctypes.string_at(view.payload, view.payloadLen) if view.payloadLen and view.payload else b""
         return Envelope(
             id=view.id, type=view.type, ctrl=view.ctrl, seq=view.seq,
-            flag=view.flag, version=view.version, payload=payload
+            flag=view.flag, payload=payload
         )
 
     def _ensure_async_callback(self):
@@ -784,6 +808,7 @@ class RuntimeHost:
         if self._async_callback_ref is None:
             def wrapper(token, client_id, pointer):
                 try:
+                    # 先取走一次性登记项，回调中重入或关闭时不会再次投递该结果。
                     entry = self._async_registrations.pop(token, None)
                     if entry is None:
                         return
@@ -977,7 +1002,6 @@ class RuntimeHost:
                         ctrl=native_item.ctrl,
                         flag=native_item.flag,
                         payload=payload,
-                        version=native_item.version,
                         seq=native_item.seq,
                     )
                 )
@@ -1041,6 +1065,8 @@ class RuntimeHost:
             raise RuntimeSdkError("Close after all callbacks and runtime calls have returned")
         self.destroy()
         self._wakeup_trampoline_ref = None
+        if self._listener_ids:
+            raise RuntimeSdkError("Close after pending listener callbacks have returned")
         self._listener_refs = None
         self._async_callback_ref = None
         _unload_library(self._lib)

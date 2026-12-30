@@ -1,6 +1,7 @@
 #include "task-event-service.h"
 #include "runtime-api/runtime-internal.h"
 #include "task-manager.h"
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 
@@ -16,23 +17,15 @@ namespace rapidlink
     {
     }
 
-    FTaskEventService::FEventSubscription *FTaskEventService::findSubscription(uint32_t clientId, uint64_t eventId)
+    std::vector<FTaskEventService::FEventSubscription>::iterator
+    FTaskEventService::findSubscription(uint32_t clientId, uint64_t eventId)
     {
-        if (clientId == 0U || eventId == 0ULL)
-        {
-            return NULL;
-        }
-        for (FEventSubscription &item : this->m_events)
-        {
-            if (item.clientId == clientId && item.envelope.id == eventId)
-            {
-                return &item;
-            }
-        }
-        return NULL;
+        return std::find_if(this->m_events.begin(), this->m_events.end(), [clientId, eventId](const FEventSubscription &item) {
+            return item.clientId == clientId && item.envelope.id == eventId;
+        });
     }
 
-    /** 处理客户端入站 EVENT 帧（OPEN 登记或就地刷新过滤载荷，END 注销），并派发 onEvent */
+    /** 更新订阅后派发事件，业务回调可重入或注销当前订阅。 */
     void FTaskEventService::handleEvent(uint32_t clientId, const envelope_t *envelope)
     {
         if (envelope == NULL)
@@ -44,11 +37,10 @@ namespace rapidlink
         {
             if (envelope->id != 0ULL)
             {
-                auto *item = this->findSubscription(clientId, envelope->id);
-                if (!item)
+                auto item = this->findSubscription(clientId, envelope->id);
+                if (item == this->m_events.end())
                 {
-                    this->m_events.emplace_back();
-                    item = &this->m_events.back();
+                    item = this->m_events.emplace(this->m_events.end());
                     item->clientId = clientId;
                 }
                 item->envelope = *envelope;
@@ -67,26 +59,25 @@ namespace rapidlink
             return;
         }
 
-        if ((envelope->ctrl & ENVELOPE_CTRL_END) != 0U)
+        // 触发和退订均可省略 flag。只补当前帧的值，保留订阅时的过滤参数。
+        envelope_t event = *envelope;
+        const bool end = (event.ctrl & ENVELOPE_CTRL_END) != 0U;
+        if (end || event.flag == 0U)
         {
-            envelope_t endEnv = *envelope;
-            for (auto it = this->m_events.begin(); it != this->m_events.end(); ++it)
+            const auto item = this->findSubscription(clientId, event.id);
+            if (item != this->m_events.end())
             {
-                if (it->clientId == clientId && it->envelope.id == envelope->id)
+                if (event.flag == 0U)
                 {
-                    if (endEnv.flag == 0U)
-                    {
-                        endEnv.flag = it->envelope.flag;
-                    }
-                    this->m_events.erase(it);
-                    break;
+                    event.flag = item->envelope.flag;
+                }
+                if (end)
+                {
+                    this->m_events.erase(item);
                 }
             }
-            runtime_dispatch_event(clientId, &endEnv);
-            return;
         }
-
-        runtime_dispatch_event(clientId, envelope);
+        runtime_dispatch_event(clientId, &event);
     }
 
     /** 清理断开连接的全部事件订阅并逐个派发 EVENT | END 到 onEvent */
@@ -180,13 +171,13 @@ namespace rapidlink
             {
                 continue;
             }
+            const runtime_envelope_t message = runtime_message_view(item.envelope);
             items[idx].clientId = item.clientId;
-            items[idx].version = item.envelope.version;
-            items[idx].type = item.envelope.type;
-            items[idx].ctrl = item.envelope.ctrl;
-            items[idx].id = item.envelope.id;
-            items[idx].seq = item.envelope.seq;
-            items[idx].flag = item.envelope.flag;
+            items[idx].type = message.type;
+            items[idx].ctrl = message.ctrl;
+            items[idx].id = message.id;
+            items[idx].seq = message.seq;
+            items[idx].flag = message.flag;
             if (!item.payload.empty())
             {
                 std::memcpy(payloadCursor, item.payload.data(), item.payload.size());
@@ -209,8 +200,8 @@ namespace rapidlink
 
     bool FTaskEventService::buildEnvelope(const runtime_event_options_t &options, bool expectReply, envelope_t &envelope)
     {
-        const auto *target = this->findSubscription(options.clientId, options.eventId);
-        if (!target)
+        const auto target = this->findSubscription(options.clientId, options.eventId);
+        if (target == this->m_events.end())
         {
             return false;
         }
@@ -241,7 +232,7 @@ namespace rapidlink
     }
 
     /** 同步触发指定事件订阅并在主线程等待回复 */
-    bool FTaskEventService::syncEmit(const runtime_event_options_t &options, envelope_t **outReply)
+    bool FTaskEventService::syncEmit(const runtime_event_options_t &options, runtime_envelope_t **outReply)
     {
         envelope_t envelope;
         return this->buildEnvelope(options, true, envelope) && this->m_taskManager->sendSync(options.clientId, envelope, outReply);

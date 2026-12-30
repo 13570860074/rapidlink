@@ -2,6 +2,15 @@
 #define RUNTIMEINTERNAL_H
 
 #include "runtime-sdk.h"
+#include "envelope.h"
+
+/** 只借用载荷，所有回调和同步结果在 SDK 边界使用同一字段映射。 */
+inline runtime_envelope_t runtime_message_view(const envelope_t &frame)
+{
+    const uint16_t mask = RUNTIME_CTRL_OPEN | RUNTIME_CTRL_END | RUNTIME_CTRL_ERROR | RUNTIME_CTRL_EXPECT_REPLY;
+    return {frame.type, static_cast<uint16_t>(frame.ctrl & mask), frame.id, frame.seq,
+            frame.flag, frame.payloadLen, frame.payload};
+}
 
 /** 标记当前主线程正在执行 Runtime 回调/轮询/同步等待栈，延迟期间调用的 runtime_destroy 避免 UAF */
 struct FRuntimeActiveScope
@@ -25,7 +34,7 @@ void runtime_dispatch_task(uint32_t clientId, const envelope_t *envelope);
 /** 派发客户端普通流消息回调 */
 void runtime_dispatch_stream(uint32_t clientId, const envelope_t *envelope);
 
-/** 派发客户端事件消息回调（订阅 OPEN / 退订或断连 END） */
+/** 派发订阅、事件触发和退订或断连通知。 */
 void runtime_dispatch_event(uint32_t clientId, const envelope_t *envelope);
 
 /** 派发未被 sync/async 消费的取消帧回调 */

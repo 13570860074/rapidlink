@@ -24,6 +24,7 @@ extern "C"
 {
 #endif
 
+    /** 加载器的返回状态。动态库加载及符号解析结果与运行时业务接口的布尔返回值分开判断。 */
     typedef int32_t runtime_sdk_status_t;
     enum
     {
@@ -33,6 +34,7 @@ extern "C"
         RUNTIME_SDK_ABI_MISMATCH = 3
     };
 
+    /** 动态库导出函数表。成功打开后才可调用，模块卸载后不得继续使用其中的函数指针。 */
     typedef struct runtime_sdk_api
     {
         uint32_t(RUNTIME_SDK_CALL *runtime_abi_version)(void);
@@ -64,8 +66,11 @@ extern "C"
         runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_async_event)(const runtime_event_options_t *options, const runtime_event_callback_t *callback, void *userData);
         runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_sync_event)(const runtime_event_options_t *options, runtime_envelope_t **outReply);
         void(RUNTIME_SDK_CALL *runtime_free)(const void *ptr);
+        /** 加载器专用。拒绝卸载时保留模块和当前运行时。 */
+        runtime_sdk_bool_t(RUNTIME_SDK_CALL *runtime_try_destroy)(void);
     } runtime_sdk_api_t;
 
+    /** 模块句柄和与之配套的 API 表。首次打开前将结构体清零。 */
     typedef struct runtime_sdk_library
     {
         void *module;
@@ -74,7 +79,7 @@ extern "C"
 
     /**
      * 仅在初始化线程、所有回调和调用栈退出后卸载。回调内只能请求 runtime_destroy。
-     * 同步等待时拒绝卸载，调用方须在外层返回后重试。普通回调由调用方保证已退出。
+     * 非所属线程或仍在回调栈中时保留模块，调用方可在外层返回后重试。
      */
     static void runtime_sdk_close(runtime_sdk_library_t *library)
     {
@@ -83,16 +88,12 @@ extern "C"
         {
             return;
         }
-        if (library->api.runtime_is_in_sync_wait != NULL && library->api.runtime_is_in_sync_wait())
+        if (library->api.runtime_try_destroy == NULL || !library->api.runtime_try_destroy())
         {
             return;
         }
         module = library->module;
-        library->module = NULL; /** 防止清理回调重入导致重复卸载 */
-        if (library->api.runtime_destroy != NULL)
-        {
-            library->api.runtime_destroy();
-        }
+        library->module = NULL;
 #if defined(_WIN32)
         FreeLibrary((HMODULE)module);
 #else
@@ -101,11 +102,13 @@ extern "C"
         memset(library, 0, sizeof(*library));
     }
 
+    /** 只检查模块是否已装入，宿主服务是否启动由 runtime_init 的结果决定。 */
     static runtime_sdk_bool_t runtime_sdk_is_loaded(const runtime_sdk_library_t *library)
     {
         return library != NULL && library->module != NULL ? RUNTIME_SDK_TRUE : RUNTIME_SDK_FALSE;
     }
 
+    /** 按路径装入运行库并绑定所需符号。符号缺失或 ABI 不匹配时回收模块。 */
     static runtime_sdk_status_t runtime_sdk_open(runtime_sdk_library_t *library, const char *path)
     {
         struct runtime_sdk_binding
@@ -143,6 +146,7 @@ extern "C"
             {"runtime_event", offsetof(runtime_sdk_api_t, runtime_event), sizeof(((runtime_sdk_api_t *)NULL)->runtime_event)},
             {"runtime_async_event", offsetof(runtime_sdk_api_t, runtime_async_event), sizeof(((runtime_sdk_api_t *)NULL)->runtime_async_event)},
             {"runtime_sync_event", offsetof(runtime_sdk_api_t, runtime_sync_event), sizeof(((runtime_sdk_api_t *)NULL)->runtime_sync_event)},
+            {"runtime_try_destroy", offsetof(runtime_sdk_api_t, runtime_try_destroy), sizeof(((runtime_sdk_api_t *)NULL)->runtime_try_destroy)},
             {"runtime_free", offsetof(runtime_sdk_api_t, runtime_free), sizeof(((runtime_sdk_api_t *)NULL)->runtime_free)},
         };
         size_t i;
@@ -187,6 +191,7 @@ extern "C"
             return RUNTIME_SDK_INVALID_STATE;
         }
 
+        // 按函数在表内的偏移写入地址，新增必需导出时应同步更新结构体和绑定清单。
         for (i = 0; i < sizeof(bindings) / sizeof(bindings[0]); ++i)
         {
             void *symbol = NULL;

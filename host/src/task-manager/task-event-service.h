@@ -2,6 +2,7 @@
 #define FTASK_EVENT_SERVICE_H
 
 #include "runtime-sdk.h"
+#include "envelope.h"
 #include <cstdint>
 #include <vector>
 
@@ -37,13 +38,13 @@ namespace rapidlink
         std::vector<FEventSubscription> m_events;
 
         /** 按 (clientId, eventId) 查找已登记订阅 */
-        FEventSubscription *findSubscription(uint32_t clientId, uint64_t eventId);
+        std::vector<FEventSubscription>::iterator findSubscription(uint32_t clientId, uint64_t eventId);
 
-        /** 按订阅快照构造事件帧，调用方不跨派发持有订阅指针。 */
+        /** 按订阅快照构造事件帧，调用方不跨派发持有订阅迭代器。 */
         bool buildEnvelope(const runtime_event_options_t &options, bool expectReply, envelope_t &envelope);
 
     public:
-        /** 处理客户端入站 EVENT 帧（OPEN 登记或就地更新，END 注销），并派发 onEvent */
+        /** 处理订阅、触发和退订，并派发 onEvent。 */
         void handleEvent(uint32_t clientId, const envelope_t *envelope);
 
         /** 清理断开连接的全部事件订阅并逐个派发 EVENT | END 到 onEvent */
@@ -62,7 +63,7 @@ namespace rapidlink
         bool asyncEmit(const runtime_event_options_t &options, runtime_event_callback_t callback, void *userData);
 
         /** 同步触发指定事件订阅并在主线程等待回复 */
-        bool syncEmit(const runtime_event_options_t &options, envelope_t **outReply);
+        bool syncEmit(const runtime_event_options_t &options, runtime_envelope_t **outReply);
     };
 } // namespace rapidlink
 

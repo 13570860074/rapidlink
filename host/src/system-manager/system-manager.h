@@ -15,7 +15,7 @@ namespace rapidlink
 	{
 	public:
 		explicit FSystemManager(const FThreadDispatchConfig &dispatchConfig = FThreadDispatchConfig());
-		~FSystemManager() = default;
+		~FSystemManager();
 
 		FSystemManager(const FSystemManager &) = delete;
 		FSystemManager &operator=(const FSystemManager &) = delete;
@@ -33,7 +33,7 @@ namespace rapidlink
 
 	private:
 		FThreadDispatchConfig m_dispatchConfig;
-		/** 成员析构按逆序执行：先停止定时器服务，再停止主线程投递服务 */
+		/** 析构时先停止定时器，再释放队列对定时器的引用 */
 		std::unique_ptr<FThreadDispatchService> m_threadDispatchService;
 #ifndef __EMSCRIPTEN__
 		std::unique_ptr<FTimehubService> m_timehubService;

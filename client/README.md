@@ -5,7 +5,7 @@
 - `src/`：服务于 `@rapidlink/client` 的 C++17 原生客户端加速内核（`HostManager` 本地文件锁宿主表零探测读取、WebSocket 客户端、`protocol/core/` 标准 JSON 控制任务握手、每连接独占 Fast Track 共享内存加速通道、`sendSync` 主线程嵌套同步等待），其中 N-API 接口封装位于 `src/node-binding/`，跨线程主循环调度基于 Node.js `libuv`；
 - `typescript/`：TypeScript 客户端包（`@rapidlink/client`），通过 `"import"`（Node.js / Electron 原生加载器入口）与 `"browser"`（纯浏览器宿主同端口 HTTP 发现 + WebSocket / HTTP 同步长轮询 + WASM `SharedArrayBuffer` 入口）条件导出统一跨端 API。
 
-插件开发使用 `@rapidlink/client`。原生绑定、控制协议和内部管理器位于 `@rapidlink/client/advanced`。详见 [SDK 入口](typescript/README.md#sdk-入口)。
+插件开发使用 `@rapidlink/client` 的 [业务调用接口](typescript/README.md#业务调用)。TypeScript 编解码器由 npm 安装，原生扩展使用仓库的 C++ Envelope。原生绑定、控制协议和内部管理器位于 `@rapidlink/client/advanced`。详见 [SDK 入口](typescript/README.md#sdk-入口)。
 
 ## 宿主发现与传输机制
 
@@ -16,11 +16,15 @@
    - **WASM 同页虚拟宿主**通过 `registerLocalHost` 注册。省略 `hostPort` 时从 `100001` 自动分配。手动指定的 `hostPort` 和 Hub 的 `virtualPort` 必须是 `65536..2147483647` 的整数，传入 `0` 或其他无效值会抛出 `RangeError`。
 2. **透明 Fast Track 共享内存加速与浏览器同步回退**：
    - 原生客户端在 WebSocket 完成标准 JSON 控制握手后，自动通过 `CreateFastChannelTask`（`0xFFFF0005`）协商升级至每连接独占共享内存通道（单分片 `1 MiB`，最大重组 `64 MiB`），支持 `sendAsync` 异步请求与 `sendRequestSync` 零拷贝同步调用；升级超时时回退至 WebSocket，纯浏览器环境则通过 WebSocket 承载异步消息并配合同端口 `POST /.rapidlink/v1/wheel` 长轮询支持 `sendSync` 同步及嵌套重入调用。
+   - 升级成功后，共享内存收发故障会关闭对应连接，等待中的请求按断连规则结算。重新连接后，由业务判断是否重新提交命令。
+   - WebSocket 主线程批次尚未转交完时，新消息继续入队。同槽合并的多帧在同步反调重入时也保持接收顺序。
    - `CreateFastChannel` 请求载荷为 `{}`。回复槽状态为 2 时，客户端读完后原子清零并通过原有请求信号量或事件唤醒宿主。普通回复无需额外通知。
 
 ## 调用与回调
 
 Host 负责安排跨插件调用的顺序。Client 在同步等待时继续处理反向调用、单向通知、回复匹配与取消。独立的异步请求和完成回调由任务层排队，当前 JS 调用栈退出后再处理。单向 `send` 直接发送。对同一条流或订阅，后续单向帧和同步帧会先发出排队的前序帧。
+
+`taskAsync` 的 `onTaskId` 可用于获取取消所需的 ID。打开流后，数据帧和结束帧都需要 `taskId`。事件触发和退订时，宿主按连接和 `eventId` 查找订阅，省略 `flag` 或传入 `0` 时沿用订阅值。通用等待入口只接受请求、流和事件，回复和取消请使用 `reply`、`replyError` 和 `cancel`。
 
 同步等待没有业务总超时。等待期间收到带 `ExpectReply` 的反向调用时，处理器需要在本次回调中回复。缺少监听器、处理器抛错或同步重入期间未及时回复时，Client 会发送错误回复。
 
@@ -38,11 +42,11 @@ Host 负责安排跨插件调用的顺序。Client 在同步等待时继续处�
 
 可以并行调用 `connectChannelAsync`。原生层按连接确认协议版本已经登记、该连接已有的通道状态通知已经派发，再交给 JS。可以在 `onBeforeExpose` 中或建连成功后立即发送初始化请求。回退到 WebSocket 的连接也能完成初始化，此时 `isFastChannel()` 返回 `false`。
 
-Client 在同步等待 A 时，B 发来的独立 `taskSync` 也能进入当前 JS 调用栈。处理器需要当场回复，等到 `await` 之后才回复会让 B 收到错误，后续代码仍可能执行。允许异步完成的业务可用 `taskAsync`。不要自动重试可能修改图纸的操作。
+Client 同步等待 A 时，B 独立发来的 `taskSync` 会在进入 JS 监听器之前收到 `Busy` 错误回复。同链的同步反调可以进入，处理器应当场回复。SDK 自动维护调用链，业务代码无需填写标识。独立的 `taskAsync` 会等当前 JS 调用栈退出后再派发。
 
-构建两端后，从仓库根目录运行 `node client/typescript/test/multi-host.stress.mjs 120 1000`。脚本用四个独立的原生 Host 进程模拟两个 acad2024、一个 acad2026 和一个 revit。第一个参数是每组重叠轮数，每 12 轮覆盖所有有序宿主对。第二个参数是额外的四宿主建连轮数，省略时跳过建连压力测试。
+构建两端后，从仓库根目录运行 `node client/typescript/test/multi-host.stress.mjs 120 1000`。脚本用四个独立的原生 Host 进程模拟两个 acad2024、一个 acad2026 和一个 revit。`crossPlugin` 用例再接入第二个插件进程，验证同链跨连接反调、`await` 后独立调用被拒绝和后续调用恢复。第一个参数是每组重叠轮数，每 12 轮覆盖所有有序宿主对。第二个参数是额外的四宿主建连轮数，省略时跳过建连压力测试。
 
-在 macOS ARM64 上，4,000 次并行建连中首个 `sendAsync` 返回 `null` 的次数从 [修复前的 8 次](../docs/benchmarks/2026-12-30-multi-host.json) 降至 [修复后的 0 次](../docs/benchmarks/2026-12-30-multi-host-bind-fix.json)。脚本会检查 `firstCalls`，首次请求失败即使重试成功也会导致测试失败。同步重入的 `waitingAtEntry` 和 `errors` 单独统计。
+在 macOS ARM64 上，4,000 次并行建连中首个 `sendAsync` 返回 `null` 的次数从 [修复前的 8 次](../docs/benchmarks/2026-12-30-multi-host.json) 降至 [修复后的 0 次](../docs/benchmarks/2026-12-30-multi-host-bind-fix.json)。脚本会检查 `firstCalls`，首次请求失败即使重试成功也会导致测试失败。脚本分别统计同步等待中进入监听器的次数 `waitingAtEntry` 和业务执行前拒绝的次数 `busy`。
 
 ## 原生模块
 
@@ -57,8 +61,6 @@ Client 绑定的 ABI 版本为 1，与 Host 的 C ABI 独立。加载器校验 `
 ```sh
 cmake -S . -B build/client-tests -DCMAKE_BUILD_TYPE=Release -DRAPIDLINK_BUILD_CLIENT_NODE=ON -DRAPIDLINK_BUILD_HOST_NODE=ON
 cmake --build build/client-tests --config Release --target node_native runtime_node --parallel
-npm --prefix envelope/typescript ci
-npm --prefix envelope/typescript run build
 npm --prefix host/typescript install
 npm --prefix host/typescript run build
 (cd client/typescript && npm ci)

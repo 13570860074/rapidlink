@@ -19,5 +19,6 @@ export type {
     IRuntimeReplyOptions,
     IRuntimeStreamOptions,
     IRuntimeTaskOptions,
+    IRuntimeAsyncTaskOptions,
     RuntimeAsyncCallback,
 } from "./types.js";

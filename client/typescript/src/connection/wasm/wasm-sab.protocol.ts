@@ -1,3 +1,4 @@
+import { MAX_WIRE_FRAME_BYTES } from "@/wire-limits";
 export const enum EWasmSabSlotState {
     Free = 0,
     Connecting = 1,
@@ -23,7 +24,7 @@ export const WASM_SAB_PROTOCOL = {
     DEFAULT_MAX_CLIENTS: 4,
     MAX_CLIENTS_LIMIT: 32,
     DEFAULT_CHUNK_CAPACITY: 1024 * 1024,
-    MAX_MESSAGE_BYTES: 64 * 1024 * 1024,
+    MAX_MESSAGE_BYTES: MAX_WIRE_FRAME_BYTES,
 
     HDR_MAGIC: 0,
     HDR_VERSION: 1,

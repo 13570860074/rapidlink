@@ -6,6 +6,7 @@
 #include "script-manager/script-manager.h"
 #include "system-manager/system-manager.h"
 #include <algorithm>
+#include <random>
 #include <utility>
 
 namespace rapidlink
@@ -25,6 +26,20 @@ namespace rapidlink
           m_bOpenScript(false),
           m_bRecvEnvelopeWrap(false)
     {
+        // 不同进程从独立的随机起点递增，热路径无需系统调用。
+        std::random_device random;
+        const uint64_t high = random();
+        m_lastCausalityId = (high << 32) | random();
+    }
+
+    /** 计数器回绕时跳过 0，保留 0 表示当前没有可继承的调用链。 */
+    uint64_t FTaskManager::nextCausalityId()
+    {
+        if (++m_lastCausalityId == 0ULL)
+        {
+            ++m_lastCausalityId;
+        }
+        return m_lastCausalityId;
     }
 
     FTaskManager::~FTaskManager()
@@ -32,6 +47,7 @@ namespace rapidlink
         this->prepareDestroy();
     }
 
+    /** 先停止受理并唤醒同步等待，再结算未派发的完成通知和仍在等待表中的请求。 */
     void FTaskManager::prepareDestroy()
     {
         if (this->m_stopping)
@@ -80,6 +96,7 @@ namespace rapidlink
         return result;
     }
 
+    /** 单帧按完整键移除，整流取消和断连利用键的排序一次清除连续区间。 */
     bool FTaskManager::takePendingInbound(uint32_t clientId, uint64_t id, uint64_t seq, bool allSeq)
     {
         const FReplyKey key{clientId, id, seq};
@@ -90,7 +107,7 @@ namespace rapidlink
         }
         auto first = pending.lower_bound(key);
         auto last = first;
-        while (last != pending.end() && last->clientId == clientId && (!id || last->id == id))
+        while (last != pending.end() && last->first.clientId == clientId && (!id || last->first.id == id))
         {
             ++last;
         }
@@ -99,6 +116,7 @@ namespace rapidlink
         return taken;
     }
 
+    /** 回复可能由异步续体发出，始终从原请求的登记项恢复调用链。 */
     bool FTaskManager::replyInbound(uint32_t clientId, const envelope_t &envelope)
     {
         if (this->m_stopping ||
@@ -112,19 +130,24 @@ namespace rapidlink
             return false;
         }
         /** 先校验帧大小，超限时仍允许改发较小的错误回复。 */
+        const auto pending = m_pendingInboundReplies.find({clientId, envelope.id, envelope.seq});
+        if (pending == m_pendingInboundReplies.end())
+        {
+            return false;
+        }
         envelope_t frame = envelope;
         frame.version = version;
-        uint8_t header[64];
+        frame.causalityId = pending->second;
+        frame.reserved = 0ULL;
+        uint8_t header[ENVELOPE_HEADER_SIZE_VERSION1];
         const uint32_t headerSize = envelope_encode_header(&frame, header, static_cast<uint32_t>(sizeof(header)));
         if (headerSize == 0U || frame.payloadLen > kMaxWireFrameBytes - headerSize)
         {
             return false;
         }
 
-        if (!this->takePendingInbound(clientId, frame.id, frame.seq))
-        {
-            return false;
-        }
+        // 编码成功后才消耗回复资格，在发送可能引起重入前移除，避免重复回复。
+        m_pendingInboundReplies.erase(pending);
         return pApplication->connectManager()->sendBinaryParts(
             clientId, header, headerSize, frame.payload, frame.payloadLen);
     }
@@ -295,6 +318,7 @@ namespace rapidlink
             this->discardQueuedFrames(clientId, &envelope);
         }
 
+        // 代次在接收时固定。即使帧等到新调用压栈之后才派发，也能识别它先于该调用到达。
         const uint64_t generation = this->m_callGeneration.load(std::memory_order_acquire);
         const bool direct = this->isMainThread();
         uint64_t order = 0ULL;
@@ -484,7 +508,7 @@ namespace rapidlink
     }
 
     /** 按消息类型互斥派发单条信封 */
-    bool FTaskManager::tryDispatch(uint32_t clientId, envelope_t *envelope, uint64_t generation, uint64_t order)
+    bool FTaskManager::tryDispatch(uint32_t clientId, const envelope_t *envelope, uint64_t generation, uint64_t order)
     {
         /** 握手完成后，业务与控制消息都使用该连接选定的版本。 */
         const auto client = this->m_clients.find(clientId);
@@ -538,10 +562,27 @@ namespace rapidlink
             level->complete(*envelope);
             return true;
         }
-        // 旧端不区分两种回执请求。协商后，独立异步请求留到同步栈退出再派发。
-        if (!this->m_syncCalls.accepts(clientId, generation) ||
-            (this->m_syncCalls.active() && syncFlag &&
-             (envelope->ctrl & (ENVELOPE_CTRL_EXPECT_REPLY | ENVELOPE_CTRL_SYNC)) == ENVELOPE_CTRL_EXPECT_REPLY))
+        // 未获准重入的同步请求不能排队等候，直接回错，不占用入站回复表。
+        const auto deferOrReject = [&]() {
+            if (!(envelope->ctrl & ENVELOPE_CTRL_SYNC))
+            {
+                return false;
+            }
+            static const uint8_t busy[] = {'B', 'u', 's', 'y'};
+            envelope_t reply = *envelope;
+            reply.type = ENVELOPE_MESSAGE_RESPONSE;
+            reply.ctrl = ENVELOPE_CTRL_ERROR;
+            reply.payload = busy;
+            reply.payloadLen = sizeof(busy);
+            send(clientId, envelope->version, reply);
+            return true;
+        };
+        if (!m_syncCalls.accepts(clientId, generation, *envelope))
+        {
+            return deferOrReject();
+        }
+        const bool asyncRequest = (envelope->ctrl & (ENVELOPE_CTRL_EXPECT_REPLY | ENVELOPE_CTRL_SYNC)) == ENVELOPE_CTRL_EXPECT_REPLY;
+        if (m_syncCalls.active() && syncFlag && asyncRequest)
         {
             return false;
         }
@@ -581,9 +622,9 @@ namespace rapidlink
                 {
                     return true;
                 }
-                if (!this->m_syncCalls.accepts(clientId, generation))
+                if (!this->m_syncCalls.accepts(clientId, generation, *envelope))
                 {
-                    return false;
+                    return deferOrReject();
                 }
             }
         }
@@ -591,15 +632,15 @@ namespace rapidlink
         return true;
     }
 
-    void FTaskManager::dispatchBusiness(uint32_t clientId, envelope_t *envelope)
+    /** 只在通过调度检查后进入业务回调。先登记回复资格，允许处理器当场回复并发起同步子调用。 */
+    void FTaskManager::dispatchBusiness(uint32_t clientId, const envelope_t *envelope)
     {
         FDispatchScope scope(this->m_dispatchDepth);
-        // Sync 只参与调度，业务回调仍看到原来的控制位。
-        envelope->ctrl &= ~ENVELOPE_CTRL_SYNC;
+        FCausalityScope chain(m_dispatchCausalityId, envelope->causalityId);
         const bool expectReply = (envelope->ctrl & ENVELOPE_CTRL_EXPECT_REPLY) != 0U && envelope->id != 0ULL;
         if (expectReply)
         {
-            this->m_pendingInboundReplies.insert({clientId, envelope->id, envelope->seq});
+            this->m_pendingInboundReplies.emplace(FReplyKey{clientId, envelope->id, envelope->seq}, envelope->causalityId);
         }
         if (envelope->type == ENVELOPE_MESSAGE_REQUEST)
         {
@@ -631,12 +672,18 @@ namespace rapidlink
         return it == this->m_clients.end() || it->second.closing ? 0U : it->second.envelopeProtoVersion;
     }
 
-    /** 编码并发送信封（仅主线程调用；32B 栈上包头 + 负载两段直写共享内存，零中间拷贝） */
+    /** 编码并发送信封（仅主线程调用；48B 栈上包头 + 负载两段直写共享内存，零中间拷贝） */
     bool FTaskManager::send(uint32_t clientId, uint32_t version, envelope_t envelope)
     {
         envelope.version = version;
+        envelope.reserved = 0ULL;
+        if (!(envelope.ctrl & ENVELOPE_CTRL_EXPECT_REPLY) &&
+            envelope.type != ENVELOPE_MESSAGE_CANCEL && envelope.type != ENVELOPE_MESSAGE_RESPONSE)
+        {
+            envelope.causalityId = nextCausalityId();
+        }
 
-        uint8_t header[64];
+        uint8_t header[ENVELOPE_HEADER_SIZE_VERSION1];
         const uint32_t headerSize = envelope_encode_header(&envelope, header, static_cast<uint32_t>(sizeof(header)));
         if (headerSize == 0U)
         {

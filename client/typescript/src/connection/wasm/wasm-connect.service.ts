@@ -1,6 +1,6 @@
-import type { IClientHandshakeIdentity, IRunHostApp } from "@/types/host";
+import type { IClientHandshakeIdentity, IConnectedHostApp, IRunHostApp } from "@/types/host";
 import { EngineEvent } from "@/utils/event";
-import { ConnectService } from "../connect.service";
+import { ConnectService, type ChannelBindCallback } from "../connect.service";
 import { ClientHandshake } from "../handshake";
 import { supportsAtomicsSyncWait } from "./wasm-sab.protocol";
 import { WasmSabChannel } from "./wasm-sab.channel";
@@ -11,6 +11,7 @@ enum EWasmClientEvent {
     kMsg,
 }
 
+/** 本地连接完成握手后保存的通道、事件分发器和自动等待策略。 */
 interface IActiveWasmClient {
     channel: ILocalHostChannel;
     event: EngineEvent;
@@ -19,7 +20,7 @@ interface IActiveWasmClient {
 
 /**
  * 本地 WASM SharedArrayBuffer 连接后端（同时支持浏览器主线程、Web Worker 与 Node worker_threads）。
- * 与原生通道共享完全一致的 core 标准 JSON 控制帧握手与 32 字节 Envelope 二进制协议。
+ * 与原生通道共享完全一致的 core 标准 JSON 控制帧握手与 48 字节 Envelope 二进制协议。
  */
 export class WasmConnectService extends ConnectService {
     private m_clients: Map<number, IActiveWasmClient> = new Map();
@@ -48,17 +49,20 @@ export class WasmConnectService extends ConnectService {
         return this.m_clients.get(clientId)?.channel.sendSync?.(data) ?? null;
     }
 
+    /** 只有仍打开的 SAB 通道属于共享内存快通道，自定义传输单独检查同步能力。 */
     isFastChannel(clientId: number): boolean {
         const entry = this.m_clients.get(clientId);
         return entry?.channel instanceof WasmSabChannel && entry.channel.isOpen();
     }
 
+    /** 自定义通道可实现自己的同步等待。共享内存通道还要求当前线程允许 Atomics.wait。 */
     override supportsSync(clientId: number): boolean {
         const channel = this.m_clients.get(clientId)?.channel;
         return typeof channel?.sendSync === "function" && channel.isOpen() &&
             (!(channel instanceof WasmSabChannel) || supportsAtomicsSyncWait());
     }
 
+    /** 自动同步需要宿主明确启用，同时确认线程和通道都支持阻塞。 */
     override shouldUseSync(clientId: number): boolean {
         return this.m_clients.get(clientId)?.allowSyncAuto === true &&
             supportsAtomicsSyncWait() && this.supportsSync(clientId);
@@ -75,7 +79,7 @@ export class WasmConnectService extends ConnectService {
     /** 绑定本地 WASM SharedArrayBuffer 通道并执行与原生通道一致的协议版本握手 */
     bindChannel(
         port: number,
-        func: (clientId: number, app: IRunHostApp) => void,
+        func: ChannelBindCallback,
         probe: boolean = false,
         identity?: IClientHandshakeIdentity,
     ): void {
@@ -115,7 +119,7 @@ export class WasmConnectService extends ConnectService {
         }
         const boundChannel = channel;
         const handshake = new ClientHandshake(identity, frame => boundChannel.send(frame));
-        let app: IRunHostApp = null;
+        let app: IConnectedHostApp | null = null;
 
         const finishBind = () => {
             if (!this.m_pendingBinds.delete(finishBind)) {
@@ -144,6 +148,7 @@ export class WasmConnectService extends ConnectService {
             if (parsed === null) {
                 return;
             }
+            // 注册记录可能在握手期间被移除或替换，只有原记录仍有效才能交付连接。
             if (parsed.app !== null && getLocalHost(port) === record) {
                 const wireData = parsed.app.metadata;
                 app = {
@@ -180,6 +185,7 @@ export class WasmConnectService extends ConnectService {
         entry.channel.close();
     }
 
+    /** 被动断开后先清理映射，避免重复派发同一连接的关闭通知。 */
     private handleChannelClosed(clientId: number): void {
         const entry = this.m_clients.get(clientId);
         if (entry === undefined) {

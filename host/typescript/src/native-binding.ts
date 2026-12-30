@@ -6,7 +6,7 @@ import type { INativeRuntimeBinding } from "./types.js";
 /** 与 host/CMakeLists.txt 中的 RAPIDLINK_RUNTIME_VERSION 保持一致 */
 const RUNTIME_VERSION = "v1.0.0";
 
-const ABI_VERSION = 2;
+const ABI_VERSION = 1;
 const ENVELOPE_VERSION = 1;
 let g_binding: INativeRuntimeBinding | undefined;
 

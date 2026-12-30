@@ -28,6 +28,8 @@ int main()
     input.ctrl = ENVELOPE_CTRL_EXPECT_REPLY;
     input.id = UINT64_C(0x00123456789abcde);
     input.seq = 0ULL;
+    input.causalityId = UINT64_C(0xfedcba9876543210);
+    input.reserved = UINT64_MAX;
     input.flag = 0x12345678U;
     input.payload = payload;
     input.payloadLen = sizeof(payload);
@@ -36,8 +38,8 @@ int main()
     uint32_t written = 0U;
     CHECK(envelope_encode(&input, encoded, &written) == ENVELOPE_TRUE);
     const uint32_t headerSize = envelope_header_size(input.version);
-    CHECK(headerSize == 32U);
-    CHECK(envelope_header_size(0U) == 32U);
+    CHECK(headerSize == 48U);
+    CHECK(envelope_header_size(0U) == 48U);
     CHECK(envelope_header_size(99U) == 0U);
     CHECK(written == headerSize + sizeof(payload));
     CHECK(encoded[4] == 1 && encoded[5] == 0 && encoded[6] == 0x10 && encoded[7] == 0);
@@ -46,6 +48,9 @@ int main()
     CHECK(envelope_payload_ctrl(encoded, written) == input.ctrl);
     CHECK(envelope_payload_id(encoded, written) == input.id);
     CHECK(envelope_payload_seq(encoded, written) == input.seq);
+    CHECK(envelope_payload_causality_id(encoded, written) == input.causalityId);
+    CHECK(envelope_payload_causality_id(encoded, headerSize - 1U) == 0ULL);
+    CHECK(envelope_payload_causality_id(nullptr, written) == 0ULL);
     CHECK(envelope_payload_flag(encoded, written) == input.flag);
     CHECK(envelope_payload_len(encoded, written) == sizeof(payload));
 
@@ -63,6 +68,8 @@ int main()
     CHECK(output.ctrl == input.ctrl);
     CHECK(output.id == input.id);
     CHECK(output.seq == input.seq);
+    CHECK(output.causalityId == input.causalityId);
+    CHECK(output.reserved == input.reserved);
     CHECK(output.flag == input.flag);
     CHECK(output.payloadLen == input.payloadLen);
     CHECK(output.payload[0] == payload[0]);
@@ -82,7 +89,9 @@ int main()
     CHECK(envelope_encode(&streamOpen, encoded, &reusedLen) == ENVELOPE_TRUE);
     CHECK(envelope_payload_id(encoded, reusedLen) == streamOpen.id);
     CHECK(envelope_payload_seq(encoded, reusedLen) == streamOpen.seq);
+    CHECK(envelope_payload_causality_id(encoded, reusedLen) == 0ULL);
     CHECK(envelope_decode(encoded, reusedLen, &output) == ENVELOPE_TRUE);
+    CHECK(output.causalityId == 0 && output.reserved == 0);
     CHECK(output.type == ENVELOPE_MESSAGE_STREAM);
     CHECK(output.ctrl == (ENVELOPE_CTRL_OPEN | ENVELOPE_CTRL_EXPECT_REPLY));
     CHECK(output.id == streamOpen.id);
@@ -110,7 +119,7 @@ int main()
     CHECK(output.type == ENVELOPE_MESSAGE_CANCEL && output.id == cancel.id);
 
     // 非法组合应被拒绝
-    uint8_t header[32] = {};
+    uint8_t header[48] = {};
     uint8_t *badBuf = nullptr;
     uint32_t badLen = 0U;
 
@@ -154,7 +163,7 @@ int main()
     for (auto frame : requests)
     {
         frame.ctrl |= ENVELOPE_CTRL_EXPECT_REPLY | ENVELOPE_CTRL_SYNC;
-        CHECK(envelope_encode_header(&frame, header, sizeof(header)) == 32U);
+        CHECK(envelope_encode_header(&frame, header, sizeof(header)) == 48U);
         CHECK(envelope_encode(&frame, encoded, &reusedLen) == ENVELOPE_TRUE);
         CHECK(envelope_decode(encoded, reusedLen, &output) == ENVELOPE_TRUE);
         CHECK(output.ctrl == frame.ctrl);
@@ -225,6 +234,7 @@ int main()
     CHECK(envelope_payload_version(encoded, reusedLen) == 99U);
     CHECK(envelope_payload_id(encoded, reusedLen) == 0ULL);
     CHECK(envelope_payload_seq(encoded, reusedLen) == 0ULL);
+    CHECK(envelope_payload_causality_id(encoded, reusedLen) == 0ULL);
     CHECK(envelope_payload_flag(encoded, reusedLen) == 0U);
     CHECK(envelope_payload_len(encoded, reusedLen) == 0U);
     CHECK(envelope_decode(encoded, reusedLen, &output) == ENVELOPE_FALSE);

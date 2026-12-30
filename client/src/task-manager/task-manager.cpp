@@ -76,6 +76,7 @@ namespace
 	};
 }
 
+/** 先标记对象已销毁，再终止仍在栈上的等待。回调返回后各层通过共享存活标志判断能否继续访问管理器。 */
 TaskManager::~TaskManager()
 {
 	*this->m_alive = false;
@@ -86,6 +87,7 @@ TaskManager::~TaskManager()
 	}
 }
 
+/** 追加跨线程连接事件，返回队列此前是否为空，方便调用方合并主线程唤醒。 */
 bool TaskManager::enqueue(PendingEvent event)
 {
 	std::lock_guard<std::mutex> lock(this->m_queueMutex);
@@ -121,6 +123,7 @@ void TaskManager::onHostCloseEvent(void *userData, uint32_t clientId)
 	}
 }
 
+/** 优先复制到调用方的预分配区，容量不足时将完整帧存入备用容器。 */
 void TaskManager::deliverSyncReply(FSyncWait *wait, const uint8_t *data, uint32_t len)
 {
 	if (wait->outBuf != nullptr && len <= wait->outCap)
@@ -140,6 +143,7 @@ void TaskManager::deliverSyncReply(FSyncWait *wait, const uint8_t *data, uint32_
 	wait->done = true;
 }
 
+/** 只让版本匹配的同步回复走直达路径。其他业务帧仍须回到正常派发流程。 */
 bool TaskManager::tryConsumeDirectMessage(void *userData, uint32_t clientId, const uint8_t *data, uint32_t len)
 {
 	TaskManager *self = static_cast<TaskManager *>(userData);
@@ -157,6 +161,7 @@ bool TaskManager::tryConsumeDirectMessage(void *userData, uint32_t clientId, con
 	return self->consumeSyncReply(clientId, header, data, len);
 }
 
+/** 按连接、ID 和序号找到对应层。外层回复可提前就绪，函数返回顺序仍由调用栈决定。 */
 bool TaskManager::consumeSyncReply(uint32_t clientId, const envelope_t &header, const uint8_t *data, uint32_t len)
 {
 	for (auto it = this->m_syncWaits.begin(); it != this->m_syncWaits.end(); ++it)
@@ -172,6 +177,7 @@ bool TaskManager::consumeSyncReply(uint32_t clientId, const envelope_t &header, 
 	return false;
 }
 
+/** 只结束匹配连接的等待。taskId 为 0 用于断连，seq 为 0 用于整项取消。 */
 bool TaskManager::cancelSyncWaits(uint32_t clientId, uint64_t taskId, uint64_t seq)
 {
 	const auto end = std::remove_if(this->m_syncWaits.begin(), this->m_syncWaits.end(), [=](FSyncWait *wait) {
@@ -234,6 +240,7 @@ void TaskManager::onInit()
 void TaskManager::setCallbacks(const FTaskCallbacks &callbacks) { this->m_callbacks = callbacks; }
 bool TaskManager::isMainThread() const { return std::this_thread::get_id() == this->m_initThreadId; }
 
+/** 缓存最近访问的宿主握手结果，切换连接时按 clientId 重查版本和同步能力。 */
 TaskManager::WireOptions TaskManager::wireOptions(uint32_t clientId) const
 {
 	if (clientId != 0U && clientId == this->m_cachedClientId)
@@ -250,6 +257,7 @@ TaskManager::WireOptions TaskManager::wireOptions(uint32_t clientId) const
 	return this->m_cachedWire;
 }
 
+/** 在主线程逐项交付后台事件，进入业务代码前就释放队列锁。 */
 void TaskManager::implement()
 {
 	const std::shared_ptr<bool> alive = this->m_alive;
@@ -295,6 +303,7 @@ void TaskManager::implement()
 	}
 }
 
+/** 原生层优先处理同步等待的终态，其余帧交给脚本层匹配异步等待或派发业务。 */
 void TaskManager::handleMessage(uint32_t clientId, const uint8_t *data, uint32_t len)
 {
 	envelope_t header = {};
@@ -323,6 +332,7 @@ void TaskManager::handleMessage(uint32_t clientId, const uint8_t *data, uint32_t
 	}
 }
 
+/** 等待期间继续处理连接事件和快通道回复。任何回调都有可能销毁客户端。 */
 bool TaskManager::sync(FSyncWait &wait)
 {
 	const std::shared_ptr<bool> alive = this->m_alive;
@@ -406,6 +416,7 @@ bool TaskManager::sync(FSyncWait &wait)
 	return wait.ok;
 }
 
+/** 按目标连接协商的版本和同步能力发送，普通调用和直接写包头入口共用这条路径。 */
 bool TaskManager::sendFrame(uint32_t clientId, const envelope_t &frame, const uint8_t *data, uint32_t len, bool sync)
 {
 	const auto wire = this->wireOptions(clientId);
@@ -460,6 +471,7 @@ bool TaskManager::sendSync(uint32_t clientId, const uint8_t *data, uint32_t len,
 	return this->sendAndWait(clientId, data, len, nullptr, 0U, outReply) != 0;
 }
 
+/** 尝试把完整回复写入 replyBuf。返回负数时从 overflowOut 取出超出容量的帧。 */
 int32_t TaskManager::sendSyncInto(
 	uint32_t clientId, const uint8_t *data, uint32_t len,
 	uint8_t *replyBuf, uint32_t replyCap, std::vector<uint8_t> &overflowOut)
@@ -467,6 +479,7 @@ int32_t TaskManager::sendSyncInto(
 	return this->sendAndWait(clientId, data, len, replyBuf, replyCap, overflowOut);
 }
 
+/** 对照预登记缓冲区的任务 ID 和协议版本校验帧头，避免等待错误的回复。 */
 int32_t TaskManager::sendSyncFast(
 	uint32_t clientId, const uint8_t *data, uint32_t len, uint64_t taskId, uint32_t frameVersion,
 	uint8_t *replyBuf, uint32_t replyCap, std::vector<uint8_t> &overflowOut)
@@ -479,6 +492,7 @@ int32_t TaskManager::sendSyncFast(
 	return this->sendAndWait(clientId, data, len, replyBuf, replyCap, overflowOut, taskId, frameVersion);
 }
 
+/** 三种同步入口共用等待栈。返回 0 表示失败，正数是写入长度，负数的绝对值是备用容器中的长度。 */
 int32_t TaskManager::sendAndWait(
 	uint32_t clientId, const uint8_t *data, uint32_t len,
 	uint8_t *replyBuf, uint32_t replyCap, std::vector<uint8_t> &overflowOut,

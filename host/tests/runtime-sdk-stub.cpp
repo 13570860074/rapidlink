@@ -7,6 +7,7 @@ extern "C"
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_init(const runtime_init_options_t *) { return 0; }
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_init_external(const runtime_init_options_t *, runtime_wakeup_callback_t, void *) { return 0; }
     RUNTIME_SDK_EXPORT void RUNTIME_SDK_CALL runtime_destroy(void) {}
+    RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_try_destroy(void) { return RUNTIME_SDK_TRUE; }
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_poll(void) { return 0; }
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_is_in_sync_wait(void) { return RUNTIME_SDK_FALSE; }
     RUNTIME_SDK_EXPORT uint32_t RUNTIME_SDK_CALL runtime_envelope_version(void) { return 0; }

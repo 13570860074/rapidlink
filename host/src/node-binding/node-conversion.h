@@ -207,11 +207,10 @@ namespace host_node
 		return result;
 	}
 
-	inline napi_value envelopeToJs(napi_env env, const envelope_t &envelope)
+	inline napi_value envelopeToJs(napi_env env, const runtime_envelope_t &envelope)
 	{
 		napi_value envObj = nullptr;
 		napi_create_object(env, &envObj);
-		napi_set_named_property(env, envObj, "version", uint32Val(env, envelope.version));
 		napi_set_named_property(env, envObj, "type", uint32Val(env, envelope.type));
 		napi_set_named_property(env, envObj, "ctrl", uint32Val(env, envelope.ctrl));
 		napi_set_named_property(env, envObj, "seq", uint64Val(env, envelope.seq));

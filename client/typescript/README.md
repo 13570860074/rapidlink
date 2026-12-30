@@ -2,7 +2,7 @@
 
 `@rapidlink/client` 用于发现宿主、发送任务和监听事件。唯一的运行时依赖是 npm 上的 `@rapidlink/envelope`。
 
-**升级提示**　请同步更新 Host、Client、原生扩展和 `@rapidlink/envelope`。V1 握手无法区分重排前后的事件、取消和控制位编码。
+**升级提示**　请同步更新 Host、Client、原生扩展和 `@rapidlink/envelope`。V1 统一使用 48 字节包头。
 
 ## 双入口条件导出
 
@@ -33,10 +33,51 @@ Node 和浏览器各自的两个入口共享实现。手动部署浏览器产物
 - 通过 `app.envelopeProtoVersion` 读取 Envelope 版本，通过高级入口的 `CONTROL_WIRE_VERSION` 读取控制协议版本。
 - 自定义 `ConnectService` 需要实现 `hasClient(clientId)`，只接受本实例持有的连接。直接驱动内部任务层时，连接就绪后通过 `prepareClient(clientId, envelopeVersion)` 登记一次，再派发消息和打开事件。
 
+## 业务调用
+
+已建立连接后，普通任务只需给出 `clientId`、业务 `flag` 和可选的二进制载荷。以下示例用 `taskAsync` 查询颜色，并为宿主发来的查询提供同步回复。
+
+```ts
+import { RuntimeClient, RuntimeEnvelopeCtrl } from "@rapidlink/client";
+
+async function queryColor(client: RuntimeClient, clientId: number, readColor: () => Uint8Array) {
+    const listener = client.onTask((cid, message) => {
+        if (cid !== clientId || message.flag !== 1001) return;
+        if (message.ctrl & RuntimeEnvelopeCtrl.ExpectReply) {
+            client.reply({ clientId: cid, taskId: message.id, seq: message.seq, payload: readColor() });
+        }
+    });
+    try {
+        const result = await client.taskAsync({ clientId, flag: 1001 });
+        if (!result) throw new Error("请求未完成");
+        if (result.ctrl & RuntimeEnvelopeCtrl.Error) throw new Error("宿主返回错误");
+        return result.payload;
+    } finally {
+        client.off(listener);
+    }
+}
+```
+
+| 用途 | 单向 | 同步 | 异步 |
+| --- | --- | --- | --- |
+| 普通任务 | `task` | `taskSync` | `taskAsync` |
+| 流 | `stream` | `streamSync` | `streamAsync` |
+| 事件帧 | `event` | `eventSync` | `eventAsync` |
+
+- `task` 和 `stream` 成功返回非零 ID，失败返回 0。流通过 `type: RuntimeStreamType.Open` 打开，后续帧使用返回的 `taskId`，以 `RuntimeStreamType.End` 结束。
+- `subscribe({ clientId, flag })` 返回订阅 ID。用 `onEvent` 接收消息，`unsubscribe({ clientId, eventId })` 退订。发送事件帧需传入 `eventId`。触发或退订时，省略 `flag` 或传入 `0` 会沿用该连接上对应订阅的值。非零值只对当前帧生效。
+- 异步入口默认返回 Promise。附加回调 `(clientId, reply) => void` 时，返回是否提交成功。可用 `taskAsync` 的 `onTaskId` 获取在途 ID，再调用 `cancel({ clientId, taskId })`。传入非零 `seq` 可只取消一帧。
+- `reply` 和 `replyError` 按连接、任务 ID、帧序号匹配，一次请求只能成功回复一次。同步等待中收到的反调应在处理器返回前回复或取消。
+- `IRuntimeEnvelope` 只包含 `type`、`ctrl`、`id`、`seq`、`flag` 和 `payload`。控制位使用 `RuntimeEnvelopeCtrl`。省略载荷时默认空字节。
+- 通用 `send` 仅在发起请求、打开流或订阅事件时自动分配 ID。后续帧、回复和取消都要带 `id`。
+- `sendSync`、`sendAsync`、`sendAuto` 和带回复回调的 `send` 接受 `IRuntimeWaitOptions`，用于请求、流和事件。回复和取消请用 `reply`、`replyError`、`cancel` 或不带回调的 `send`。
+- JavaScript 直接把 `Response` 交给 `sendSync`、`sendAsync` 或 `sendAuto` 时，运行时仍会单向发送匹配的回复，结果为 `null`。这些入口收到 `Cancel` 会返回 `null`，不会撤销任务。给 `send` 的回复或取消帧附加回调会返回 `0`，不发送。
+
 ## 连接能力与自动调用
 
 - 从哪个 `RuntimeClient` 获得的 `clientId` 就由哪个实例收发和关闭。多个实例可以共享原生模块，同一 JS 线程上的同步等待状态也会共享。
 - 原生连接支持并行建连。每个连接在 `onBeforeExpose` 执行前已登记协议版本并更新通道状态，可以立即发送请求，无需等待其他连接完成。
+- 共享内存升级失败时可继续使用 WebSocket。已启用的快通道故障会关闭该连接，运行时不会跨通道重发。使用 WASM 且无法启用 `SharedArrayBuffer` 时，需要应用提供 `createChannel` 接入 Worker 消息。
 - `onBeforeExpose` 是同步初始化钩子，可以发送初始化请求。返回 `false`、抛错、关闭连接或销毁实例时，连接结果为 `{ clientId: 0, app: null }`，未公开的连接不会触发业务层的 `onOpen` 或 `onClose`。
 - 断连或 `closeChannel()` 时，先交付已匹配的回复，再以 `null` 结算仍在等待的请求，最后派发 `onClose`。同步等待中发生的断连会在当前调用栈退出后通知，监听器应保留到收到关闭通知。
 - `destroy()` 会在返回前用 `null` 结算尚未派发的专属回调和 `sendAsync` 请求，包括已匹配但仍在排队的回复。已公开连接的 `onClose` 只派发一次。Promise 的 `then` 和 `await` 续体仍可能在 `onClose` 或 `destroy()` 返回后执行。
@@ -49,19 +90,19 @@ Node 和浏览器各自的两个入口共享实现。手动部署浏览器产物
 - 同一 JS 线程上的客户端实例共用 64 层同步调用上限。第 65 层的 `sendSync` 或 `sendRequestSync` 在发送前返回 `null`。已有调用可逐层返回，退栈后能继续使用同一连接。
 - 宿主取消整条流时，`seq=0` 会让当前连接上同 ID 的全部同步与异步调用返回 `null`。非零序号只取消指定帧。匹配出站等待后不会重复触发 `onCancel`。
 - `sendSync` 和 `sendRequestSync` 自动标记同步等待，`sendAuto` 按实际选用的路径处理。`sendAsync` 和带回调的 `send` 发起异步请求。普通单向 `send` 直接发送。调用方无需填写或透传 `Sync`，业务回调中的控制位保持原样。
-- 双方支持时，等待期间到达的独立异步请求会在当前 JS 栈退出后派发。同步反调可以进入，也可以带出同流或同订阅的前序帧。`isWaitingSync()` 为真时，带 `ExpectReply` 的回调应当场回复。使用相同线格式但未声明 `syncFlag` 的对端沿用原有重入规则。
+- 双方支持时，等待期间到达的独立异步请求会在当前 JS 栈退出后派发。同链同步反调可以进入，也可以带出同流或同订阅的前序帧。`isWaitingSync()` 为真时，带 `ExpectReply` 的回调应当场回复。SDK 自动传递调用链标识。同步等待期间，其他调用链的同步请求在进入监听器前收到 `Busy` 错误回复。
 - 在同步等待、业务处理器或异步完成回调内，`sendAsync` 和带回调或 `ExpectReply` 的请求会先登记，当前 JS 调用栈退出后再发送。同步等待期间匹配到的异步回复也在退出后派发。单向消息直接发送。同流或同订阅的同步、单向帧会先发出排队的前序帧。
 - 浏览器退出同步轮询后通过 WebSocket 发送延期请求。若有需要回复的前序帧随同步轮询发出，最外层退出时会额外发送一次 Wheel Reset，取回已排队的消息。
 - 同步 XHR 传输失败、HTTP 状态异常、响应帧不完整或 Wheel Reset 失败时，客户端关闭当前连接以解除宿主等待，尚未完成的请求返回 `null`。已执行的任务不会自动回滚或重发。正常的空响应会继续轮询。
 - 直接使用原生绑定或 `WasmSabChannel.sendSync` 时，传入帧必须带 `ExpectReply`。上层 `RuntimeClient.sendSync` 会为请求、流和事件自动补齐该标记。
 
-单帧上限为 64 MiB，含 32 字节的 Envelope v1 包头，单帧负载最多 67,108,832 字节。浏览器同步 XHR 按入队顺序合并完整帧，每批最多 64 MiB。多帧合计超限时客户端自动分批上传，最后一批才进入长轮询。单个模型超过单帧容量时，请使用 Stream 分多帧传送。
+单帧上限为 64 MiB，含 48 字节的 Envelope v1 包头，单帧负载最多 67,108,816 字节。浏览器同步 XHR 按入队顺序合并完整帧，每批最多 64 MiB。多帧合计超限时客户端自动分批上传，最后一批才进入长轮询。单个模型超过单帧容量时，请使用 Stream 分多帧传送。
 
 SAB 头部索引 8 用于协调多个 Worker 的连接编号。槽位索引 6 是 `SLOT_REP_NOTIFY_SEQ`，索引 7 是 `SLOT_REP_WAITING`。
 
 ## 构建与测试
 
-在仓库根目录运行 `npm --prefix envelope/typescript ci` 和 `npm --prefix envelope/typescript run build`，再到 `client/typescript` 目录执行 `npm ci`。仓库锁文件链接本地编解码器，发布的 Client 依赖 `@rapidlink/envelope` 1.1.0 或兼容版本。跨进程测试还需要双方的原生扩展和 Host 的 TypeScript 包。
+在 `client/typescript` 目录运行 `npm ci`。开发和打包测试均从 npm 安装 `@rapidlink/envelope`，当前锁定 1.1.0。跨进程测试还需要双方的原生扩展和 Host 的 TypeScript 包。
 
 | 命令 | 检查内容 |
 | --- | --- |

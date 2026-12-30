@@ -59,7 +59,7 @@ namespace rapidlink
     }
 
     /** 发送流消息 */
-    uint64_t FTaskStreamService::stream(const runtime_stream_options_t &options, bool waitReply, envelope_t **outReply)
+    uint64_t FTaskStreamService::stream(const runtime_stream_options_t &options, bool waitReply, runtime_envelope_t **outReply)
     {
         envelope_t envelope = {};
         if (!this->buildEnvelope(options, waitReply, envelope))

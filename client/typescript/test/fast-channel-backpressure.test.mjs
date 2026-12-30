@@ -196,7 +196,7 @@ test(
             assert.ok(syncReply !== null);
             assert.deepEqual(Array.from(syncReply), [42, 9]);
 
-            // 回复包含 32 字节包头和一个附加字节，跨槽前后逐字节核对。
+            // 回复包含 48 字节包头和一个附加字节，跨槽前后逐字节核对。
             const slotSize = 1024 * 1024;
             for (const frameSize of [slotSize - 1, slotSize, slotSize + 1, 2 * slotSize + 1]) {
                 const data = new Uint8Array(frameSize - envelopeHeaderSize() - 1);

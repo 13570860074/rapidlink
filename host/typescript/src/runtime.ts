@@ -13,12 +13,14 @@ import type {
     IRuntimeReplyOptions,
     IRuntimeStreamOptions,
     IRuntimeTaskOptions,
+    IRuntimeAsyncTaskOptions,
     RuntimeAsyncCallback,
 } from "./types.js";
 
 type MessageListener = (clientId: number, envelope: IRuntimeEnvelope) => void;
 type ClientListener = (clientId: number) => void;
 
+/** 保存一次批量注册的监听及所属包装实例，整组监听共用一个 ID。 */
 interface FListenerRecord {
     readonly id: number;
     readonly owner: RuntimeHost;
@@ -28,13 +30,16 @@ interface FListenerRecord {
 /**
  * 进程级原生回调共享分发中心：
  * 底层 C++ Runtime 与 N-API Addon 为单进程（单 napi_env）单例，通过统一监听表转发，
- * 避免构造多个 RuntimeHost 包装实例时互相覆盖原生回调，并保证 destroy() 与 C/C++/C#/Python 一致清空全部监听。
+ * 避免不同包装实例互相覆盖原生回调。所有者销毁时才清空全局监听。
  */
+// 只有成功初始化的包装实例拥有销毁权。其他实例仍可独立注册和移除监听。
+let g_owner: RuntimeHost | null = null;
 let g_sharedBinding: INativeRuntimeBinding | null = null;
 let g_nextGlobalListenerId = 1;
 const g_globalListeners = new Map<number, FListenerRecord>();
 const g_textEncoder = new TextEncoder();
 
+/** 同时识别原生 Promise 和实现 then 的返回值，以便接收监听器的异步异常。 */
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
     return (
         value !== null &&
@@ -43,6 +48,7 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
     );
 }
 
+/** 监听器异常时尝试发送一次错误回复。原生层会拒绝已回复或已取消的帧。 */
 function sendAutoReplyError(clientId: number, envelope: IRuntimeEnvelope, error: unknown): void {
     const text = error instanceof Error ? (error.stack || error.message) : String(error);
     const errBytes = g_textEncoder.encode(text);
@@ -53,6 +59,7 @@ function sendAutoReplyError(clientId: number, envelope: IRuntimeEnvelope, error:
     }
 }
 
+/** 按注册快照通知连接变化，监听器在回调中增删注册不会改变本轮遍历。 */
 function dispatchClientEvent(select: (cbs: IRuntimeCallbacks) => ClientListener | undefined, clientId: number): void {
     if (g_globalListeners.size === 0) {
         return;
@@ -75,6 +82,7 @@ function dispatchClientEvent(select: (cbs: IRuntimeCallbacks) => ClientListener 
     }
 }
 
+/** 派发同一消息给本轮监听器，收集异常后只为要求回复的业务帧尝试回错。 */
 function dispatchEnvelopeEvent(
     select: (cbs: IRuntimeCallbacks) => MessageListener | undefined,
     clientId: number,
@@ -115,6 +123,7 @@ function dispatchEnvelopeEvent(
         }
         return;
     }
+    // 同步重入期间不能等待 Promise 续体。已当场回复时，原生层会拒绝下面的重复回包。
     if (shouldReplyError && g_sharedBinding?.isInSyncWait() === true) {
         for (const p of pendingPromises) {
             p.then(undefined, () => { });
@@ -139,6 +148,7 @@ function dispatchEnvelopeEvent(
     }
 }
 
+/** 只安装一组原生回调，后续 RuntimeHost 实例复用同一分发入口。 */
 function ensureSharedBinding(): INativeRuntimeBinding {
     if (g_sharedBinding !== null) {
         return g_sharedBinding;
@@ -206,15 +216,29 @@ export class RuntimeHost {
 
     /** 启动宿主服务端 */
     init(options?: IRuntimeInitOptions | null): boolean {
-        return this.ensureBinding().init(options ?? null);
+        if (g_owner !== null && g_owner !== this) {
+            return false;
+        }
+        if (!this.ensureBinding().init(options ?? null)) {
+            return false;
+        }
+        g_owner = this;
+        return true;
     }
 
-    /** 销毁宿主服务端、释放本地宿主锁文件并清空全部已注册监听（对齐 runtime_destroy 语义） */
+    /** 所有者结束整个宿主会话，其他实例只解除自身监听。 */
     destroy(): void {
-        g_globalListeners.clear();
-        if (g_sharedBinding !== null) {
-            g_sharedBinding.destroy();
+        if (g_owner !== this) {
+            for (const [id, listener] of g_globalListeners) {
+                if (listener.owner === this) {
+                    g_globalListeners.delete(id);
+                }
+            }
+            return;
         }
+        g_globalListeners.clear();
+        g_sharedBinding?.destroy();
+        g_owner = null;
     }
 
     /* ============================== Task（普通请求） ============================== */
@@ -225,9 +249,10 @@ export class RuntimeHost {
     }
 
     /** 向指定客户端异步发送普通请求并等待回复（Promise 模式：失败、取消或断连时解析为 null） */
-    taskAsync(options: IRuntimeTaskOptions): Promise<IRuntimeEnvelope | null>;
-    taskAsync(options: IRuntimeTaskOptions, callback: RuntimeAsyncCallback): boolean;
-    taskAsync(options: IRuntimeTaskOptions, callback?: RuntimeAsyncCallback): Promise<IRuntimeEnvelope | null> | boolean {
+    taskAsync(options: IRuntimeAsyncTaskOptions): Promise<IRuntimeEnvelope | null>;
+    /** 回调模式返回是否提交成功。成功后可从 onTaskId 获取本次任务的 ID。 */
+    taskAsync(options: IRuntimeAsyncTaskOptions, callback: RuntimeAsyncCallback): boolean;
+    taskAsync(options: IRuntimeAsyncTaskOptions, callback?: RuntimeAsyncCallback): Promise<IRuntimeEnvelope | null> | boolean {
         if (typeof callback === "function") {
             const taskId = this.ensureBinding().taskAsync(options.clientId, options.flag, options.payload ?? null, callback);
             if (taskId > 0 && typeof options.onTaskId === "function") {
@@ -274,6 +299,7 @@ export class RuntimeHost {
 
     /** 向指定客户端异步发送流式帧并等待该帧回复（Promise 模式） */
     streamAsync(options: IRuntimeStreamOptions): Promise<IRuntimeEnvelope | null>;
+    /** 返回本帧是否提交成功，回调按流 ID 和序号与本帧匹配。 */
     streamAsync(options: IRuntimeStreamOptions, callback: RuntimeAsyncCallback): boolean;
     streamAsync(options: IRuntimeStreamOptions, callback?: RuntimeAsyncCallback): Promise<IRuntimeEnvelope | null> | boolean {
         if (typeof callback === "function") {
@@ -316,7 +342,7 @@ export class RuntimeHost {
 
     /* ============================== Event（事件订阅与触发） ============================== */
 
-    /** 单向触发指定事件订阅（不等待回复） */
+    /** 向已登记的客户端订阅单向推送一次，找不到对应的 clientId 和 eventId 时返回 false。 */
     event(options: IRuntimeEventOptions): boolean {
         return this.ensureBinding().event(
             options.clientId,
@@ -327,6 +353,7 @@ export class RuntimeHost {
 
     /** 异步触发指定事件订阅并等待回复（Promise 模式） */
     eventAsync(options: IRuntimeEventOptions): Promise<IRuntimeEnvelope | null>;
+    /** 返回是否提交成功。只有提交成功，才会通过 callback 通知该次推送的结果。 */
     eventAsync(options: IRuntimeEventOptions, callback: RuntimeAsyncCallback): boolean;
     eventAsync(options: IRuntimeEventOptions, callback?: RuntimeAsyncCallback): Promise<IRuntimeEnvelope | null> | boolean {
         if (typeof callback === "function") {
@@ -352,7 +379,7 @@ export class RuntimeHost {
         });
     }
 
-    /** 同步触发指定事件订阅并在主线程等待回复 */
+    /** 在主线程等待本次推送的回复，订阅不存在、调用失败或取消时返回 null。 */
     eventSync(options: IRuntimeEventOptions): IRuntimeEnvelope | null {
         return this.ensureBinding().eventSync(
             options.clientId,
@@ -366,7 +393,7 @@ export class RuntimeHost {
         return this.ensureBinding().eventCount(flag);
     }
 
-    /** 查询指定事件 flag 当前活跃订阅快照（flag=0 返回全部订阅） */
+    /** 获取订阅快照。用每项的 clientId 和 id 定位推送目标，flag 为 0 时返回全部。 */
     eventEnvelopes(flag: number = 0): Array<IRuntimeEventItem> {
         return this.ensureBinding().eventEnvelopes(flag);
     }
@@ -457,7 +484,7 @@ export class RuntimeHost {
         return typeof listener === "function" ? this.on({ onStream: listener }) : 0;
     }
 
-    /** 监听客户端事件订阅/退订/断连消息（ctrl=Open 订阅，ctrl=End 退订或断连） */
+    /** 监听客户端事件。按位检查 ctrl，Open 表示订阅或更新，End 表示退订或断连，其余为触发。 */
     onEvent(listener: MessageListener): number {
         return typeof listener === "function" ? this.on({ onEvent: listener }) : 0;
     }
@@ -473,5 +500,5 @@ export class RuntimeHost {
     }
 }
 
-/** 默认运行时宿主实例 */
+/** 默认宿主包装实例，与显式创建的 RuntimeHost 共用原生服务及监听表。 */
 export const runtimeHost: RuntimeHost = new RuntimeHost();

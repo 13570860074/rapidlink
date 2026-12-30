@@ -15,6 +15,8 @@ endif()
 
 target_include_directories(rapidlink_common INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}"
+)
+target_include_directories(rapidlink_common SYSTEM INTERFACE
     "${_common_deps}"
     "${_common_deps}/utils"
 )

@@ -4,6 +4,7 @@
 
 namespace rapidlink
 {
+    /** 发送和回调可能晚于调用方缓冲区的生命周期，队列节点必须独立持有载荷。 */
     FTaskManager::FAsyncWork::FAsyncWork(uint32_t client, const FAsyncReplies::FWait &item, const envelope_t *source)
         : clientId(client), wait(item)
     {
@@ -18,6 +19,7 @@ namespace rapidlink
         }
     }
 
+    /** 将发送或完成通知追加到主线程队列，空队列首次变为非空时请求调度。 */
     void FTaskManager::queueAsync(uint32_t clientId, const FAsyncReplies::FWait &wait, const envelope_t *frame)
     {
         m_asyncWork.emplace_back(clientId, wait, frame);
@@ -30,11 +32,13 @@ namespace rapidlink
 #endif
     }
 
+    /** 专属回调、取消通知和兜底回复三者互斥，业务回调只收到过滤后的消息视图。 */
     static void dispatchCompletion(uint32_t clientId, const FAsyncReplies::FWait &wait, const envelope_t *reply)
     {
         if (wait.callback)
         {
-            wait.invoke(clientId, reply);
+            const auto message = reply ? runtime_message_view(*reply) : runtime_envelope_t{};
+            wait.invoke(clientId, reply ? &message : nullptr);
         }
         else if (reply && reply->type == ENVELOPE_MESSAGE_CANCEL)
         {
@@ -100,6 +104,7 @@ namespace rapidlink
         return true;
     }
 
+    /** 实际发送时更新回复匹配代次，排队期间到达的旧帧不能完成本次调用。 */
     void FTaskManager::sendQueued(FAsyncWork &work)
     {
         const FReplyKey key{work.clientId, work.frame.id, work.frame.seq};
@@ -143,6 +148,7 @@ namespace rapidlink
         }
     }
 
+    /** 移除仍在排队的发送项，已完成匹配的通知保持原来的派发顺序。 */
     bool FTaskManager::cancelCalls(uint32_t clientId, uint64_t id, uint64_t seq)
     {
         const bool syncMatched = m_syncCalls.cancel(clientId, id, seq);
@@ -156,6 +162,7 @@ namespace rapidlink
         return syncMatched || asyncMatched;
     }
 
+    /** 异步请求使用独立的调用链，先占用回复键，再根据当前主线程状态立即发送或排队。 */
     bool FTaskManager::sendAsync(uint32_t clientId, const envelope_t &envelope, runtime_task_callback_t callback, void *userData)
     {
         if (m_stopping)
@@ -171,9 +178,11 @@ namespace rapidlink
         const bool queued = m_syncCalls.active() || m_dispatchDepth || !m_asyncWork.empty();
         envelope_t frame = envelope;
         frame.version = version;
+        frame.causalityId = nextCausalityId();
+        // 排队成功后调用者就会收到成功结果，因此能提前判断的编码和长度错误必须在此拒绝。
         if (queued)
         {
-            uint8_t header[64];
+            uint8_t header[ENVELOPE_HEADER_SIZE_VERSION1];
             const auto size = envelope_encode_header(&frame, header, sizeof(header));
             if (!size || frame.payloadLen > kMaxWireFrameBytes - size)
             {

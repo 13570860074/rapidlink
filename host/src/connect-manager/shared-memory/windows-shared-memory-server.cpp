@@ -251,7 +251,7 @@ namespace rapidlink
 			return false;
 		}
 		const uint32_t len = slot.size;
-		if (len > kSharedMemoryChunkBytes)
+		if (len == 0U || len > kSharedMemoryChunkBytes)
 		{
 			storeSequence(slot.sequence, 0);
 			this->markFaulted();

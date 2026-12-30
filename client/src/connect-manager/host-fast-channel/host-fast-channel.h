@@ -37,7 +37,7 @@ public:
 		Failed
 	};
 
-	/** 通道状态回调（供所属 HostConnectionService 接收握手就绪/回退通知） */
+	/** 通知连接服务握手就绪、升级失败或活动通道故障 */
 	struct Callbacks
 	{
 		void *userData = nullptr;

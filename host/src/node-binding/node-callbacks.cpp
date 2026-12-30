@@ -9,9 +9,11 @@ namespace host_node
 	struct FNodeWakeupAsync
 	{
 		uv_async_t handle;
+		FRuntimeNodeState *state;
 		std::atomic_bool active{true};
 	};
 
+	/** 在 Node 所属线程处理宿主唤醒，后台通知线程不直接调用业务监听器。 */
 	void onNodeWakeupAsync(uv_async_t *handle)
 	{
 		if (handle == nullptr || handle->data == nullptr)
@@ -23,7 +25,21 @@ namespace host_node
 		{
 			return;
 		}
-		runtime_poll();
+		// 等 runtime_poll 退出入站 CID 作用域后，Node 才能执行 Promise / nextTick。
+		// 否则 await 后发起的独立同步任务会被误判为原请求的直接反调。
+		napi_env env = async->state->env;
+		napi_handle_scope handles = nullptr;
+		if (napi_open_handle_scope(env, &handles) != napi_ok)
+		{
+			return;
+		}
+		napi_callback_scope callbacks = nullptr;
+		if (napi_open_callback_scope(env, globalVal(env), async->state->asyncContext, &callbacks) == napi_ok)
+		{
+			runtime_poll();
+			napi_close_callback_scope(env, callbacks);
+		}
+		napi_close_handle_scope(env, handles);
 	}
 
 	void onNodeWakeupClosed(uv_handle_t *handle)
@@ -118,7 +134,8 @@ namespace host_node
 		}
 	}
 
-	void dispatchEnvelopeCallback(FRuntimeNodeState *state, FCallbackRef &cbRef, uint32_t clientId, const envelope_t *envelope)
+	/** 将借用的原生消息转换为 JS 对象，原生指针只在本轮派发中有效。 */
+	void dispatchEnvelopeCallback(FRuntimeNodeState *state, FCallbackRef &cbRef, uint32_t clientId, const runtime_envelope_t *envelope)
 	{
 		if (state == nullptr || state->disposing || envelope == nullptr || cbRef.env == nullptr || cbRef.ref == nullptr)
 		{
@@ -140,35 +157,35 @@ namespace host_node
 		napi_close_handle_scope(env, scope);
 	}
 
-	void RUNTIME_SDK_CALL onNativeTask(void *ud, uint32_t cid, const envelope_t *env)
+	void RUNTIME_SDK_CALL onNativeTask(void *ud, uint32_t cid, const runtime_envelope_t *env)
 	{
 		if (auto *s = static_cast<FRuntimeNodeState *>(ud))
 		{
 			dispatchEnvelopeCallback(s, s->onTask, cid, env);
 		}
 	}
-	void RUNTIME_SDK_CALL onNativeStream(void *ud, uint32_t cid, const envelope_t *env)
+	void RUNTIME_SDK_CALL onNativeStream(void *ud, uint32_t cid, const runtime_envelope_t *env)
 	{
 		if (auto *s = static_cast<FRuntimeNodeState *>(ud))
 		{
 			dispatchEnvelopeCallback(s, s->onStream, cid, env);
 		}
 	}
-	void RUNTIME_SDK_CALL onNativeEvent(void *ud, uint32_t cid, const envelope_t *env)
+	void RUNTIME_SDK_CALL onNativeEvent(void *ud, uint32_t cid, const runtime_envelope_t *env)
 	{
 		if (auto *s = static_cast<FRuntimeNodeState *>(ud))
 		{
 			dispatchEnvelopeCallback(s, s->onEvent, cid, env);
 		}
 	}
-	void RUNTIME_SDK_CALL onNativeCancel(void *ud, uint32_t cid, const envelope_t *env)
+	void RUNTIME_SDK_CALL onNativeCancel(void *ud, uint32_t cid, const runtime_envelope_t *env)
 	{
 		if (auto *s = static_cast<FRuntimeNodeState *>(ud))
 		{
 			dispatchEnvelopeCallback(s, s->onCancel, cid, env);
 		}
 	}
-	void RUNTIME_SDK_CALL onNativeReply(void *ud, uint32_t cid, const envelope_t *env)
+	void RUNTIME_SDK_CALL onNativeReply(void *ud, uint32_t cid, const runtime_envelope_t *env)
 	{
 		if (auto *s = static_cast<FRuntimeNodeState *>(ud))
 		{
@@ -222,7 +239,8 @@ namespace host_node
 		napi_close_handle_scope(env, scope);
 	}
 
-	void RUNTIME_SDK_CALL onNativeAsyncCallback(void *userData, uint32_t clientId, const envelope_t *envelope)
+	/** 一次性请求共用此入口，先取回并释放专属原生上下文，再进入可能重入的 JS 回调。 */
+	void RUNTIME_SDK_CALL onNativeAsyncCallback(void *userData, uint32_t clientId, const runtime_envelope_t *envelope)
 	{
 		FJsAsyncCallback *ctx = static_cast<FJsAsyncCallback *>(userData);
 		if (ctx == nullptr)
@@ -261,6 +279,7 @@ namespace host_node
 		napi_close_handle_scope(env, scope);
 	}
 
+	/** 将连接、消息和完成通知接到同一套原生监听上，JS 包装层负责分发给各监听者。 */
 	void registerNativeCallbacks(FRuntimeNodeState *state)
 	{
 		if (state == nullptr || state->listenerId != 0U)
@@ -299,6 +318,7 @@ namespace host_node
 				delete async;
 				return false;
 			}
+			async->state = this;
 			async->handle.data = async;
 			this->wakeupAsync = async;
 		}

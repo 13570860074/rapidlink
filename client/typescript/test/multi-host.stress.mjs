@@ -1,7 +1,7 @@
 /**
  * 从 client/typescript 运行 node test/multi-host.stress.mjs [重叠轮数] [额外建连轮数]。
- * 独立进程协调四个原生 Host 和单个 RuntimeClient，控制消息仅用于设置测试顺序。
- * 对比输出的 sendAsync.errors 和 sendSync.errors。重叠时的业务错误会计数，断言失败才中止测试。
+ * 独立进程协调四个原生 Host。跨插件回环时再接入第二个 RuntimeClient。
+ * 独立同步调用与等待栈重叠时只能收到 Busy，不得进入监听器或留下延迟回调。
  */
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
@@ -23,6 +23,7 @@ const IMMEDIATE = 20,
     AWAIT = 21,
     ASYNC = 22,
     NOTICE = 23;
+const CROSS_HOST = 30, CROSS_PLUGIN = 31, BACK_TO_FIRST = 32;
 const request = (flag, payload, id) => ({ type: EnvelopeType.Request, flag, payload, id });
 const bytes = (...values) => Uint8Array.of(...values);
 const marker = (index, n) => bytes(index, n & 255, n >> 8);
@@ -48,6 +49,17 @@ async function hostProcess(index) {
         clientId = id;
     });
     host.onTask((cid, e) => {
+        if (e.flag === CROSS_PLUGIN) {
+            // B 收到 X 的请求后经新接入的 Y 反调 A。经过微任务的路径必须另起一条链。
+            assert.notEqual(cid, clientId);
+            const forward = () => {
+                const result = host.taskSync({ clientId, flag: BACK_TO_FIRST, payload: bytes(index) });
+                assert.equal(result?.ctrl, 0);
+                assert.ok(host.reply({ clientId: cid, taskId: e.id, payload: result.payload }));
+            };
+            if (e.payload[0]) return Promise.resolve().then(forward);
+            return forward();
+        }
         assert.equal(cid, clientId);
         if (e.flag === HOLD) {
             held = e;
@@ -69,6 +81,17 @@ async function hostProcess(index) {
     assert.ok(host.init({ hostType: types[index] }));
     return {
         info: () => ({ port: host.hostInfo().hostPort, pid: process.pid, type: types[index] }),
+        crossPlugin() {
+            const x = host.listClients().find(c => c.clientId !== clientId);
+            assert.ok(x);
+            for (const deferred of [0, 1, 0]) {
+                const result = host.taskSync({ clientId: x.clientId, flag: CROSS_HOST, payload: bytes(index, deferred) });
+                assert.equal(result?.ctrl, 0);
+                const expected = deferred ? bytes(EnvelopeCtrl.Error, ...new TextEncoder().encode("Busy")) : bytes(0, index);
+                assert.deepEqual(result.payload, expected);
+            }
+            return { sameChain: 2, busyAfterAwait: 1 };
+        },
         arrived: () => arrived.promise,
         pendingArrived: () => pendingArrived.promise,
         release,
@@ -103,6 +126,18 @@ async function clientProcess() {
         const index = ids.indexOf(id);
         assert.equal(index, e.payload[0]);
         const reply = (payload) => client.send(id, { type: EnvelopeType.Response, id: e.id, seq: e.seq, payload });
+        if (e.flag === CROSS_HOST) {
+            const result = client.sendSync(ids[3], request(CROSS_PLUGIN, bytes(e.payload[1])));
+            assert.equal(result?.ctrl, 0);
+            assert.ok(reply(result.payload));
+            return;
+        }
+        if (e.flag === BACK_TO_FIRST) {
+            const result = client.sendSync(ids[0], request(ECHO, bytes()));
+            assert.ok(result);
+            assert.ok(reply(bytes(result.ctrl, ...result.payload)));
+            return;
+        }
         if (e.flag === NEXT) {
             const last = index === 3;
             const result = client.sendSync(
@@ -327,7 +362,7 @@ async function overlap(hosts, client, rounds, asyncWait) {
         ms,
         waitingAtEntry: 0,
         handledBeforeA: 0,
-        errors: 0,
+        busy: 0,
         lateRepliesRejected: 0,
         syncReentry: 0,
         asyncReentry: 0,
@@ -348,24 +383,28 @@ async function overlap(hosts, client, rounds, asyncWait) {
         const deferred = await hosts[c].call("asyncResult");
         const trace = await client.call("trace");
         if (!k) counts.firstRound = { awaited, immediate, notice, deferred, trace };
-        assert.deepEqual(immediate, { data: [c] });
-        assert.deepEqual(notice, { data: [d] });
         assert.deepEqual(deferred, { data: [c] });
         const end = trace.findIndex(([kind, i, v]) => kind === "return" && i === a && v === a);
-        const entered = trace.findIndex(([kind, i]) => kind === "await" && i === b);
-        assert.ok(end >= 0 && entered >= 0);
-        if (entered < end) counts.handledBeforeA++;
-        if (trace[entered][2]) counts.waitingAtEntry++;
+        assert.ok(end >= 0);
         assert.equal(trace.filter(([kind]) => kind === "async").length, 1);
         assert.ok(trace.some(([kind, i, ok]) => kind === "lateReply" && i === c && ok));
-        if (awaited?.error) {
-            assert.ok(!asyncWait && trace[entered][2]);
-            assert.match(awaited.error, /Async handler is not supported during synchronous reentrant wait/);
-            counts.errors++;
-        } else {
-            assert.deepEqual(awaited, { data: [b] });
+        for (const [result, host, kind] of [[awaited, b, "await"], [immediate, c, "sync"], [notice, d, "sync"]]) {
+            const entered = trace.findIndex(([k, i]) => k === kind && i === host);
+            // 若 OS 调度使请求在 A 返回后才到达，允许在空闲时正常完成。
+            if (result?.error) {
+                assert.equal(asyncWait, false);
+                assert.equal(result.error, "Busy");
+                assert.equal(entered, -1);
+                if (host === b) assert.ok(!trace.some(([k, i]) => k === "lateReply" && i === b));
+                counts.busy++;
+            } else {
+                assert.deepEqual(result, { data: [host] });
+                assert.ok(entered >= 0);
+                if (entered < end) counts.handledBeforeA++;
+                if (trace[entered][2]) counts.waitingAtEntry++;
+                if (host === b) assert.ok(trace.some(([k, i, ok]) => k === "lateReply" && i === b && ok));
+            }
         }
-        assert.ok(trace.some(([kind, i, ok]) => kind === "lateReply" && i === b && ok === !awaited.error));
         for (const [kind, , value] of trace) {
             if (kind === "lateReply" && !value) counts.lateRepliesRejected++;
             if (kind === "sync" && value) counts.syncReentry++;
@@ -374,7 +413,10 @@ async function overlap(hosts, client, rounds, asyncWait) {
         }
     }
     assert.equal(counts.asyncReentry, 0);
-    assert.equal(counts.lateRepliesRejected, counts.errors);
+    assert.equal(counts.waitingAtEntry, 0);
+    assert.equal(counts.syncReentry, 0);
+    assert.equal(counts.lateRepliesRejected, 0);
+    if (!asyncWait) assert.equal(counts.handledBeforeA, 0);
     return counts;
 }
 
@@ -422,6 +464,11 @@ async function run(rounds, connectRounds) {
         const next = await client.call("reconnect", { index: victim, info: info[victim] });
         report.disconnects.push({ victim, results, trace, next });
     }
+    // A → X → B → Y → A，最后一跳从不同连接回到正在等待 X 的宿主。
+    const second = await start("client");
+    await second.call("connect", info);
+    report.crossPlugin = await hosts[0].call("crossPlugin");
+    await second.stop();
     if (connectRounds) {
         const options = { hosts: info, rounds: connectRounds };
         report.firstCalls = {

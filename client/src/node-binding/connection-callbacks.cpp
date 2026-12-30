@@ -37,6 +37,7 @@ namespace
 		napi_handle_scope m_scope = nullptr;
 	};
 
+	/** 同步反调直接进入 JS，避免在阻塞栈内额外推进微任务。正常派发保留 Node 异步上下文。 */
 	void invokeJs(napi_env env, napi_async_context asyncContext, bool isSync,
 				  napi_value callback, uint32_t argc = 0U, napi_value *argv = nullptr)
 	{
@@ -248,6 +249,7 @@ napi_value ConnectionBinding::registerHostCallback(napi_env env, napi_callback_i
 	return int32Value(env, callback.ref != nullptr ? static_cast<int>(clientId) : 0);
 }
 
+/** 握手未完成时保留 JS 回调引用，探测连接与正式连接使用不同的交付条件。 */
 napi_ref ConnectionBinding::trackBindCallback(napi_env env, napi_value callback, bool isProbe)
 {
 	napi_ref ref = nullptr;
@@ -302,6 +304,7 @@ void ConnectionBinding::scheduleBindDispatch(void *userData)
 	}
 }
 
+/** 逐个检查已完成的握手。只有对应连接的协议登记及已到达的通道状态都就绪，才能交给 JS。 */
 void ConnectionBinding::onBindDispatch(void *userData)
 {
 	ConnectionBinding *self = static_cast<ConnectionBinding *>(userData);
@@ -452,6 +455,7 @@ void ConnectionBinding::onHostCloseEvent(void *userData, uint32_t clientId)
 	}
 }
 
+/** 监听器可能尚未安装。先保存早到的帧，直到 JS 绑定完成后再按序派发。 */
 void ConnectionBinding::onHostMessageEvent(void *userData, uint32_t clientId, const uint8_t *data, uint32_t len)
 {
 	ConnectionBinding *self = static_cast<ConnectionBinding *>(userData);
@@ -486,6 +490,7 @@ void ConnectionBinding::deliverMessage(napi_ref listener, const uint8_t *data, u
 	}
 }
 
+/** 逐连接派发握手期间积压的帧，每次进入 JS 后都要重新确认连接仍然存在。 */
 void ConnectionBinding::onPendingMessageDispatch(void *userData)
 {
 	ConnectionBinding *self = static_cast<ConnectionBinding *>(userData);

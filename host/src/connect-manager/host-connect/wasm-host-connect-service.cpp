@@ -122,9 +122,15 @@ namespace rapidlink
 		for (size_t i = 0U; i < this->m_wasmSlots.size(); ++i)
 		{
 			std::shared_ptr<FWasmSlot> slot = this->m_wasmSlots[i];
-			if (slot && slot->transport && slot->transport->poll())
+			if (slot && slot->transport)
 			{
-				hasActivity = true;
+				hasActivity |= slot->transport->poll();
+				// 回调内可能已释放或复用当前槽位，只清理本轮持有的会话。
+				if (!slot->transport->isOpen() && this->m_wasmSlots[i] == slot)
+				{
+					this->closeClient(slot->clientId);
+					hasActivity = true;
+				}
 			}
 		}
 		return hasActivity;

@@ -17,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -36,6 +37,7 @@ namespace
             {
                 try
                 {
+                    FRuntimeActiveScope activeScope;
                     this->callbacks.onDispose(this->callbacks.userData);
                 }
                 catch (...)
@@ -45,16 +47,29 @@ namespace
         }
     };
     using ListenerList = std::vector<std::shared_ptr<FListenerEntry>>;
+    /** 监听表以只读快照发布。当前回调即使移除自身，快照中的 userData 仍可用到本轮结束。 */
     std::shared_ptr<const ListenerList> g_listeners;
     uint32_t g_nextListenerId = 1U;
+    /** 主线程正在使用运行时的作用域层数，最外层退出后才能释放应用对象。 */
     uint32_t g_activeCallDepth = 0U;
+    /** 回调内请求销毁时先标记，等待栈上的派发逻辑退出。 */
     bool g_destroyPending = false;
+    /** 拦截清理过程中的重复销毁请求，例如 onDispose 再次调用 runtime_destroy。 */
     bool g_destroying = false;
 
+    /** 协调跨线程入口和主线程销毁。停止接受新调用后，等待已进入的调用退出。 */
     std::mutex g_crossThreadMutex;
     std::condition_variable g_crossThreadCv;
     uint32_t g_crossThreadActiveCalls = 0U;
     bool g_appReady = false;
+    std::thread::id g_runtimeThread;
+
+    // 卸载入口不能先解引用可能正在析构的应用对象。
+    bool onRuntimeThread()
+    {
+        std::lock_guard<std::mutex> lock(g_crossThreadMutex);
+        return g_runtimeThread == std::thread::id() || g_runtimeThread == std::this_thread::get_id();
+    }
 
     /** 业务入口先确认所属线程，再访问任务 ID、客户端表和订阅等主线程状态。 */
     FApplication *activeApp()
@@ -74,6 +89,8 @@ namespace
         delete pApplication;
         pApplication = NULL;
         g_destroying = false;
+        std::lock_guard<std::mutex> lock(g_crossThreadMutex);
+        g_runtimeThread = std::thread::id();
     }
 
     /** 每轮派发持有自己的只读快照。回调中增删监听器只影响之后的派发。 */
@@ -100,8 +117,10 @@ namespace
     typedef void(RUNTIME_SDK_CALL *EnvelopeCallbackFn)(void *, uint32_t, const runtime_envelope_t *);
     using EnvelopeCallbackMember = EnvelopeCallbackFn runtime_callbacks_t::*;
 
+    /** 只在 SDK 边界生成业务视图。所有监听器共用本轮借用的载荷，返回后不得保存指针。 */
     void dispatchEnvelopeListeners(uint32_t clientId, const envelope_t *envelope, EnvelopeCallbackMember member)
     {
+        const auto message = runtime_message_view(*envelope);
         uint32_t handlerCount = 0U;
         bool hasError = false;
         std::string errorMessage;
@@ -115,7 +134,7 @@ namespace
             ++handlerCount;
             try
             {
-                fn(callbacks.userData, clientId, envelope);
+                fn(callbacks.userData, clientId, &message);
             }
             catch (const std::exception &e)
             {
@@ -157,6 +176,7 @@ FRuntimeActiveScope::FRuntimeActiveScope()
     ++g_activeCallDepth;
 }
 
+/** 最外层活动作用域负责完成延期销毁，内层退出时调用者仍可能访问应用状态。 */
 FRuntimeActiveScope::~FRuntimeActiveScope()
 {
     if (--g_activeCallDepth == 0U && g_destroyPending && !g_destroying && pApplication != NULL)
@@ -230,6 +250,10 @@ namespace
             dispatchConfig.wakeupUserData = userData;
         }
 
+        {
+            std::lock_guard<std::mutex> lock(g_crossThreadMutex);
+            g_runtimeThread = std::this_thread::get_id();
+        }
         try
         {
             pApplication = new FApplication(dispatchConfig);
@@ -490,7 +514,7 @@ runtime_sdk_bool_t runtime_list_clients(runtime_client_info_t **outClients, uint
 
 void runtime_destroy(void)
 {
-    if (g_destroying || g_destroyPending || (pApplication && !pApplication->taskManager()->isMainThread()))
+    if (!onRuntimeThread() || g_destroying || g_destroyPending)
     {
         return;
     }
@@ -501,6 +525,7 @@ void runtime_destroy(void)
         return;
     }
     {
+        // 关闭跨线程入口后再等待，防止等待期间新调用持续取得应用对象。
         std::unique_lock<std::mutex> lock(g_crossThreadMutex);
         g_appReady = false;
         g_crossThreadCv.wait(lock, []()
@@ -514,6 +539,17 @@ void runtime_destroy(void)
         return;
     }
     finalizeDestroy();
+}
+
+/** 供动态加载器使用。只有本次能同步完成销毁时才允许卸载，拒绝时保持原状态。 */
+extern "C" RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_try_destroy(void)
+{
+    if (!onRuntimeThread() || g_activeCallDepth != 0U || g_destroying || g_destroyPending)
+    {
+        return RUNTIME_SDK_FALSE;
+    }
+    runtime_destroy();
+    return !pApplication && !g_listeners ? RUNTIME_SDK_TRUE : RUNTIME_SDK_FALSE;
 }
 
 runtime_sdk_bool_t runtime_poll(void)
@@ -607,12 +643,7 @@ void runtime_dispatch_cancel(uint32_t clientId, const envelope_t *envelope)
     {
         return;
     }
-    dispatchListeners([clientId, envelope](const runtime_callbacks_t &cb)
-                      {
-        if (cb.onCancel != NULL)
-        {
-            cb.onCancel(cb.userData, clientId, envelope);
-        } });
+    dispatchEnvelopeListeners(clientId, envelope, &runtime_callbacks_t::onCancel);
 }
 
 void runtime_dispatch_reply(uint32_t clientId, const envelope_t *envelope)
@@ -621,12 +652,7 @@ void runtime_dispatch_reply(uint32_t clientId, const envelope_t *envelope)
     {
         return;
     }
-    dispatchListeners([clientId, envelope](const runtime_callbacks_t &cb)
-                      {
-        if (cb.onReply != NULL)
-        {
-            cb.onReply(cb.userData, clientId, envelope);
-        } });
+    dispatchEnvelopeListeners(clientId, envelope, &runtime_callbacks_t::onReply);
 }
 
 uint32_t runtime_on(const runtime_callbacks_t *callbacks)
@@ -636,6 +662,7 @@ uint32_t runtime_on(const runtime_callbacks_t *callbacks)
         return 0U;
     }
 
+    // 只读取调用方声明的字节范围，未提供的回调槽位保持为空。
     runtime_callbacks_t normalized = {};
     const size_t copyBytes = std::min(static_cast<size_t>(callbacks->size), sizeof(runtime_callbacks_t));
     std::memcpy(&normalized, callbacks, copyBytes);
@@ -803,7 +830,7 @@ runtime_sdk_bool_t runtime_is_in_sync_wait(void)
     return app->taskManager()->isInSyncWait() ? RUNTIME_SDK_TRUE : RUNTIME_SDK_FALSE;
 }
 
-runtime_sdk_bool_t runtime_sync_task(const runtime_task_options_t *options, envelope_t **outReply)
+runtime_sdk_bool_t runtime_sync_task(const runtime_task_options_t *options, runtime_envelope_t **outReply)
 {
     if (outReply != NULL)
     {
@@ -841,7 +868,7 @@ runtime_sdk_bool_t runtime_async_stream(const runtime_stream_options_t *options,
     return app->taskManager()->streamService()->asyncStream(*options, cb, userData) ? RUNTIME_SDK_TRUE : RUNTIME_SDK_FALSE;
 }
 
-runtime_sdk_bool_t runtime_sync_stream(const runtime_stream_options_t *options, envelope_t **outReply)
+runtime_sdk_bool_t runtime_sync_stream(const runtime_stream_options_t *options, runtime_envelope_t **outReply)
 {
     if (outReply != NULL)
     {
@@ -944,7 +971,7 @@ runtime_sdk_bool_t runtime_async_event(const runtime_event_options_t *options, c
     return app->taskManager()->eventService()->asyncEmit(*options, cb, userData) ? RUNTIME_SDK_TRUE : RUNTIME_SDK_FALSE;
 }
 
-runtime_sdk_bool_t runtime_sync_event(const runtime_event_options_t *options, envelope_t **outReply)
+runtime_sdk_bool_t runtime_sync_event(const runtime_event_options_t *options, runtime_envelope_t **outReply)
 {
     if (outReply != NULL)
     {

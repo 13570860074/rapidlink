@@ -20,20 +20,22 @@ import {
     writeEnvelopeHeader,
 } from "../dist/index.js";
 
-test("v1 32-byte aligned encoding round-trips opaque payloads and 53-bit id/seq", () => {
+test("v1 48-byte encoding round-trips opaque payloads and 53-bit id/seq", () => {
     const payload = Uint8Array.of(0xaa, 0xbb, 0xcc);
     const largeId = 0x00123456789abc;
     const input = {
         id: largeId,
         type: EnvelopeType.Request,
         ctrl: EnvelopeCtrl.ExpectReply,
+        causalityId: 0xfedcba9876543210n,
+        reserved: 0n,
         flag: 0x12345678,
         payload,
     };
     assert.equal(EEnvelopeProtoVersion.v1_0_0, 1);
-    assert.equal(envelopeHeaderSize(), 32);
-    assert.equal(envelopeHeaderSize(0), 32);
-    assert.equal(envelopeHeaderSize(1), 32);
+    assert.equal(envelopeHeaderSize(), 48);
+    assert.equal(envelopeHeaderSize(0), 48);
+    assert.equal(envelopeHeaderSize(1), 48);
     assert.equal(envelopeHeaderSize(99), 0);
     const encoded = encodeEnvelope(input);
     assert.ok(encoded !== null);
@@ -43,6 +45,8 @@ test("v1 32-byte aligned encoding round-trips opaque payloads and 53-bit id/seq"
         1, 0,
         0x10, 0,
         0xbc, 0x9a, 0x78, 0x56, 0x34, 0x12, 0x00, 0x00,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe,
         0, 0, 0, 0, 0, 0, 0, 0,
         0x78, 0x56, 0x34, 0x12,
         3, 0, 0, 0,
@@ -62,9 +66,26 @@ test("v1 32-byte aligned encoding round-trips opaque payloads and 53-bit id/seq"
         ctrl: EnvelopeCtrl.ExpectReply,
         id: largeId,
         seq: 0,
+        causalityId: 0xfedcba9876543210n,
+        reserved: 0n,
         flag: 0x12345678,
         payload,
     });
+});
+
+test("64-bit fields use unsigned bigint and are reset on buffer reuse", () => {
+    const base = { type: EnvelopeType.Request, id: 1, flag: 0, payload: new Uint8Array() };
+    const max = (1n << 64n) - 1n;
+    const bytes = encodeEnvelope({ ...base, causalityId: max, reserved: max });
+    assert.equal(decodeEnvelope(bytes).causalityId, max);
+    assert.equal(decodeEnvelope(bytes).reserved, max);
+    assert.equal(decodeEnvelope(bytes.subarray(0, 32)), null);
+    assert.ok(writeEnvelopeHeader(bytes, EnvelopeType.Request, 0, 1, 0, 0, 0));
+    assert.deepEqual(bytes.slice(24, 40), new Uint8Array(16));
+    for (const invalid of [-1n, max + 1n, 123]) {
+        assert.equal(encodeEnvelope({ ...base, causalityId: invalid }), null);
+        assert.equal(encodeEnvelope({ ...base, reserved: invalid }), null);
+    }
 });
 
 test("Sync requires ExpectReply and a request, stream or event", () => {
@@ -75,7 +96,7 @@ test("Sync requires ExpectReply and a request, stream or event", () => {
         const ctrl = Sync | ExpectReply | (type === EnvelopeType.Request ? 0 : Open);
         const input = { type, id: 1, seq: 3, ctrl, flag: 0, payload: new Uint8Array() };
         const raw = encodeEnvelope(input);
-        assert.equal(raw.length, 32);
+        assert.equal(raw.length, 48);
         assert.deepEqual(raw.subarray(6, 8), Uint8Array.of(type === EnvelopeType.Request ? 0x18 : 0x19, 0));
         assert.equal(decodeEnvelope(raw).ctrl, ctrl);
         raw[6] &= ~ExpectReply;
@@ -121,6 +142,8 @@ test("stream frames and cancel frames encode/decode with 64-bit id/seq and 16-bi
         ctrl: EnvelopeCtrl.Open | EnvelopeCtrl.ExpectReply,
         id,
         seq,
+        causalityId: 0n,
+        reserved: 0n,
         flag: 2003,
         payload: Uint8Array.of(42),
     });
@@ -159,7 +182,7 @@ test("unsupported versions and invalid combinations are rejected", () => {
     const unsupported = encoded.slice();
     new DataView(unsupported.buffer).setUint32(0, 2, true);
     const inconsistent = encoded.slice();
-    new DataView(inconsistent.buffer).setUint32(28, 1, true);
+    new DataView(inconsistent.buffer).setUint32(44, 1, true);
 
     assert.equal(encodeEnvelope({ version: 2, id: 1, type: EnvelopeType.Request, flag: 0, payload: new Uint8Array() }), null);
     assert.equal(encodeEnvelope({ id: 0, type: EnvelopeType.Stream, flag: 0, payload: new Uint8Array() }), null);
@@ -186,7 +209,7 @@ test("unsupported versions and invalid combinations are rejected", () => {
     assert.equal(encodeEnvelope({ id: 1, type: EnvelopeType.Request, ctrl: 0x0020, flag: 0, payload: new Uint8Array() }), null);
     for (const badFlag of [undefined, NaN, -1, 1.5, 0x100000000]) {
         assert.equal(encodeEnvelope({ id: 1, type: EnvelopeType.Request, flag: badFlag, payload: new Uint8Array() }), null);
-        assert.equal(writeEnvelopeHeader(new Uint8Array(32), EnvelopeType.Request, 0, 1, 0, badFlag, 0), false);
+        assert.equal(writeEnvelopeHeader(new Uint8Array(48), EnvelopeType.Request, 0, 1, 0, badFlag, 0), false);
     }
     for (const edgeFlag of [0, 0xffffffff]) {
         const edgeEncoded = encodeEnvelope({ id: 1, type: EnvelopeType.Request, flag: edgeFlag, payload: new Uint8Array() });
@@ -199,7 +222,7 @@ test("unsupported versions and invalid combinations are rejected", () => {
     trailingExtra.set(encoded, 0);
     assert.equal(decodeEnvelope(trailingExtra), null);
 
-    // 仅含 4 字节版本前缀但不足 v1 32 字节头部的截断帧：版本号可读，但解码与字段读取必须安全拒绝
+    // 仅含 4 字节版本前缀但不足 v1 48 字节头部的截断帧：版本号可读，但解码与字段读取必须安全拒绝
     const truncatedV1 = Uint8Array.of(1, 0, 0, 0, EnvelopeType.Request, 0, 0, 0);
     assert.equal(envelopePayloadVersion(truncatedV1), 1);
     assert.equal(envelopePayloadType(truncatedV1), 0);
@@ -224,23 +247,39 @@ test("unsupported versions and invalid combinations are rejected", () => {
 test("writeEnvelopeHeader and readEnvelopePayload zero-allocation fast path", () => {
     const buf = new Uint8Array(128);
     const payload = Uint8Array.of(0x11, 0x22, 0x33, 0x44);
-    buf.set(payload, 32);
+    buf.set(payload, 48);
     assert.equal(
         writeEnvelopeHeader(buf, EnvelopeType.Response, EnvelopeCtrl.Error, 777, 0, 100105, payload.byteLength),
         true,
     );
-    assert.deepEqual(readEnvelopePayload(buf, 36, EnvelopeType.Response, 777), payload);
+    assert.deepEqual(readEnvelopePayload(buf, 52, EnvelopeType.Response, 777), payload);
     assert.equal(
         writeEnvelopeHeader(buf, EnvelopeType.Response, EnvelopeCtrl.None, 777, 0, 100105, payload.byteLength),
         true,
     );
-    const out = readEnvelopePayload(buf, 36, EnvelopeType.Response, 777);
+    const out = readEnvelopePayload(buf, 52, EnvelopeType.Response, 777);
     assert.ok(out !== null);
     assert.deepEqual(out, payload);
-    assert.equal(readEnvelopePayload(buf, 36, EnvelopeType.Request, 777), null);
-    assert.equal(readEnvelopePayload(buf, 36, EnvelopeType.Response, 778), null);
-    assert.equal(readEnvelopePayload(buf, 35, EnvelopeType.Response, 777), null);
-    assert.equal(readEnvelopePayload(buf, 37, EnvelopeType.Response, 777), null);
+    assert.equal(readEnvelopePayload(buf, 52, EnvelopeType.Request, 777), null);
+    assert.equal(readEnvelopePayload(buf, 52, EnvelopeType.Response, 778), null);
+    assert.equal(readEnvelopePayload(buf, 51, EnvelopeType.Response, 777), null);
+    assert.equal(readEnvelopePayload(buf, 53, EnvelopeType.Response, 777), null);
     assert.equal(writeEnvelopeHeader(new Uint8Array(16), EnvelopeType.Request, 0, 1, 0, 0, 0), false);
     assert.equal(writeEnvelopeHeader(buf, EnvelopeType.Request, 0, 1, 0, 0, 0, 2), false);
+});
+
+test("id and seq getters never return rounded 64-bit values", () => {
+    const max = Number.MAX_SAFE_INTEGER;
+    const bytes = encodeEnvelope({ type: EnvelopeType.Stream, id: max, seq: max, flag: 0, payload: new Uint8Array() });
+    assert.equal(envelopePayloadId(bytes), max);
+    assert.equal(envelopePayloadSeq(bytes), max);
+    for (const [offset, getter] of [[8, envelopePayloadId], [16, envelopePayloadSeq]]) {
+        for (const value of [1n << 53n, (1n << 53n) + 1n, (1n << 64n) - 1n]) {
+            const frame = bytes.slice();
+            new DataView(frame.buffer).setBigUint64(offset, value, true);
+            assert.equal(getter(frame), 0);
+            assert.equal(decodeEnvelope(frame), null);
+            assert.equal(readEnvelopePayload(frame), null);
+        }
+    }
 });

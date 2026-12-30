@@ -1,16 +1,12 @@
 import { decodeBase64Bytes } from "@/utils/base64";
 import type { IRunHostApp } from "@/types/host";
+import { HOST_PORT_START, HOST_PORT_COUNT } from "@/wire-limits";
 
 const g_textEncoder = new TextEncoder();
-
-/** 浏览器优先请求宿主表的 HTTP 入口端口 */
-export const HOST_PORT_START = 12500;
+export { HOST_PORT_START, HOST_PORT_COUNT };
 
 /** 浏览器探测的最后一个入口端口，宿主表内可包含更高端口 */
-export const HOST_PORT_END = 12529;
-
-/** 浏览器最多探测的 HTTP 入口数量 */
-export const HOST_PORT_COUNT = HOST_PORT_END - HOST_PORT_START + 1;
+export const HOST_PORT_END = HOST_PORT_START + HOST_PORT_COUNT - 1;
 
 /** 将字符串或 Uint8Array 归一化为独立 Uint8Array */
 export function coerceMetadataBytes(data?: Uint8Array | string | null): Uint8Array {

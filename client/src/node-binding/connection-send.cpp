@@ -209,7 +209,7 @@ napi_value ConnectionBinding::jsSendSyncFast(napi_env env, napi_callback_info in
 	ConnectionBinding *self = binding(env);
 	if (argc < 4U || self == nullptr || self->m_taskManager == nullptr ||
 		getUint32(env, argv[0], clientId) == false ||
-		getUint32(env, argv[1], reqLen) == false || reqLen < 32U ||
+		getUint32(env, argv[1], reqLen) == false || reqLen < envelope_header_size(0U) ||
 		getInt64(env, argv[2], taskId) == false || taskId <= 0 ||
 		getUint32(env, argv[3], frameVersion) == false)
 	{

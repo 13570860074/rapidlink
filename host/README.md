@@ -1,8 +1,8 @@
 # RapidLink Host (`host/`)
 
-`host/` 是 RapidLink 的跨语言原生与 WASM 宿主运行时服务端（C ABI v2），与同级 `common/`、`envelope/`、`client/`、`3rdparty/` 自包含构建，零外部仓库与零 `rapidbuf` 依赖，在 C、C++、TypeScript、C#、Python 五种宿主语言上提供严格统一的 `RuntimeHost` 面向对象接口：
+`host/` 提供原生与 WASM 宿主运行时。C 使用函数接口，C++、Node.js、Python 和 C# 使用 `RuntimeHost` 封装。C# 当前仅支持 Windows。
 
-- `include/`：宿主公开头文件，包含纯 C ABI 契约头 `include/runtime-sdk.h`（动态库导出 29 个纯 C 函数，零 STL 跨编译器耦合）与 C++ 面向对象封装头 `include/runtime-sdk.hpp`（静态链接与 `runtime-sdk-cpp.h` 动态加载双模式通用）；
+- `include/`：宿主公开头文件，包含纯 C ABI 契约头 `include/runtime-sdk.h`（29 个业务与运行时函数）与 C++ 面向对象封装头 `include/runtime-sdk.hpp`（静态链接与 `runtime-sdk-cpp.h` 动态加载双模式通用）；
 - `src/`：核心实现（同端口 WebSocket + HTTP 服务端、`FHostManager` 本地文件句柄锁宿主表与宿主发现服务、每连接独占 Fast Track 共享内存通道、任务/流/事件调度，`src/node-binding/` 隔离 `runtime_node` N-API 绑定）；
 - `loader/`：`c/` 与 `cpp/` 动态加载器，面向旧版工具链按需加载动态库；
 - `csharp/`、`python/`、`typescript/`：平级多语言宿主绑定（`RuntimeHost` in `RuntimeSdk.cs`、`RuntimeHost` in `runtime_sdk.py`、`@rapidlink/host` 及 `./wasm` Worker 宿主引导器）；
@@ -23,7 +23,29 @@
    - `InitClient` 必须包含 `"protocol": "rapidlink"` 和 `"version": 1`，可选字段包括 `processId`、`metadata` 和 `metadataEncoding`。两端在握手时自动声明 `syncFlag` 能力。无参数的查询、创建和关闭通道请求使用 `{}`。
    - Native 共享内存通道按需唤醒。请求到达、积压时回复槽变为可写、连接关闭都会触发主线程处理。普通派发保留 200 µs 空闲探测窗口，每轮按批检查 2 ms 时间预算。到达预算后交还主线程，已有请求会重新调度。正在执行的业务回调不会被中断。外部主循环收到唤醒后需在宿主主线程调用 `runtime_poll()`。
 
-## 公开 C API 接口（共 29 个导出符号）
+## 业务消息
+
+业务代码只需包含 `runtime-sdk.h` 或 `runtime-sdk.hpp`。回调和同步结果统一交付 `runtime_envelope_t`。请求、流和订阅用 `id` 标识，回复带回收到的 `id` 和 `seq`。取消时 `seq=0` 表示整个任务或流。业务控制位为 `RUNTIME_CTRL_NONE`、`OPEN`、`END`、`ERROR` 和 `EXPECT_REPLY`，其中后四项也使用 `RUNTIME_CTRL_` 前缀。
+
+```c
+static void RUNTIME_SDK_CALL on_task(void *userData, uint32_t clientId,
+                                     const runtime_envelope_t *message)
+{
+    (void)userData;
+    if (message->ctrl & RUNTIME_CTRL_EXPECT_REPLY) {
+        runtime_reply_options_t reply = {
+            clientId, message->id, message->seq, message->payloadLen, message->payload
+        };
+        runtime_reply(&reply);
+    }
+}
+```
+
+回调中的消息和载荷只在本次回调内有效。若要延迟处理，请保存回复键并复制需要保留的载荷。当 `runtime_is_in_sync_wait()` 为真时，需在当前回调内回复或取消。`runtime_sync_*` 返回的消息和载荷用一次 `runtime_free` 释放。协议版本由 `runtime_envelope_version()` 或连接信息查询。
+
+**升级注意**　Host 和调用方必须使用同一批头文件及绑定。ABI 仍为 V1，但业务消息和事件订阅快照已与传输帧分离。请替换旧动态库并重编 C/C++ 调用方，同步更新 Python、C# 绑定及 Node 原生扩展。
+
+## 公开 C API 接口（29 个函数）
 
 ```c
 uint32_t           runtime_abi_version(void);
@@ -62,15 +84,23 @@ runtime_sdk_bool_t runtime_cancel(const runtime_cancel_options_t *options);
 void               runtime_free(const void *ptr);
 ```
 
+## 事件订阅与触发
+
+`onEvent` 通过控制位区分事件。含 `RUNTIME_CTRL_OPEN` 时登记或更新订阅，含 `RUNTIME_CTRL_END` 时退订或通知断连，其余为触发。应按位判断，带 `RUNTIME_CTRL_EXPECT_REPLY` 的帧还需要按收到的 `id` 和 `seq` 回复。
+
+订阅以 `(clientId, eventId)` 为键。客户端触发或退订时，`flag = 0` 沿用当前订阅值，非零值只对本帧生效。没有对应订阅时保留来帧的 `flag`。触发不会改写订阅的过滤载荷。
+
 ## 调用顺序
 
 任务、流和事件遵循同一组规则。
 
 | 宿主调用 | 发送与完成 |
 | --- | --- |
-| `runtime_sync_*` | 立即发送并阻塞当前线程。只允许当前同步层的连接反向发起新业务，嵌套调用由内向外返回。 |
+| `runtime_sync_*` | 立即发送并阻塞当前线程。允许经其他连接返回的同链同步反调。独立同步请求在业务执行前收到 `Busy` 错误回复。 |
 | `runtime_async_*` | 正常调度时可并发发送。同步等待、业务处理器或完成回调内提交的独立请求先登记，恢复正常调度后发送。 |
 | `runtime_task`、`runtime_stream`、`runtime_event` | 单向发送，不登记回复。 |
+
+同步反调须携带当前栈顶的非零 CID，并在该层发出后、收到回复或取消前到达。SDK 自动传递 CID。即使属于同一条调用链，插件也只能回复或取消自己连接上的任务。
 
 同步等待时按 `(clientId, id, seq)` 匹配异步回复并保存载荷。主线程恢复正常调度后按接收顺序执行完成回调和 `onReply`。回调可以发起同步调用，期间收到的其他完成不会递归进入当前回调。外部主循环须继续驱动 `runtime_poll()`。
 
@@ -86,10 +116,12 @@ void               runtime_free(const void *ptr);
 
 ## 线程与动态库生命周期
 
-- 在宿主 UI 线程初始化、派发和销毁运行时。Windows 的 `runtime_init` 依赖创建消息窗口的线程持续处理消息，macOS 依赖主队列。Linux 使用 `runtime_init_external`。
+- 在宿主 UI 线程初始化、派发和销毁运行时。Windows 的 `runtime_init` 依赖创建消息窗口的线程持续处理消息，macOS 依赖主线程的 CFRunLoop。注销事件源时会撤销未执行的唤醒。Linux 使用 `runtime_init_external`。
 - 外部模式的 `onWakeup` 可能由后台线程调用，只通知所属线程执行 `runtime_poll`。不要在唤醒回调内销毁或卸载运行时。原生平台允许其他线程调用 `runtime_close_client`。
 - 业务回调内可以请求 `runtime_destroy`，实际清理可能推迟到最外层返回。待所有调用、回调和已投递的工作退出后，在初始化线程执行 Loader 的 `close` 或 C# 的 `Dispose`。
-- C/C++ Loader 在同步等待期间拒绝卸载，此时 `is_loaded` 仍为真。普通回调是否已经返回由宿主保证。Python 和 C# 的封装还会拒绝在自身业务回调内关闭库，以及在其他线程销毁或关闭已初始化的实例。
+- C/C++ 加载器通过动态库专用导出 `runtime_try_destroy` 确认销毁已完成。其他线程、同步等待或活动回调中调用 `close` 会保留库，`is_loaded` 仍为真。请在初始化线程退出回调后重试。请将新版加载器与同一批次的动态库一起部署。
+- 在各自的 Node.js、Python 和 C# 绑定内，第一个初始化成功的包装实例负责结束会话。同一实例可以重复初始化，另一个实例的初始化会返回失败。未初始化的实例只能清理自己的监听和句柄。原生 C 与 C++ 接口仍直接操作进程级运行时。
+- Python 建议使用 `with runtime_host_open(path) as host`，C# 使用 `using`。封装会保留原生回调引用，结束时请在所属线程显式调用 `close()` 或 `Dispose()`，避免依赖垃圾回收时机。
 
 ## SDK 目录与调试宿主
 

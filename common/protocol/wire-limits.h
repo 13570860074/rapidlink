@@ -5,6 +5,10 @@
 
 namespace rapidlink
 {
+    /** 浏览器发现从同一端口开始，宿主跳过已登记端口后再计算尝试次数。 */
+    constexpr uint32_t kHostPortStart = 12500U;
+    constexpr uint32_t kMaxListenAttempts = 30U;
+
     /** 元数据按解码后的字节数计算。 */
     constexpr uint32_t kMaxMetadataSize = 256U * 1024U;
 

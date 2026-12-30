@@ -1,6 +1,7 @@
 #include "runtime-sdk-cpp.h"
 #include "runtime-sdk.hpp"
 #include "envelope.h"
+#include "runtime-api/runtime-internal.h"
 #include "host-registry/host-record.h"
 #include "protocol/core/init-client-task.h"
 #include "protocol/core/init-host-task.h"
@@ -39,9 +40,9 @@ static void RUNTIME_SDK_CALL countCallback(void *userData, uint32_t, const runti
     ++*static_cast<int *>(userData);
 }
 
-static runtime_envelope_t envelope(uint64_t id, uint16_t type = RUNTIME_MESSAGE_REQUEST)
+static envelope_t envelope(uint64_t id, uint16_t type = RUNTIME_MESSAGE_REQUEST)
 {
-    runtime_envelope_t result = {};
+    envelope_t result = {};
     result.version = envelope_proto_version();
     result.type = type;
     result.ctrl = RUNTIME_CTRL_NONE;
@@ -50,7 +51,7 @@ static runtime_envelope_t envelope(uint64_t id, uint16_t type = RUNTIME_MESSAGE_
     return result;
 }
 
-/** 验证 32 字节小端定长信封线格式编解码与边界条件 */
+/** 验证 48 字节小端定长信封线格式编解码与边界条件 */
 static void checkWire()
 {
     const uint8_t payload[] = {0, 255, 128};
@@ -60,13 +61,16 @@ static void checkWire()
         0x10, 0,
         0x12, 0x34, 0x56, 0x78, 0x09, 0x00, 0x00, 0x00,
         0x34, 0x12, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00,
+        0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe,
+        0, 0, 0, 0, 0, 0, 0, 0,
         0x98, 0xba, 0xdc, 0xfe,
         3, 0, 0, 0,
         0, 255, 128
     };
-    runtime_envelope_t input = envelope(UINT64_C(0x0000000978563412));
+    envelope_t input = envelope(UINT64_C(0x0000000978563412));
     input.ctrl = RUNTIME_CTRL_EXPECT_REPLY;
     input.seq = UINT64_C(0x0000000500001234);
+    input.causalityId = UINT64_C(0xfedcba9876543210);
     input.flag = 0xfedcba98U;
     input.payload = payload;
     input.payloadLen = sizeof(payload);
@@ -74,18 +78,26 @@ static void checkWire()
     uint32_t written = 99;
     CHECK(envelope_encode(&input, encoded, &written));
     CHECK(written == sizeof(golden));
-    uint8_t header[32] = {};
+    uint8_t header[48] = {};
     CHECK(envelope_encode_header(&input, header, sizeof(header)) == sizeof(header));
     CHECK(std::memcmp(header, encoded, sizeof(header)) == 0);
     CHECK(std::memcmp(encoded, golden, sizeof(golden)) == 0);
     CHECK(envelope_payload_id(encoded, written) == UINT64_C(0x0000000978563412));
     CHECK(envelope_payload_seq(encoded, written) == UINT64_C(0x0000000500001234));
-    runtime_envelope_t output = {};
+    envelope_t output = {};
     CHECK(envelope_decode(encoded, written, &output));
+    CHECK(output.causalityId == input.causalityId && output.reserved == 0ULL);
     CHECK(output.id == input.id && output.type == input.type && output.ctrl == input.ctrl &&
           output.seq == input.seq && output.flag == input.flag);
-    CHECK(envelope_header_size(0U) == 32U);
-    CHECK(envelope_header_size(input.version) == 32U);
+    // SDK 只暴露业务字段，借用原始载荷，不改写线格式控制位。
+    output.ctrl |= ENVELOPE_CTRL_SYNC;
+    const auto message = runtime_message_view(output);
+    CHECK(message.type == RUNTIME_MESSAGE_REQUEST && message.ctrl == RUNTIME_CTRL_EXPECT_REPLY);
+    CHECK(message.id == output.id && message.seq == output.seq && message.flag == output.flag);
+    CHECK(message.payload == output.payload && message.payloadLen == output.payloadLen);
+    CHECK((output.ctrl & ENVELOPE_CTRL_SYNC) != 0);
+    CHECK(envelope_header_size(0U) == 48U);
+    CHECK(envelope_header_size(input.version) == 48U);
     CHECK(output.payload == encoded + envelope_header_size(input.version));
     CHECK(output.payloadLen == sizeof(payload) && std::memcmp(output.payload, payload, sizeof(payload)) == 0);
     for (uint32_t len = 0; len < sizeof(golden); ++len)
@@ -215,7 +227,7 @@ static void checkHostInfoProtocol()
     CHECK(!parseClient(prefix + R"("metadata":")" + oversized + R"("})"));
 }
 
-/** 同步层按连接、收帧代次和回复边界限制反向调用。 */
+/** 同步反调按栈顶 CID 准入，其他帧保留连接限制，两者都遵守收帧代次和回复边界。 */
 static void checkCallStack()
 {
     using Stack = rapidlink::FTaskCallStack;
@@ -223,23 +235,36 @@ static void checkCallStack()
     Stack::FLevel outer, middle, inner;
     auto frame = envelope(17, RUNTIME_MESSAGE_STREAM);
     frame.seq = 1;
-    CHECK(!calls.active() && calls.accepts(20, 0));
+    frame.causalityId = UINT64_C(0xfedcba9876543210);
+    auto nested = frame;
+    nested.ctrl = ENVELOPE_CTRL_SYNC | RUNTIME_CTRL_EXPECT_REPLY;
+    CHECK(!calls.active() && calls.accepts(20, 0, frame));
     calls.push(outer, 10, frame, 1);
-    CHECK(!calls.accepts(10, 0) && calls.accepts(10, 1) && !calls.accepts(20, 1));
+    CHECK(!calls.accepts(10, 0, frame) && calls.accepts(10, 1, frame) && !calls.accepts(20, 1, frame));
+    CHECK(calls.accepts(10, 1, nested) && calls.accepts(20, 1, nested));
+    CHECK(!calls.accepts(20, 0, nested));
+    auto unrelated = nested;
+    unrelated.causalityId = 0;
+    CHECK(!calls.accepts(10, 1, unrelated) && !calls.accepts(20, 1, unrelated));
+    unrelated.causalityId = frame.causalityId ^ (UINT64_C(1) << 63);
+    CHECK(!calls.accepts(10, 1, unrelated) && !calls.accepts(20, 1, unrelated));
     calls.push(middle, 20, frame, 2);
     frame.seq = 2;
+    frame.causalityId = unrelated.causalityId;
     calls.push(inner, 10, frame, 3);
     CHECK(calls.find(10, 17, 1) == &outer && calls.find(10, 17, 2) == &inner);
     CHECK(!calls.find(20, 17, 2) && !calls.cancel(20, 17, 2));
-    CHECK(!calls.accepts(10, 1) && calls.accepts(10, 3));
+    CHECK(!calls.accepts(10, 1, frame) && calls.accepts(10, 3, frame));
+    CHECK(!calls.accepts(20, 3, nested) && calls.accepts(20, 3, unrelated));
     outer.replyOrder = 7;
     CHECK(calls.cancel(10, 17, 0) && outer.done && inner.done && !middle.done);
-    CHECK(calls.done() && !calls.accepts(10, 4));
+    CHECK(calls.done() && !calls.accepts(10, 4, frame) && !calls.accepts(20, 4, unrelated));
     calls.pop();
-    CHECK(calls.top() == &middle && !calls.done() && calls.accepts(20, 4));
+    CHECK(calls.top() == &middle && !calls.done() && calls.accepts(20, 4, frame));
+    CHECK(calls.accepts(10, 4, nested) && !calls.accepts(20, 4, unrelated));
     CHECK(calls.cancel(10, 17, 1) && !calls.cancel(10, 17, 2));
     middle.replyOrder = 8;
-    CHECK(!calls.accepts(20, 4));
+    CHECK(!calls.accepts(20, 4, frame) && !calls.accepts(10, 4, nested));
     calls.pop();
     CHECK(calls.done() && !outer.ok);
     calls.pop();
@@ -268,7 +293,9 @@ static void checkAsyncReplies()
     CHECK(!replies.take({20, 17, 2}, 2, wait));
     CHECK(!replies.take({20, 17, 1}, 3, wait));
     CHECK(replies.take({20, 17, 2}, 3, wait));
-    auto reply = envelope(17, RUNTIME_MESSAGE_RESPONSE);
+    runtime_envelope_t reply = {};
+    reply.id = 17;
+    reply.type = RUNTIME_MESSAGE_RESPONSE;
     reply.seq = 2;
     wait.invoke(20, &reply);
     CHECK(!replies.take({20, 17, 2}, 4, wait) && replied == 1);
@@ -431,6 +458,17 @@ int main(int argc, char **argv)
     const uint32_t listener1 = runtime_on(&cbs);
     CHECK(listener1 != 0U);
 
+    // 即使还没有启动服务，监听释放回调也持有动态库栈帧。
+    runtime_callbacks_t closeInDispose = cbs;
+    closeInDispose.userData = &library;
+    closeInDispose.onDispose = [](void *ud) {
+        auto *loaded = static_cast<runtime_sdk_library_t *>(ud);
+        runtime_sdk_loader::close(loaded);
+        CHECK(runtime_sdk_loader::is_loaded(loaded));
+    };
+    CHECK(runtime_off(runtime_on(&closeInDispose)));
+    CHECK(runtime_sdk_loader::is_loaded(&library));
+
     int disposeCount = 0;
     runtime_callbacks_t cbs2 = {};
     cbs2.size = static_cast<uint32_t>(sizeof(cbs2));
@@ -494,6 +532,8 @@ int main(int argc, char **argv)
         CHECK(!runtime_off(listener1));
         CHECK(!runtime_on(&cbs));
         runtime_destroy();
+        runtime_sdk_loader::close(&library);
+        CHECK(runtime_sdk_loader::is_loaded(&library));
     });
     foreign.join();
     runtime_host_info_t *stillRunning = NULL;
@@ -579,12 +619,12 @@ int main(int argc, char **argv)
     runtime_host_info_t *preCloseInfo = NULL;
     CHECK(runtime_host_info(&preCloseInfo) == RUNTIME_SDK_TRUE && preCloseInfo != NULL);
     runtime_free(preCloseInfo);
-    const auto isWaiting = library.api.runtime_is_in_sync_wait;
-    library.api.runtime_is_in_sync_wait = []() -> runtime_sdk_bool_t { return RUNTIME_SDK_TRUE; };
+    const auto tryDestroy = library.api.runtime_try_destroy;
+    library.api.runtime_try_destroy = []() -> runtime_sdk_bool_t { return RUNTIME_SDK_FALSE; };
     runtime_sdk_loader::close(&library);
     CHECK(runtime_sdk_loader::is_loaded(&library));
     CHECK(runtime_abi_version() == RUNTIME_SDK_ABI_VERSION);
-    library.api.runtime_is_in_sync_wait = isWaiting;
+    library.api.runtime_try_destroy = tryDestroy;
     runtime_sdk_loader::close(&library);
     CHECK(!runtime_sdk_loader::is_loaded(&library));
     CHECK(runtime_abi_version() == 0U);

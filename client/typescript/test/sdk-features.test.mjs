@@ -12,7 +12,7 @@ import { EnvelopeCtrl, EnvelopeType, decodeEnvelope, encodeEnvelope } from "@rap
 const TEST_RUNTIME_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "rapidlink-sdk-features-"));
 process.env.RAPIDLINK_RUNTIME_DIR = TEST_RUNTIME_DIR;
 
-const { RuntimeClient } = await import("@rapidlink/client");
+const { RuntimeClient, RuntimeStreamType, RuntimeEnvelopeCtrl } = await import("@rapidlink/client");
 const { EEventState } = await import("@rapidlink/client/advanced");
 
 test.after(() => {
@@ -28,7 +28,7 @@ test("安装的 Envelope 与 Host 使用相同的消息编号和控制位", asyn
     for (const name of ["Request", "Response", "Stream", "Event", "Cancel"]) {
         assert.equal(EnvelopeType[name], RuntimeMessageType[name], name);
     }
-    for (const name of ["None", "Open", "End", "Error", "Sync", "ExpectReply"]) {
+    for (const name of ["None", "Open", "End", "Error", "ExpectReply"]) {
         assert.equal(EnvelopeCtrl[name], RuntimeEnvelopeCtrl[name], name);
     }
 });
@@ -41,6 +41,152 @@ test("Node 和浏览器入口均导出 RuntimeClient、默认实例和应用容�
         assert.ok(sdk.runtimeClient.application() instanceof sdk.RuntimeClientApplication);
         assert.notEqual(sdk.runtimeClient.application(), app);
     }
+});
+
+const businessFields = ["ctrl", "flag", "id", "payload", "seq", "type"];
+
+async function setupBusinessClient(t) {
+    const client = new RuntimeClient();
+    await client.init();
+    t.after(() => client.destroy());
+    const clientId = 1;
+    client.taskManager().prepareClient(clientId, 1, true);
+    const sent = [];
+    const receive = frame => client.eventManager().emit(EEventState.kScriptHostBridge_RecvMsg, clientId, encodeEnvelope(frame));
+    const response = frame => ({ ...frame, type: EnvelopeType.Response, ctrl: 0, payload: Uint8Array.of(7) });
+    t.mock.method(client.connectManager(), "sendMsg", (_, data) => {
+        const frame = decodeEnvelope(data.slice());
+        sent.push(frame);
+        if (frame.ctrl & RuntimeEnvelopeCtrl.ExpectReply) queueMicrotask(() => receive(response(frame)));
+        return true;
+    });
+    t.mock.method(client.connectManager(), "sendSync", (_, data) => {
+        const frame = decodeEnvelope(data.slice());
+        sent.push(frame);
+        return encodeEnvelope(response(frame));
+    });
+    return { client, clientId, sent, receive };
+}
+
+test("任务入口自动分配 ID 和控制位，同步结果与异步回调只包含业务字段", async t => {
+    const { client, clientId, sent } = await setupBusinessClient(t);
+    const { ExpectReply } = RuntimeEnvelopeCtrl;
+    assert.equal("Sync" in RuntimeEnvelopeCtrl, false);
+    const options = { clientId, flag: 10, ctrl: ExpectReply | EnvelopeCtrl.Sync, causalityId: 123n };
+    const id = client.task(options);
+    assert.ok(id > 0);
+    assert.equal(sent.at(-1).ctrl, 0);
+    assert.notEqual(sent.at(-1).causalityId, 123n);
+    const sync = client.taskSync(options);
+    assert.deepEqual(Object.keys(sync).sort(), businessFields);
+    assert.equal(sent.at(-1).ctrl, ExpectReply | EnvelopeCtrl.Sync);
+    const done = Promise.withResolvers();
+    assert.equal(client.taskAsync(options, (cid, result) => done.resolve([cid, result])), true);
+    const [cid, result] = await done.promise;
+    assert.equal(cid, clientId);
+    assert.deepEqual(Object.keys(result).sort(), businessFields);
+    assert.equal(result.payload[0], 7);
+    assert.equal(client.taskAsync({ clientId: 99, flag: 1 }, assert.fail), false);
+});
+
+test("taskAsync 立即提供任务 ID，取消后 Promise 以 null 完成", async t => {
+    const { client, clientId, sent } = await setupBusinessClient(t);
+    const { ExpectReply } = RuntimeEnvelopeCtrl;
+    const options = { clientId, flag: 10 };
+    let pendingId;
+    const pending = client.taskAsync({ ...options, onTaskId: value => pendingId = value });
+    assert.equal(pendingId, sent.at(-1).id);
+    assert.equal(sent.at(-1).ctrl, ExpectReply);
+    assert.equal(client.cancel({ clientId, taskId: pendingId }), true);
+    assert.equal(await pending, null);
+    assert.equal(sent.at(-1).type, EnvelopeType.Cancel);
+});
+
+test("等待入口拒绝取消帧，不影响在途请求", async t => {
+    const { client, clientId, sent } = await setupBusinessClient(t);
+    const pending = client.taskAsync({ clientId, flag: 10 });
+    const id = sent[0].id;
+    const cancel = { type: EnvelopeType.Cancel, id };
+    assert.equal(client.sendSync(clientId, cancel), null);
+    assert.equal(client.send(clientId, cancel, assert.fail), 0);
+    const asyncResult = client.sendAsync(clientId, cancel);
+    const autoResult = client.sendAuto(clientId, cancel);
+    assert.equal(await asyncResult, null);
+    assert.equal(await autoResult, null);
+    assert.equal(sent.length, 1);
+    assert.equal((await pending).id, id);
+});
+
+test("JS 通过等待入口回复时只发送一次，不创建新等待或消耗其他请求", async t => {
+    const { client, clientId, sent, receive } = await setupBusinessClient(t);
+    client.onTask(() => {});
+    const response = { type: EnvelopeType.Response, id: 2 };
+    receive({ type: EnvelopeType.Request, id: 2, ctrl: EnvelopeCtrl.ExpectReply, flag: 5, payload: Uint8Array.of(1) });
+    assert.equal(client.send(clientId, response, assert.fail), 0);
+    assert.equal(sent.length, 0);
+    assert.equal(await client.sendAsync(clientId, response), null);
+    assert.equal(client.sendSync(clientId, response), null);
+    assert.equal(await client.sendAuto(clientId, { ...response, id: 4 }), null);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].type, EnvelopeType.Response);
+    assert.equal(sent[0].ctrl, RuntimeEnvelopeCtrl.None);
+    assert.equal(client.reply({ clientId, taskId: 2 }), false);
+});
+
+test("流只在 Open 时分配 ID，后续帧沿用该 ID 并分配序号", async t => {
+    const { client, clientId, sent } = await setupBusinessClient(t);
+    const { Open, End, ExpectReply } = RuntimeEnvelopeCtrl;
+    assert.equal(client.send(clientId, { type: EnvelopeType.Stream, ctrl: End }), 0);
+    assert.equal(client.stream({ clientId }), 0);
+    const invalid = { clientId, taskId: 3, type: ExpectReply };
+    const count = sent.length;
+    assert.equal(client.stream(invalid), 0);
+    assert.equal(client.streamSync(invalid), null);
+    assert.equal(await client.streamAsync(invalid), null);
+    assert.equal(client.streamAsync(invalid, assert.fail), false);
+    assert.equal(sent.length, count);
+    const taskId = client.stream({ clientId, type: RuntimeStreamType.Open, flag: 25 });
+    assert.equal(sent.at(-1).ctrl, Open);
+    const frame = await client.streamAsync({ clientId, taskId });
+    assert.equal(frame.id, taskId);
+    assert.ok(frame.seq > 0);
+    assert.equal(client.streamSync({ clientId, taskId, type: RuntimeStreamType.End }).id, taskId);
+    assert.equal(sent.at(-1).ctrl, End | ExpectReply | EnvelopeCtrl.Sync);
+});
+
+test("订阅、触发和退订共用事件 ID", async t => {
+    const { client, clientId, sent } = await setupBusinessClient(t);
+    const { Open, End } = RuntimeEnvelopeCtrl;
+    assert.equal(client.send(clientId, { type: EnvelopeType.Event }), 0);
+    const eventId = client.subscribe({ clientId, flag: 77 });
+    assert.equal(sent.at(-1).type, EnvelopeType.Event);
+    assert.equal(sent.at(-1).ctrl, Open);
+    assert.ok(client.event({ clientId, eventId }));
+    assert.equal((await client.eventAsync({ clientId, eventId })).id, eventId);
+    assert.equal(client.eventSync({ clientId, eventId }).id, eventId);
+    assert.ok(client.unsubscribe({ clientId, eventId }));
+    assert.equal(sent.at(-1).ctrl, End);
+});
+
+test("同步入站帧隐藏协议字段，错误回复按 ID 和 seq 精确匹配并保留调用链", async t => {
+    const { client, clientId, sent, receive } = await setupBusinessClient(t);
+    const { ExpectReply, Error: Err } = RuntimeEnvelopeCtrl;
+    const incoming = { id: 2, type: EnvelopeType.Stream, seq: 6, flag: 55, payload: Uint8Array.of(3),
+        ctrl: ExpectReply | EnvelopeCtrl.Sync, causalityId: 0xfedcba9876543210n, reserved: 123n };
+    let delivery;
+    client.onStream((_, message) => { delivery = message; });
+    receive(incoming);
+    assert.deepEqual(Object.keys(delivery).sort(), businessFields);
+    assert.equal(delivery.ctrl, ExpectReply);
+    const reply = { clientId, taskId: delivery.id, seq: delivery.seq };
+    assert.equal(client.reply({ ...reply, seq: 0 }), false);
+    assert.equal(client.replyError(reply), true);
+    assert.equal(client.reply(reply), false);
+    const error = sent.at(-1);
+    assert.equal(error.ctrl, Err);
+    assert.equal(error.seq, incoming.seq);
+    assert.equal(error.causalityId, incoming.causalityId);
+    assert.equal(error.reserved, 0n);
 });
 
 test("同步入口共用 64 层上限，拒绝超深请求后仍能回复并再次调用", async t => {

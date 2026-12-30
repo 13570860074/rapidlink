@@ -9,6 +9,10 @@
 #define ENVELOPE_CALL
 #endif
 
+/** 线上版本和固定包头字节数，不含进程内 payload 指针。 */
+#define ENVELOPE_PROTO_VERSION_V1 1U
+#define ENVELOPE_HEADER_SIZE_VERSION1 48U
+
 /** C API 布尔值 */
 typedef uint8_t envelope_bool_t;
 enum
@@ -81,6 +85,10 @@ typedef struct envelope
     uint64_t id;
     /** 流帧序号；普通请求为 0；流帧递增分配，回复原样带回） */
     uint64_t seq;
+    /** 因果标识符，由运行时分配和传递 */
+    uint64_t causalityId;
+    /** 预留，运行时发送时置零 */
+    uint64_t reserved;
     /** 业务标志 */
     uint32_t flag;
     /** payload 的字节长度 */
@@ -131,6 +139,9 @@ extern "C"
     /** 读取包头 flag */
     ENVELOPE_EXPORT uint32_t ENVELOPE_CALL envelope_payload_flag(const uint8_t *data, uint32_t len);
 
+    /** 读取包头 causalityId */
+    ENVELOPE_EXPORT uint64_t ENVELOPE_CALL envelope_payload_causality_id(const uint8_t *data, uint32_t len);
+
     /** 读取包头声明的 payload 长度 */
     ENVELOPE_EXPORT uint32_t ENVELOPE_CALL envelope_payload_len(const uint8_t *data, uint32_t len);
 
@@ -144,8 +155,8 @@ extern "C"
     ENVELOPE_EXPORT envelope_bool_t ENVELOPE_CALL envelope_decode(const uint8_t *data, uint32_t len, envelope_t *envelope);
 
     /**
-     * 仅将 32 字节信封头编码到调用方提供的缓冲区（用于 scatter-write 零拷贝直写共享内存）。
-     * 返回写入的头部字节数（v1 为 32）；字段无效或缓冲区不足时返回 0。
+     * 仅将 48 字节信封头编码到调用方提供的缓冲区（用于 scatter-write 零拷贝直写共享内存）。
+     * 返回写入的头部字节数（v1 为 48）；字段无效或缓冲区不足时返回 0。
      */
     ENVELOPE_EXPORT uint32_t ENVELOPE_CALL envelope_encode_header(const envelope_t *envelope, uint8_t *outHeader, uint32_t headerCap);
 

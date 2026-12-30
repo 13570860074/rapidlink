@@ -1,3 +1,4 @@
+import { MAX_WIRE_FRAME_BYTES } from "@/wire-limits";
 import {
     EnvelopeCtrl,
     EnvelopeType,
@@ -12,8 +13,9 @@ import { SyncReplyWait } from "../sync-reply";
 const WHEEL_ROUTE_PATH = "/.rapidlink/v1/wheel";
 const BINARY_TEXT_MIME = "text/plain; charset=x-user-defined";
 /** 对应宿主的 HTTP 请求体限制，按完整信封的字节数累计。 */
-const MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = MAX_WIRE_FRAME_BYTES;
 
+/** 同步 XHR 通过文本传递二进制数据，逐字符还原原始字节。 */
 function decodeBinaryText(text: string): Uint8Array {
     const len = text.length;
     const out = new Uint8Array(len);
@@ -46,12 +48,13 @@ function takeUploadBatch(frames: Array<Uint8Array>): Uint8Array | null {
     return merged;
 }
 
+/** 按每帧的包头和载荷长度拆开 HTTP 下行批次，保留同批中其他等待层需要的帧。 */
 function splitEnvelopeBatch(batch: Uint8Array, outQueue: Array<Uint8Array>): boolean {
     let offset = 0;
     const total = batch.byteLength;
     while (offset < total) {
         const remain = total - offset;
-        if (remain < 32) {
+        if (remain < envelopeHeaderSize()) {
             return false;
         }
         const slice = batch.subarray(offset);
@@ -82,10 +85,14 @@ export class HttpWheelClient {
     private readonly m_clientIdHeader: string;
 
     private m_closed: boolean = false;
+    /** 每次嵌套请求保存父层，只有最外层返回时才结束 HTTP 轮询。 */
     private m_syncWait: SyncReplyWait | null = null;
+    /** 已向宿主发起轮询，退出最外层前需要发送 Reset 恢复 WebSocket 下行。 */
     private m_needsReset: boolean = false;
     private m_drainScheduled: boolean = false;
+    /** 反调期间产生的回复也放入下一次上传批次，按入队顺序发送。 */
     private readonly m_pendingUpload: Array<Uint8Array> = [];
+    /** 各重入层共享已拆出的帧，进入下次阻塞请求前优先处理队列。 */
     private readonly m_inboundQueue: Array<Uint8Array> = [];
     private m_inboundHandler: ((frame: Uint8Array) => void) | null = null;
 
@@ -138,9 +145,9 @@ export class HttpWheelClient {
         return true;
     }
 
-    /** 同步阻塞发送一帧信封并等待匹配 RESPONSE（支持任意层双向嵌套同步回调） */
+    /** 同步请求期间持续处理反调及回复，嵌套调用受任务层统一深度限制。 */
     sendSync(data: Uint8Array): Uint8Array | null {
-        if (this.m_closed || typeof XMLHttpRequest !== "function" || data.byteLength < 32 || data.byteLength > MAX_UPLOAD_BYTES) {
+        if (this.m_closed || typeof XMLHttpRequest !== "function" || data.byteLength < envelopeHeaderSize() || data.byteLength > MAX_UPLOAD_BYTES) {
             return null;
         }
         const wait = SyncReplyWait.create(data, this.m_syncWait);
@@ -205,6 +212,7 @@ export class HttpWheelClient {
         this.scheduleTrailingInboundDrain();
     }
 
+    /** 发送一批上行帧或轮询控制请求，收到的下行帧先入共享队列，再由等待循环消费。 */
     private postSyncBatch(body: Uint8Array | null, mode: "poll" | "more" | "reset"): boolean {
         try {
             const xhr = new XMLHttpRequest();
@@ -227,6 +235,7 @@ export class HttpWheelClient {
         }
     }
 
+    /** 离开轮询后，将仍未随 HTTP 发出的帧按原顺序交回 WebSocket。 */
     private flushLeftoverOutbound(): void {
         if (this.m_pendingUpload.length === 0) {
             return;
@@ -241,6 +250,7 @@ export class HttpWheelClient {
         }
     }
 
+    /** 最外层同步调用返回后再派发尾随帧。若中途再次同步等待，剩余帧由新等待层处理。 */
     private scheduleTrailingInboundDrain(): void {
         if (this.m_inboundQueue.length === 0 || this.m_drainScheduled) {
             return;

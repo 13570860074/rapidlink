@@ -80,7 +80,7 @@ namespace rapidlink
 		envelope.payloadLen = static_cast<uint32_t>(payload.size());
 		envelope.payload = payload.empty() ? NULL : reinterpret_cast<const uint8_t *>(payload.data());
 
-		uint8_t header[64];
+		uint8_t header[ENVELOPE_HEADER_SIZE_VERSION1];
 		const uint32_t headerSize = envelope_encode_header(&envelope, header, sizeof(header));
 		return headerSize != 0U &&
 			   this->sendBinaryParts(

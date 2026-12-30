@@ -149,6 +149,14 @@ test("端口占用顺延、每条 WebSocket 同端口 HTTP、Host <-> Host 互�
                     runtime.task({ clientId: cid, flag: 0x7502, payload: env.payload });
                     return;
                 }
+                if (env.flag === 0x7520) {
+                    const direct = runtime.taskSync({ clientId: cid, flag: 0x7521 });
+                    return Promise.resolve().then(() => {
+                        const later = runtime.taskSync({ clientId: cid, flag: 0x7522 });
+                        runtime.reply({ clientId: cid, taskId: env.id,
+                            payload: Uint8Array.of(direct.ctrl, later.ctrl, ...later.payload) });
+                    });
+                }
                 if (env.flag === 0x7510) {
                     runtime.taskSync({ clientId: cid, flag: 0x7511, payload: env.payload });
                     return;
@@ -334,6 +342,17 @@ test("端口占用顺延、每条 WebSocket 同端口 HTTP、Host <-> Host 互�
         nativeClient.off(listener);
         assert.deepEqual(trace, [0x7501, 0x7502, 9]);
 
+        // Node 在同步回调中可以直接反调。处理器返回后的微任务须新开调用链。
+        const nested = [];
+        const onNested = nativeClient.onTask((cid, env) => {
+            nested.push(env.flag);
+            nativeClient.send(cid, { type: EnvelopeType.Response, id: env.id });
+        });
+        const result = nativeClient.sendRequestSync(nativeConn.clientId, 0x7520, new Uint8Array());
+        nativeClient.off(onNested);
+        assert.deepEqual(nested, [0x7521]);
+        assert.deepEqual(result, Uint8Array.of(0, EnvelopeCtrl.Error, ...new TextEncoder().encode("Busy")));
+
         // 同步等待中销毁最后一个 Runtime，退出等待时不得再访问已释放的连接或缓冲区。
         let destroyed = false;
         nativeClient.onTask((_cid, env) => {
@@ -406,16 +425,14 @@ test("双向同步调用期间只执行同步反调，两端提交的独立异�
         const client = new RuntimeClient();
         await client.init();
         client.onTask((cid, env) => {
-            const reply = payload => client.send(cid, {
-                type: ${EnvelopeType.Response}, id: env.id, seq: env.seq, payload,
-            });
+            const reply = payload => client.reply({ clientId: cid, taskId: env.id, seq: env.seq, payload });
             if (env.flag !== 1) {
                 return reply(Uint8Array.of(Number(client.isWaitingSync()), env.payload[0] ?? 0));
             }
             // 接到命令时插件还没有调用 sendSync，本端的等待深度为零。
-            client.sendSync(cid, { type: ${EnvelopeType.Request}, flag: 10 });
+            client.taskSync({ clientId: cid, flag: 10 });
             const payload = Uint8Array.of(3);
-            client.sendAsync(cid, { type: ${EnvelopeType.Request}, flag: 12, payload })
+            client.taskAsync({ clientId: cid, flag: 12, payload })
                 .then(result => process.send(!!result));
             payload[0] = 88;
             const color = client.sendRequestSync(cid, 11, new Uint8Array());
@@ -429,6 +446,7 @@ test("双向同步调用期间只执行同步反调，两端提交的独立异�
         const clientId = await opened.promise;
         const clientDone = once(peer, "message");
         const result = runtime.taskSync({ clientId, flag: 1 });
+        assert.deepEqual(Object.keys(result).sort(), ["ctrl", "flag", "id", "payload", "seq", "type"]);
         assert.equal(result?.payload[0], 1);
         assert.deepEqual(trace, [["nested", 1, true]]);
         assert.deepEqual(await completed.promise, [false, 0, 2]);
@@ -965,7 +983,7 @@ test("浏览器端 HTTP Wheel 同步 RPC：256 字节全二进制保真、异步
 
         await t.test("64 MiB 完整帧与嵌套请求分批上传，超限单帧在发出前拒绝", async () => {
             const limit = 64 * 1024 * 1024;
-            const data = new Uint8Array(limit - 32 + 1);
+            const data = new Uint8Array(limit - 48 + 1);
             const before = xhrEnv.getCallCount();
             assert.equal(browserClient.sendSync(conn.clientId, {
                 type: EnvelopeType.Request, flag: 0x6001, payload: data,
@@ -989,7 +1007,7 @@ test("浏览器端 HTTP Wheel 同步 RPC：256 字节全二进制保真、异步
                 if (env.flag !== 0x3001) {
                     return;
                 }
-                const payload = data.subarray(0, limit - 32);
+                const payload = data.subarray(0, limit - 48);
                 payload[0] = 7;
                 payload[payload.length - 1] = 251;
                 browserClient.send(cid, { type: EnvelopeType.Request, flag: 0x6001, payload });
@@ -1000,8 +1018,8 @@ test("浏览器端 HTTP Wheel 同步 RPC：256 字节全二进制保真、异步
             });
             try {
                 const reply = browserClient.sendSync(conn.clientId, { type: EnvelopeType.Request, flag: 0x2001 });
-                assert.equal(dec.decode(reply.payload), "outer-done:" + JSON.stringify([[limit - 32, 7, 251]]));
-                assert.deepEqual(batches.slice(1, 3), [[limit, "1", 204], [32, null, 200]]);
+                assert.equal(dec.decode(reply.payload), "outer-done:" + JSON.stringify([[limit - 48, 7, 251]]));
+                assert.deepEqual(batches.slice(1, 3), [[limit, "1", 204], [48, null, 200]]);
                 assert.equal(batches.filter(([, more]) => more !== null).length, 1);
             } finally {
                 browserClient.off(listener);

@@ -2,13 +2,15 @@
 #define FSHARED_MEMORY_SERVER_H
 
 #include "envelope.h"
-#include "protocol/wire-limits.h"
+#include "protocol/wire-frame.h"
+#include <deque>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace rapidlink
@@ -48,6 +50,8 @@ namespace rapidlink
 			{
 				return false;
 			}
+			this->m_dataBuffer.clear();
+			this->m_readyFrames.clear();
 			this->m_headerSize = headerSize;
 			return true;
 		}
@@ -98,6 +102,7 @@ namespace rapidlink
 		}
 
 	protected:
+		/** 先复制本槽字节再归还槽位，业务回调重入时客户端可以继续写入下一帧。 */
 		template <typename ReleaseSlot>
 		bool consumeChunk(const uint8_t *data, uint32_t len, ReleaseSlot releaseSlot)
 		{
@@ -122,6 +127,7 @@ namespace rapidlink
 			return ok;
 		}
 
+		/** 本次读取独占一块临时存储，嵌套轮询使用另一块缓冲区，避免覆盖当前回调持有的数据。 */
 		template <typename ReadInto>
 		bool consumeChunkInPlace(uint32_t maxLen, ReadInto readInto)
 		{
@@ -131,11 +137,17 @@ namespace rapidlink
 			uint8_t *frame = this->prepareFrame(storage, maxLen);
 
 			const int32_t bytesRead = readInto(frame, maxLen);
-			const bool ok = bytesRead > 0 ? this->dispatchChunk(frame, static_cast<uint32_t>(bytesRead)) : false;
+			if (bytesRead < 0 || static_cast<uint32_t>(bytesRead) > maxLen)
+			{
+				this->markFaulted();
+				return false;
+			}
+			const bool ok = bytesRead > 0 && this->dispatchChunk(frame, static_cast<uint32_t>(bytesRead));
 			storage.swap(this->m_chunkStorage);
 			return ok;
 		}
 
+		/** 完整单帧直接派发。分片或多帧数据按包头长度切分，末尾不足一帧的字节留待下次拼接。 */
 		bool dispatchChunk(const uint8_t *data, uint32_t len)
 		{
 			const uint32_t headerSize = this->m_headerSize;
@@ -144,56 +156,61 @@ namespace rapidlink
 				this->markFaulted();
 				return false;
 			}
-			const uint32_t maxPayloadLen = kMaxWireFrameBytes - headerSize;
-
-			if (this->m_dataBuffer.empty() && len >= headerSize)
+			uint32_t frameLen = 0U;
+			if (this->m_dataBuffer.empty() && this->m_readyFrames.empty() && len >= headerSize &&
+				wireFrameLength(data, len, headerSize, frameLen) && frameLen == len)
 			{
-				const uint32_t payloadLen = envelope_payload_len(data, len);
-				if (payloadLen <= maxPayloadLen && payloadLen == len - headerSize)
+				if (this->m_recvCallback != nullptr)
 				{
-					if (this->m_recvCallback != nullptr)
-					{
-						this->m_recvCallback(this->m_recvUserData, data, len);
-					}
-					return true;
+					this->m_recvCallback(this->m_recvUserData, data, len);
 				}
+				return true;
 			}
 
 			this->m_dataBuffer.insert(this->m_dataBuffer.end(), data, data + len);
-			std::vector<std::vector<uint8_t>> messages;
 			size_t offset = 0U;
-			while (this->m_dataBuffer.size() - offset >= headerSize)
+			while (offset < this->m_dataBuffer.size())
 			{
-				const size_t available = this->m_dataBuffer.size() - offset;
+				const uint32_t available = static_cast<uint32_t>(this->m_dataBuffer.size() - offset);
 				const uint8_t *header = this->m_dataBuffer.data() + offset;
-				const uint32_t payloadLen = envelope_payload_len(header, static_cast<uint32_t>(available));
-				if (payloadLen > maxPayloadLen)
+				if (!wireFrameLength(header, available, headerSize, frameLen))
 				{
 					this->m_dataBuffer.clear();
+					this->m_readyFrames.clear();
 					this->markFaulted();
 					return false;
 				}
-				const size_t frameLen = static_cast<size_t>(headerSize) + payloadLen;
-				if (available < frameLen)
+				if (frameLen == 0U || available < frameLen)
 				{
 					break;
 				}
-				messages.emplace_back(header, header + frameLen);
+				this->m_readyFrames.emplace_back(header, header + frameLen);
 				offset += frameLen;
 			}
-			if (offset > 0U)
+			this->m_dataBuffer.erase(this->m_dataBuffer.begin(), this->m_dataBuffer.begin() + offset);
+			this->dispatchReadyFrames();
+			return true;
+		}
+
+	public:
+		/** 回调前移出当前帧，嵌套等待仍能按顺序消费同一槽的后续帧。 */
+		bool hasReadyFrames() const { return !this->m_readyFrames.empty(); }
+
+		void dispatchReadyFrames()
+		{
+			while (!this->m_readyFrames.empty())
 			{
-				this->m_dataBuffer.erase(this->m_dataBuffer.begin(), this->m_dataBuffer.begin() + offset);
-			}
-			if (this->m_recvCallback != nullptr)
-			{
-				for (const auto &message : messages)
+				auto message = std::move(this->m_readyFrames.front());
+				this->m_readyFrames.pop_front();
+				if (this->m_recvCallback != nullptr)
 				{
 					this->m_recvCallback(this->m_recvUserData, message.data(), static_cast<uint32_t>(message.size()));
 				}
 			}
-			return true;
 		}
+
+	protected:
+		std::deque<std::vector<uint8_t>> m_readyFrames;
 
 		void markFaulted()
 		{

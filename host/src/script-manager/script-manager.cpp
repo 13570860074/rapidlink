@@ -17,7 +17,7 @@ namespace rapidlink
     {
     }
 
-    bool FScriptManager::onRequest(uint32_t clientId, envelope_t *envelope)
+    bool FScriptManager::onRequest(uint32_t clientId, const envelope_t *envelope)
     {
         if (envelope == NULL)
         {
@@ -39,25 +39,37 @@ namespace rapidlink
         }
     }
 
+    bool FScriptManager::parseRequest(uint32_t clientId, const envelope_t &request, FTask &task)
+    {
+        if (request.type == ENVELOPE_MESSAGE_REQUEST && task.parse(request.payload, request.payloadLen))
+        {
+            return true;
+        }
+        // 控制帧由本层消费，业务兜底逻辑不会再为它生成错误回复。
+        if ((request.ctrl & ENVELOPE_CTRL_EXPECT_REPLY) != 0U)
+        {
+            this->sendReply(clientId, request, nullptr);
+        }
+        return false;
+    }
+
     void FScriptManager::handleQueryHostInfo(uint32_t clientId, const envelope_t &envelope)
     {
         FQueryHostInfoTask task;
-        if (envelope.type != ENVELOPE_MESSAGE_REQUEST ||
-            !task.parse(envelope.payload, envelope.payloadLen))
+        if (!this->parseRequest(clientId, envelope, task))
         {
             return;
         }
 
         FQueryHostInfoReply reply;
         reply.host = pApplication->hostManager()->hostInfo();
-        this->sendReply(clientId, envelope, reply);
+        this->sendReply(clientId, envelope, &reply);
     }
 
     void FScriptManager::handleCreateFastChannel(uint32_t clientId, const envelope_t &envelope)
     {
         FCreateFastChannelTask task;
-        if (envelope.type != ENVELOPE_MESSAGE_REQUEST ||
-            !task.parse(envelope.payload, envelope.payloadLen))
+        if (!this->parseRequest(clientId, envelope, task))
         {
             return;
         }
@@ -73,7 +85,7 @@ namespace rapidlink
             reply.channelName = channelName;
         }
 
-        const bool replied = this->sendReply(clientId, envelope, reply);
+        const bool replied = this->sendReply(clientId, envelope, &reply);
         bool activated = false;
         if (replied && created)
         {
@@ -88,25 +100,26 @@ namespace rapidlink
     void FScriptManager::handleCloseFastChannel(uint32_t clientId, const envelope_t &envelope)
     {
         FCloseFastChannelTask task;
-        if (envelope.type != ENVELOPE_MESSAGE_REQUEST ||
-            !task.parse(envelope.payload, envelope.payloadLen))
+        if (!this->parseRequest(clientId, envelope, task))
         {
             return;
         }
         pApplication->connectManager()->closeFastChannel(clientId);
     }
 
-    bool FScriptManager::sendReply(uint32_t clientId, const envelope_t &request, const FReply &reply)
+    bool FScriptManager::sendReply(uint32_t clientId, const envelope_t &request, const FReply *reply)
     {
         if (request.id == 0ULL)
         {
             return false;
         }
-        const std::string payload = reply.stringify();
+        const std::string payload = reply ? reply->stringify() : "Invalid control request";
         envelope_t frame = {};
         frame.type = ENVELOPE_MESSAGE_RESPONSE;
+        frame.ctrl = reply ? ENVELOPE_CTRL_NONE : ENVELOPE_CTRL_ERROR;
         frame.id = request.id;
         frame.seq = request.seq;
+        frame.causalityId = request.causalityId;
         frame.flag = request.flag;
         frame.payload = payload.empty() ? NULL : reinterpret_cast<const uint8_t *>(payload.data());
         frame.payloadLen = static_cast<uint32_t>(payload.size());

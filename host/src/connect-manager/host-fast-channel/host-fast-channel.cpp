@@ -1,5 +1,6 @@
 #include "host-fast-channel.h"
 #include "application/application.h"
+#include "connect-manager/connect-manager.h"
 #include "event-manager/event-manager.h"
 #include "runtime-api/runtime-internal.h"
 #include "system-manager/system-manager.h"
@@ -15,6 +16,9 @@
 
 namespace rapidlink
 {
+	// C++11 下 chrono 构造函数按引用接收计时常量，未优化构建需要类外定义。
+	constexpr uint32_t FHostFastChannel::kBurstContinueWindowUs;
+	constexpr uint32_t FHostFastChannel::kDispatchBudgetUs;
 
 	namespace
 	{
@@ -70,6 +74,7 @@ namespace rapidlink
 		return *this->m_clients;
 	}
 
+	/** 创建共享映射并预写通道名称。创建结果仍需通过原连接发送给客户端。 */
 	bool FHostFastChannel::prepare(unsigned int clientId, uint32_t envelopeVersion, std::string &channelName)
 	{
 		channelName.clear();
@@ -107,7 +112,7 @@ namespace rapidlink
 		}
 		client->transport->setRecvCallback(&FHostFastChannel::onRecvBinaryMsg, client.get());
 
-		/** 初始开启服务端休眠门控，启动跨进程唤醒监听线程（空闲 0% CPU，有请求 ~15us 唤醒主线程） */
+		/** 先允许请求到达时唤醒宿主，再启动等待线程。主线程进入主动轮询后会暂时关闭通知。 */
 		client->transport->setRequestWaiting(true);
 		FHostFastChannelClient *rawClient = client.get();
 		client->wakeThread = std::thread([this, rawClient]()
@@ -144,6 +149,7 @@ namespace rapidlink
 		return true;
 	}
 
+	/** 客户端收到创建通道所需的信息后即可使用映射，激活后才向业务层转交入站帧。 */
 	bool FHostFastChannel::activate(unsigned int clientId)
 	{
 		std::lock_guard<std::mutex> lock(this->m_mutex);
@@ -186,6 +192,7 @@ namespace rapidlink
 		pApplication->systemManager()->threadDispatchService()->post(onPollDispatch, this);
 	}
 
+	/** 将包头和载荷作为同一帧提交，使用同一发送队列维持顺序。 */
 	FHostFastChannel::SendResult FHostFastChannel::trySendParts(
 		unsigned int clientId, const uint8_t *head, uint32_t headLen, const uint8_t *body, uint32_t bodyLen)
 	{
@@ -196,8 +203,7 @@ namespace rapidlink
 			if (single != nullptr && single->clientId == clientId)
 			{
 				if (!single->connected.load(std::memory_order_acquire) ||
-					!single->active.load(std::memory_order_acquire) ||
-					!single->transport->isOpen())
+					!single->active.load(std::memory_order_acquire))
 				{
 					return SendResult::Inactive;
 				}
@@ -217,8 +223,7 @@ namespace rapidlink
 			{
 				if (client->clientId == clientId &&
 					client->connected.load(std::memory_order_acquire) &&
-					client->active.load(std::memory_order_acquire) &&
-					client->transport->isOpen())
+					client->active.load(std::memory_order_acquire))
 				{
 					target = client;
 					break;
@@ -252,6 +257,7 @@ namespace rapidlink
 			static_cast<uint32_t>(len));
 	}
 
+	/** 轮询期间保持当前客户端存活。业务回调可嵌套轮询或请求关闭连接。 */
 	bool FHostFastChannel::poll()
 	{
 		if (this->m_closing.load(std::memory_order_acquire))
@@ -283,42 +289,34 @@ namespace rapidlink
 			}
 		} depthGuard(this);
 
-		/** 单客户端主线程快路径：m_pollDepth > 0 期间不会释放任何客户端，避免每条消息复制 shared_ptr 快照 */
-		FHostFastChannelClient *single = this->m_singleClient;
-		if (single != nullptr)
-		{
-			if (!single->connected.load(std::memory_order_acquire) || !single->transport->isOpen())
+		// pollDepth 保证本轮返回前不会释放客户端。断连统一唤醒两端的同步等待并取消在途请求。
+		const auto pollClient = [](FHostFastChannelClient &client) {
+			if (!client.connected.load(std::memory_order_acquire))
 			{
 				return false;
 			}
-			const bool hadActivity = single->transport->poll();
-			if (!single->transport->isOpen())
+			const bool activity = client.transport->poll();
+			if (!client.transport->isOpen() && client.connected.load(std::memory_order_acquire))
 			{
-				single->active.store(false, std::memory_order_release);
+				pApplication->connectManager()->disconnectClient(client.clientId);
+				return true;
 			}
-			return hadActivity;
+			return activity;
+		};
+		if (this->m_singleClient != nullptr)
+		{
+			return pollClient(*this->m_singleClient);
 		}
-
 		bool hasActivity = false;
 		const std::shared_ptr<const Clients> clients = this->m_clients;
 		for (const auto &client : *clients)
 		{
-			if (!client->connected.load(std::memory_order_acquire) || !client->transport->isOpen())
-			{
-				continue;
-			}
-			if (client->transport->poll())
-			{
-				hasActivity = true;
-			}
-			if (!client->transport->isOpen())
-			{
-				client->active.store(false, std::memory_order_release);
-			}
+			hasActivity |= pollClient(*client);
 		}
 		return hasActivity;
 	}
 
+	/** 为所有有效请求槽切换等待状态。启用通知时复查槽位，返回是否已有数据待处理。 */
 	bool FHostFastChannel::setClientsRequestWaiting(bool waiting)
 	{
 		if (!this->m_hasClients.load(std::memory_order_acquire))
@@ -352,6 +350,7 @@ namespace rapidlink
 		return hasReadable;
 	}
 
+	/** 从普通派发切换到主动轮询，嵌套进入时沿用外层轮询已有的通知状态。 */
 	void FHostFastChannel::beginSyncWait()
 	{
 		if (this->m_pollDispatchDepth == 0U)
@@ -360,6 +359,7 @@ namespace rapidlink
 		}
 	}
 
+	/** 若仍在轮询回调栈内，由外层回调恢复通知，避免覆盖它的活跃状态。 */
 	void FHostFastChannel::endSyncWait()
 	{
 		if (this->m_pollDispatchDepth == 0U)
@@ -368,6 +368,7 @@ namespace rapidlink
 		}
 	}
 
+	/** 恢复空闲通知时发现已有请求就主动投递一次，不能再等对端下一次写入。 */
 	void FHostFastChannel::resumeRequestNotifications()
 	{
 		if (this->setClientsRequestWaiting(true))
@@ -458,6 +459,7 @@ namespace rapidlink
 		}
 	}
 
+	/** 推迟到轮询退出后再回收关闭的连接，避免销毁回调栈仍在使用的映射。 */
 	void FHostFastChannel::processPendingCloses()
 	{
 		std::vector<uint32_t> closes;

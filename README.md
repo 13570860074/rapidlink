@@ -9,13 +9,14 @@
 `RapidLink` 的定位是**方便宿主随时集成的轻量级通信底座 SDK**，而不是捆绑业务规则、进程守护或文档事务的重型插件平台。在桌面 CAx / 工业软件场景中，它采用类 **AutoCAD ObjectARX** 的心智模型——**在保留跨语言接入与外部插件防崩溃隔离的前提下，尽量模拟同进程插件的直接调用体验**：
 
 ### 1. 底座职责边界
-- **底座负责（纯通信与隔离）**：本机宿主发现、32 字节二进制信封编解码、同步/异步/流/事件调度、共享内存加速与平滑降级、未捕获异常自动错误回传、对端崩溃/主动断连时的内部资源清理与 `onClose` 事件通知。
+- **底座负责（纯通信与隔离）**：本机宿主发现、48 字节二进制信封编解码、同步/异步/流/事件调度、共享内存加速与平滑降级、未捕获异常自动错误回传、对端崩溃/主动断连时的内部资源清理与 `onClose` 事件通知。
 - **上层接入方负责（业务与治理）**：业务载荷序列化格式、插件进程拉起与守护/重启策略、权限与会话治理、几何/文档句柄生命周期、撤销/重做（Undo/Redo）以及文档事务边界。
 
 ### 2. 类 ObjectARX 的“模拟同进程”执行语义
-- **无强制业务 RPC 超时**：如同进程函数调用不会因为一次重型几何求交、网格划分或仿真计算耗时较长而在中途“超时返回”一样，原生通道**不设业务 RPC 超时**。每个等待项最终由正常回复、错误回复（`ENVELOPE_CTRL_ERROR`）、显式取消（`CANCEL`）、宿主主动断开（`runtime_close_client`）、对端进程退出或运行时销毁中的一种结果确定性结算。
+- **原生业务调用没有强制超时**。长时间的几何计算可以一直运行。正常回复、错误回复、取消、断连或销毁都会结算等待项，同一项至多完成一次。如果对端保持连接且业务没有回复或取消，调用会继续等待。
+- **快通道故障处理**。握手阶段升级失败可回退到 WebSocket。启用后遇到无法确定帧边界的版本或长度错误，会关闭该连接、结束在途等待。运行时不会重发可能已执行的 CAD 命令。其他连接继续工作。
 - **调用期占用宿主主线程与双向嵌套重入自洽**：插件执行命令与传输大块数据期间阻塞宿主主线程符合同进程插件的预期语义；借助主线程安全嵌套同步等待（`runtime_sync_*` / `sendRequestSync`）与 `isInSyncWait()` / `isWaitingSync()` 状态感知，插件可以在宿主同步等待自己返回的过程中反向同步读写宿主状态，形成与同进程回调一致的调用栈。
-- **背压排队不设上限、阻塞写期间双向排空**：原生共享内存通道的待发队列与阻塞发送期暂存的入站队列**不设人为字节上限**，也不向业务层返回“队列满/忙”迫使上层编写复杂的流控重试状态机；大包阻塞写入等待期间会自动搬运对端入站槽数据，从机制上杜绝双端互相写满导致的死锁。
+- **背压与排队**。共享内存单槽最多传输 1 MiB，单帧上限 64 MiB。宿主等待大帧写入时可以代收对端的入站数据，退出发送后按序派发。待发和暂存队列没有总字节上限，持续生产快于消费会增加内存占用。
 
 ### 3. 防崩溃隔离、单次完成与异常穿透
 - **断连通知与调用返回**。插件断连时，宿主立即停止发送并解除该连接的同步等待。同步栈退出后，宿主先交付已匹配的异步回复，再通知仍在等待的请求失败，清理订阅并触发 `onClose(clientId)`。期间 `clientInfo(clientId)` 仍可查询身份，`onClose` 返回后移除记录。同步调用按嵌套顺序逐层返回失败。例如在 A → B → A 中，A 断连后，内层 A 先返回失败，B 完成后外层 A 才返回失败。宿主也可从监控或 UI 线程调用 `runtime_close_client(clientId)` 主动断开单个客户端，唤醒正在同步等待的主线程。
@@ -27,29 +28,29 @@
 
 ## 核心特色（Why RapidLink）
 
-### 1. 零业务 Schema 耦合的纯 32 字节定长信封
+### 1. 零业务 Schema 耦合的纯 48 字节定长信封
 - **完全不透明载荷**：零 `rapidbuf` / FlatBuffers / Protobuf 绑定，业务 `payload` 视为纯二进制字节流，可自由承载任意序列化格式或原始几何/点云/图像缓冲区。
-- **可演进版本前缀 + $O(1)$ 定长头**：所有帧固定前 4 字节为小端 `uint32` 协议版本号；`v1` 采用 **32 字节、8 字节对齐**小端信封头，支持 $O(1)$ 字段直读、零 `DataView` 纯位运算编解码及零对象分配热路径（`envelope_encode_header` / `writeEnvelopeHeader` / `readEnvelopePayload`）。
+- **可演进版本前缀 + $O(1)$ 定长头**：所有帧固定前 4 字节为小端 `uint32` 协议版本号；`v1` 采用 **48 字节、8 字节对齐**小端信封头，支持 $O(1)$ 字段直读、零 `DataView` 纯位运算编解码及零对象分配热路径（`envelope_encode_header` / `writeEnvelopeHeader` / `readEnvelopePayload`）。
 - **消息和控制位**。五类消息（`REQUEST`、`RESPONSE`、`STREAM`、`CANCEL`、`EVENT`）配合 `OPEN`、`END`、`EXPECT_REPLY`、`ERROR` 和 `SYNC` 控制位。客户端使用奇数 ID，宿主使用偶数 ID。
 - **业务 `flag` 零占用**：`0xFFFF0000..0xFFFFFFFF` 保留给内部控制任务（按“一个任务一个类”声明于 `protocol/core/` 与 `task/core/`，统一使用标准 UTF-8 JSON），`0x00000000..0xFFFEFFFF` 完整归还业务层。
 
 ### 2. 跨进程 / Web / WASM 三栖自适应透明加速
 - **原生 Fast Track 共享内存**。原生客户端完成 WebSocket 握手后，自动尝试升级到独占的共享内存通道。[原生共享内存布局](common/shared-memory/native-layout.h)为请求和回复各分配一个 1 MiB 槽，按 128 字节缓存行对齐。单帧在 1 MiB 内可直接写入，超过后分片传输，最大 64 MiB。宿主空闲时等待事件，回复积压时由客户端归还槽位触发续发。共享内存不可用时继续使用 WebSocket。
-- **WASM `SharedArrayBuffer` 多槽直通**：通过虚拟端口 `100001+` 与操作系统 TCP 端口物理隔离，支持 `1..32` 并发客户端多槽共享内存（Worker `Atomics.wait` 同步 `sendSync` + 主线程 `Atomics.waitAsync` 异步 `sendAsync`），无 COOP/COEP 跨源隔离环境自动降级为 `postMessage` 槽位桥。
+- **WASM 多槽通信**。虚拟端口从 `100001` 起分配。`SharedArrayBuffer` 支持 1 到 32 个客户端，Worker 可同步等待。无法使用共享内存时，宿主引导脚本可配置 `isSab: false`，应用需在调用 `registerLocalHost` 时传入 `createChannel` 工厂，提供配套的 `postMessage` 通道。
 - **双入口条件导出**：`@rapidlink/client` 通过 `"import"`（Node.js / Electron 原生加载器优先）与 `"browser"`（**零 `node:*` 引用**，同端口 HTTP 发现 + WebSocket + WASM SAB）暴露一致的 `RuntimeClient` API。
 
 ### 3. 主线程上的同步嵌套与异步回复
 
-- **同步按调用栈执行**。CAD 同步调用 A 时允许 A 反向调用。若 CAD 在处理 A 的请求时同步调用 B，先处理 B 的反向调用，再恢复 A。其他连接的独立业务延期派发。
+- **同步按调用栈执行**。CAD 同步调用 A 时允许 A 反向调用。若 CAD 在处理 A 的请求时同步调用 B，先处理 B 的反向调用，再恢复 A。其他连接的独立异步业务延期派发，独立同步请求收到 `Busy`。
 - **同步嵌套上限为 64 层**。宿主和客户端 JS 线程各自计数。第 65 层请求在发送前失败，已有调用仍可逐层返回。原生快通道普通派发保留 200 µs 空闲探测窗口，按批检查 2 ms 预算。预算只限制连续派发，不会中断业务回调或给同步调用设定超时。
 - **父调用按接收顺序恢复**。B 运行期间，若 A 先修改颜色再查询，恢复 A 时先派发修改，再派发查询。A 提前回复时，宿主先处理该回复之前属于本层的业务，再交付回复。途中触发的新同步调用仍优先完成。
 - **异步请求与回调**。正常调度时允许多个请求同时在途。Host 和 Client 在同步等待、业务处理器或异步完成回调内提交的独立异步请求先登记，回到正常调度后再发送。回复仍按 `(clientId, id, seq)` 立即匹配，完成回调和 `onReply` 按接收顺序延期派发。单向消息直接发送。同一条流或订阅后续的单向帧、同步帧会先带出其依赖的前序帧。
 - **取消与回复**。取消同步父调用后仍需等子调用退出。取消异步请求时立即撤销等待项和排队发送，专属回调在正常调度时收到空结果。Host 只将匹配到无专属回调的异步回复交给 `onReply`。取消不会强制中断远端代码。
-- **跨插件依赖**。若 A 的同步处理依赖 B 反向访问 CAD，应由 CAD 同步嵌套调用 B。单独向 B 发送异步请求不会开放 B 的反向调用权限。`runtime_is_in_sync_wait()` 可用于判断回调是否处于同步等待期间。
+- **跨插件反调**。在 `AutoCAD → 插件 X → Revit → 插件 Y → AutoCAD` 中，只要每一步都是直接同步调用，AutoCAD 等待 X 时就可以处理 Y 的同链反调。若 Revit 在 `await` 后才同步调用 Y，Y 回到仍在等待 X 的 AutoCAD 时会收到 `Busy`。回复和取消仍按原连接和任务标识匹配。
 - **同步入口自动标记**。双方支持时，同步等待期间收到的独立异步请求会延期，即使请求已经在途。同步反调仍可进入，单向消息按原规则处理。同一条流或订阅的同步步进可以先派发它依赖的前序帧。业务代码沿用原接口和回调控制位。
-- **隔离范围**。`Sync` 表示发送方正阻塞等待回复。两个独立同步请求仍可能相互重入，多次独立调用之间也没有事务隔离。
+- **同步调用链**。运行时为每次独立调用分配非零的 64 位 `causalityId`。处理器直接发起的同步调用沿用当前标识，包括跨宿主的嵌套调用。异步请求和 JS 在 `await` 后发起的调用开启新链。等待期间收到独立的同步请求时，接收方在进入业务前返回 `RESPONSE | ERROR`，载荷为 `Busy`。运行时不会自动重试。多次独立调用之间没有事务隔离。
 - **两种宿主事件循环启动方式**：
-  - `runtime_init`（默认）：自动接入原生主循环（Windows `HWND_MESSAGE` / macOS GCD 主队列）；
+  - `runtime_init`（默认）：自动接入原生主循环（Windows `HWND_MESSAGE` / macOS CFRunLoop 主循环）；
   - `runtime_init_external`：跨线程去重 `onWakeup` 通知 + 主线程 `runtime_poll()` 排空（适配 Node.js `uv_async_t`、游戏/CAD 渲染帧循环与单线程 WASM）。
 
 ### 4. 零副作用多环境宿主发现与内核级崩溃自愈
@@ -63,20 +64,22 @@
 - **宿主与客户端元数据**。宿主使用 `hostType` 声明产品类型，宿主分配的 `clientId` 标识一次客户端连接。双方都可以附带最多 256 KiB 的 `metadata`。版本、插件标识和业务能力由上层 SDK 约定，RapidLink 按字节传递。
 - **接口与传输**。C 结构体用 `metadataSize` 表示字节数。握手与宿主发现 JSON 使用 `metadata` 和 `metadataEncoding`（`utf8` 或 `base64`）。
 
-### 5. 纯 C ABI v2 跨编译器基石与五语言对称 SDK
-- C ABI v2 精简了 `runtime_client_info_t` 的布局。请一起更新宿主库、加载器和语言绑定，并重新编译直接链接的调用方。Envelope 仍为 v1。
-- 动态库仅导出 **29 个纯 C 函数**（8 字节显式对齐结构体，零 STL / CRT 跨编译器耦合）；
+### 5. C ABI V1 与语言绑定
+- 宿主 ABI、客户端 ABI 和 Envelope 协议均为 V1。插件通过 `task`、`taskSync`、`taskAsync` 等入口决定是否等待回复。SDK 自动管理版本、同步标志和调用链。
+- `runtime_envelope_t` 是独立的业务消息，只提供 `type`、`ctrl`、`id`、`seq`、`flag`、`payloadLen` 和 `payload`。下方 48 字节布局仅适用于传输协议。详见 [Host 业务消息](host/README.md#业务消息) 和 [Client 调用示例](client/typescript/README.md#业务调用)。
+- **升级时请同时重编 Host 和使用 C ABI 的调用方**。`runtime_envelope_t` 和 `runtime_event_item_t` 的内存布局已改变。版本号仍为 1，版本检查无法识别旧布局。
+- 宿主公开头提供 29 个 C 函数。动态库另导出加载器专用的 `runtime_try_destroy`，用于判断能否立即销毁并卸载。
 - 提供 `host/loader/c` 与 `host/loader/cpp` 动态加载器，头文件严格兼容 **C99 与 C++98/03**（支持 VS2010+ 等老旧工业宿主按需加载）；
-- 在 **C、C++、TypeScript/Node.js、C#（.NET）、Python（纯标准库 `ctypes`）** 五种宿主语言上提供严格对称的 `RuntimeHost` 面向对象接口。
+- C 提供函数接口，C++、TypeScript/Node.js、Python 和 C# 提供 `RuntimeHost` 封装。C# 当前使用 Windows 的 DLL 加载接口。
 
-### 6. 完全自包含、零外部仓库依赖
+### 6. 原生依赖随仓库提供
 - `3rdparty/` 内置 `asio`、`websocketpp`、`rapidjson`、`nanotime` 和通用工具头文件，克隆即编。
 
 ---
 
 ## 协议架构与多端能力矩阵
 
-### 32 字节 Envelope v1 包头与内部控制任务
+### 48 字节 Envelope v1 包头与内部控制任务
 
 | 偏移 | 字节 | 字段 | 类型 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -85,12 +88,14 @@
 | `6` | `2` | `ctrl` | `uint16` | `0x0001=Open`、`0x0002=End`、`0x0004=Error`、`0x0008=Sync`、`0x0010=ExpectReply` |
 | `8` | `8` | `id` | `uint64` | 任务/流/事件唯一标识（客户端奇数、宿主偶数） |
 | `16` | `8` | `seq` | `uint64` | 流/事件帧序号（普通请求为 `0`，回复原样带回） |
-| `24` | `4` | `flag` | `uint32` | 业务标识（`0..0xFFFEFFFF` 归属业务层；`0xFFFF0000+` 内部保留） |
-| `28` | `4` | `payloadLen` | `uint32` | 紧随包头的不透明业务载荷字节数 |
+| `24` | `8` | `causalityId` | `uint64` | 运行时自动管理的调用链标识 |
+| `32` | `8` | `reserved` | `uint64` | 预留，运行时发送时置零 |
+| `40` | `4` | `flag` | `uint32` | 业务标识（`0..0xFFFEFFFF` 归属业务层；`0xFFFF0000+` 内部保留） |
+| `44` | `4` | `payloadLen` | `uint32` | 紧随包头的不透明业务载荷字节数 |
 
-**升级时请同时更新 Host、Client、原生扩展和 `@rapidlink/envelope`。** 当前 V1 已重排 `Event`、`Cancel` 和三个控制位，包头长度与版本号保持不变。握手无法区分重排前后的编码，混用时可能把单向事件当作取消帧。
+**请同时更新 Host、Client、原生扩展和 `@rapidlink/envelope`，并重新编译使用 C 头文件的程序。** V1 仅支持 48 字节包头。包头后紧跟载荷，进程内 `envelope_t` 的 `payload` 指针不在线上传输。
 
-建立连接时，Host 和 Client 各自按本地最高 Envelope 版本发送初始化包。低版本端忽略更高版本的首包，等待对端补发。高版本端成功解码较低版本的初始化包后，按该版本重新编码并补发自己的初始化包。同版本无需补发。后续任务、回复和共享内存升级使用各连接协商出的版本。当前仅实现 V1，新增版本时需要保留拟支持的低版本编解码器。
+建立连接时双方使用 Envelope V1 编解码初始化包。握手、任务、回复和共享内存传输使用同一包头。
 
 `InitHost` 和 `InitClient` 在握手 JSON 中声明 `"syncFlag": true`。双方都声明支持时，同步请求、流帧和事件使用 `ExpectReply | Sync`，异步回执请求只用 `ExpectReply`。回复和取消不带 `Sync`。双方使用相同的消息编号和控制位时，任一端未声明 `syncFlag` 都会保留原有的重入行为。
 
@@ -100,9 +105,9 @@
 
 | 角色 | 运行环境 / 语言 | 发现方式 | 数据传输通道 | 同步阻塞等待 |
 | :--- | :--- | :--- | :--- | :--- |
-| **Host** | C / C++ / C# / Python / Node.js (`@rapidlink/host`) | OS 文件锁宿主表 + 同端口 HTTP | WebSocket + Fast Track 共享内存 | 支持（`runtime_sync_*`） |
-| **Host** | Emscripten WASM Worker（`@rapidlink/host/wasm`） | 主线程虚拟宿主表（`100001+`） | `SharedArrayBuffer` 多槽（自动降级 `postMessage`） | 宿主侧非阻塞轮询 |
-| **Client** | Node.js & Electron（`@rapidlink/client`，内置 C++17 N-API 原生内核） | OS 文件锁宿主表（零网络探测）+ WASM 本地合并 | Fast Track 共享内存（自动回退 WS）+ WASM SAB | 支持（`sendSync` / `sendRequestSync`） |
+| **Host** | C / C++ / C#（Windows） / Python / Node.js (`@rapidlink/host`) | OS 文件锁宿主表 + 同端口 HTTP | WebSocket + Fast Track 共享内存 | 支持（`runtime_sync_*`） |
+| **Host** | Emscripten WASM Worker（`@rapidlink/host/wasm`） | 主线程虚拟宿主表（`100001+`） | `SharedArrayBuffer` 多槽或应用接入的 `postMessage` 通道 | 宿主侧非阻塞轮询 |
+| **Client** | Node.js & Electron（`@rapidlink/client`，内置 C++17 N-API 原生内核） | OS 文件锁宿主表（零网络探测）+ WASM 本地合并 | Fast Track 共享内存（升级失败回退 WS）+ WASM SAB | 支持（`sendSync` / `sendRequestSync`） |
 | **Client** | 现代浏览器 / Web Worker（`@rapidlink/client` `browser`） | 从 `12500..12529` 的 HTTP 入口获取宿主表（可含更高端口）+ WASM 本地合并 | WebSocket + 同端口 HTTP 长轮询 + WASM SAB | 支持（原生宿主走 HTTP 长轮询 `sendSync`；Worker 内支持 SAB `sendSync`） |
 
 ---
@@ -140,8 +145,8 @@ rapidlink/
 ├── LICENSE                          # Apache-2.0 许可证
 ├── 3rdparty/                        # 仓库内置头文件依赖（asio, websocketpp, rapidjson, nanotime, utils）
 ├── common/                          # Host 与原生 Client 共用的内部 C++ 头文件（布局、宿主发现、协议字段）
-├── envelope/                        # 32 字节定长二进制信封编解码库（C ABI + TypeScript，见 envelope/README.md）
-├── host/                            # 宿主服务端运行时（C ABI v2 / C++ / C# / Python / Node N-API / WASM Worker，见 host/README.md）
+├── envelope/                        # 48 字节定长二进制信封编解码库（C ABI + TypeScript，见 envelope/README.md）
+├── host/                            # 宿主服务端运行时（C ABI v1 / C++ / C# / Python / Node N-API / WASM Worker，见 host/README.md）
 └── client/                          # 客户端运行时（Node N-API C++17 原生加速内核 + TypeScript Node / Browser / WASM SDK，见 client/README.md）
 ```
 
@@ -172,18 +177,20 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DRAPIDLINK_BUILD_HOST_NODE=ON -D
 cmake --build build --parallel
 ```
 
+`prebuilds/*.node` 是 npm 打包所需的本机编译产物，Git 不跟踪它们。首次检出后请先编译当前平台的两个扩展。发布多平台包时，按目标系统和架构收集同一份源码构建的扩展，再运行各包的 `npm run test:pack`。旧的本地产物不会随 Git 分支切换自动更新。
+
+顶层 CTest 的 `rapidlink.transport` 使用真实的本机共享内存，覆盖 WebSocket 批处理顺序、同槽多帧重入、版本错误和停读后连续 4,096 帧的有序交付。Windows 等多配置生成器请为构建命令追加 `--config Release`，为 CTest 追加 `-C Release`。
+
 ### 2. TypeScript 包构建与端到端测试
 
-```bash
-# 1. @rapidlink/envelope
-npm --prefix envelope/typescript install
-npm --prefix envelope/typescript test
+Client 从 npm 安装 `@rapidlink/envelope`，当前锁定 1.1.0。CI 还会构建本地 Envelope，运行 `node --test tests/envelope-interop.mjs` 比较两份实现的线格式与双向解码结果。
 
-# 2. @rapidlink/host（如需重建当前平台原生扩展，可执行对应 native:* 脚本，如 npm --prefix host/typescript run native:macos:arm64）
-npm --prefix host/typescript install
+```bash
+# 1. @rapidlink/host（如需重建当前平台原生扩展，可执行对应 native:* 脚本，如 npm --prefix host/typescript run native:macos:arm64）
+npm --prefix host/typescript ci
 npm --prefix host/typescript test
 
-# 3. @rapidlink/client（如需重建当前平台原生扩展，可执行对应 native:* 脚本，如 npm --prefix client/typescript run native:macos:arm64）
-npm --prefix client/typescript install
-npm --prefix client/typescript test
+# 2. @rapidlink/client（如需重建当前平台原生扩展，可执行对应 native:* 脚本，如 npm --prefix client/typescript run native:macos:arm64）
+npm --prefix client/typescript ci
+npm --prefix client/typescript run test:integration
 ```

@@ -2,7 +2,15 @@
 
 `@rapidlink/host`（v1.0.0）将 RapidLink C++ `host/` 封装为 Node-API 原生扩展（`runtime_node`）与严格类型化的 TypeScript 接口，并通过 `@rapidlink/host/wasm` 子路径提供零 Node 依赖的 WebAssembly Host Worker `SharedArrayBuffer` 引导器。
 
-**升级提示**　请同步更新 Host、Client、原生扩展和 `@rapidlink/envelope`。V1 握手无法区分重排前后的事件、取消和控制位编码。
+**升级提示**　请同步更新 Host、Client、原生扩展和 `@rapidlink/envelope`。V1 统一使用 48 字节包头。
+
+## 业务消息
+
+`IRuntimeEnvelope` 只交付 `type`、`ctrl`、`id`、`seq`、`flag` 和 `payload`。事件订阅快照还包含 `clientId`。从 `runtimeHost.envelopeVersion()` 或 `runtimeHost.clientInfo(clientId)?.envelopeProtoVersion` 查询协议版本。用 `RuntimeEnvelopeCtrl.ExpectReply` 判断是否需要回复，用 `runtimeHost.isInSyncWait()` 判断本次反调是否必须在返回前完成。运行时负责传递同步标志和调用链。
+
+只有打开流时（`type: RuntimeStreamType.Open`）可以省略 `taskId`。后续数据帧和结束帧都使用已有的流 ID。`onTaskId` 仅用于 `taskAsync`，收到 ID 后可以调用 `cancel`。
+
+`onEvent` 按位检查 `ctrl`。含 `RuntimeEnvelopeCtrl.Open` 时登记或更新订阅，含 `RuntimeEnvelopeCtrl.End` 时退订或通知断连，其余为触发。若含 `ExpectReply`，用收到的 `id` 和 `seq` 回复。客户端触发或退订时，省略 `flag` 或传入 `0` 会沿用同一连接上对应订阅的值。非零值只对当前帧生效。
 
 ## 能力概览
 
@@ -14,11 +22,17 @@
 - **WASM Worker 宿主引导器（`@rapidlink/host/wasm`）**：
   - 纯 JS/TS 零 Node 原生依赖导出 `WASM_HOST_SAB_PROTOCOL` 与 `buildWasmHostWorkerScript(options)`，在 Worker 线程内桥接 Emscripten WASM 模块与 `SharedArrayBuffer` 多槽协议，并通过 `host-meta` 消息将 Worker 内更新的 `hostType` 与 `metadata` 实时同步回主线程虚拟宿主注册表。
 
+## 宿主实例与销毁
+
+同一 Node.js 环境中的多个 `RuntimeHost` 共享原生服务。第一个成功调用 `init()` 的实例拥有该服务，其他实例可以注册监听，调用 `init()` 会返回 `false`。所有者调用 `destroy()` 将结束会话并清空本轮全部监听，其他实例调用 `destroy()` 只移除自己的监听。服务结束后可以更换所有者。
+
+使用 WASM Worker 的 `isSab: false` 选项时，应用还需向客户端的 `registerLocalHost` 提供 `createChannel`，负责对接 Worker 的 `postMessage` 消息。
+
 ## 调用顺序
 
 `taskAsync`、`streamAsync` 和 `eventAsync` 在正常调度时可并发发送，允许逆序回复。同步等待、业务处理器或完成回调内提交的独立请求会在恢复正常调度后发送。`Promise.all` 仍按输入顺序返回结果。如果后一项依赖前一项完成，请逐项 `await`。
 
-`taskSync`、`streamSync` 和 `eventSync` 自动标记同步等待，按嵌套顺序返回。双方支持时，等待中收到的独立异步请求会在恢复正常调度后派发。异步回复先匹配，完成回调也在正常调度时执行。同步反调需要在当前回调内直接回复。使用相同线格式但未声明 `syncFlag` 的对端沿用原有重入规则。调用方无需设置或复制 `Sync`。
+`taskSync`、`streamSync` 和 `eventSync` 自动标记同步等待，按嵌套顺序返回。双方支持时，等待中收到的独立异步请求会在恢复正常调度后派发。异步回复先匹配，完成回调也在正常调度时执行。同步反调需要在当前回调内直接回复。SDK 自动传递调用链标识。同步等待期间，其他调用链的同步请求在进入监听器前收到 `Busy` 错误回复。调用方无需设置或复制 `Sync`。
 
 宿主本地最多同时等待 64 层同步调用。第 65 层调用 `taskSync`、`streamSync` 或 `eventSync` 时会在发送前返回 `null`。已有调用可逐层返回，退栈后能继续使用同一连接。
 
@@ -53,12 +67,12 @@ runtimeHost.init({
 ## 构建与测试
 
 ```bash
-npm install
+npm ci
 npm run native:macos:arm64
 npm test
 npm run test:pack
 ```
 
-请按平台选择对应的 `native:*` 脚本。Windows x64 使用 `npm run native:win:x64`，需要与 Node 版本匹配的头文件及 `x64/node.lib`。运行时首次加载会校验 ABI 2 和 Envelope 1，版本不符时需要重新构建对应的原生扩展。
+请按平台选择对应的 `native:*` 脚本。Windows x64 使用 `npm run native:win:x64`，需要与 Node 版本匹配的头文件及 `x64/node.lib`。运行时首次加载会校验 ABI 1 和 Envelope 1，版本不符时需要重新构建对应的原生扩展。
 
 `test:pack` 会生成 npm 压缩包，在仓库外离线安装，分别运行 NodeNext 和 Bundler 类型检查，并使用已安装的包执行通信测试。发布前会自动执行这项检查。测试只加载当前进程架构的扩展，发布多平台包时应在各目标平台分别验证。

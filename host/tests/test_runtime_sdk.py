@@ -1,4 +1,4 @@
-"""标准库端到端集成测试：宿主端口选择、WebSocket/HTTP 同端口服务、本地文件锁宿主表及 Python ctypes RuntimeHost ABI v2。"""
+"""标准库端到端集成测试：宿主端口选择、WebSocket/HTTP 同端口服务、本地文件锁宿主表及 Python ctypes RuntimeHost ABI v1。"""
 import base64
 import faulthandler
 import gc
@@ -31,7 +31,8 @@ FLAG_QUERY_HOST_INFO = 0xFFFF0003
 FLAG_CREATE_FAST_CHANNEL = 0xFFFF0005
 INIT_CLIENT_PAYLOAD = json.dumps({"protocol": "rapidlink", "version": 1}, separators=(",", ":")).encode("utf-8")
 EMPTY_JSON_PAYLOAD = b"{}"
-WIRE_HEADER = struct.Struct("<IHHQQII")
+WIRE_SYNC = 0x0008
+WIRE_HEADER = struct.Struct("<IHHQQQQII")
 
 faulthandler.enable()
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
@@ -64,17 +65,17 @@ def tearDownModule():
     shutil.rmtree(_TEST_RUNTIME_DIR, ignore_errors=True)
 
 
-def pack_wire(msg_type, msg_id, flag=0, payload=b"", ctrl=0, seq=0, version=ENVELOPE_VERSION):
-    """按 32 字节小端 Envelope v1 线格式打包测试帧。"""
+def pack_wire(msg_type, msg_id, flag=0, payload=b"", ctrl=0, seq=0, version=ENVELOPE_VERSION, causality_id=0):
+    """按 48 字节小端 Envelope v1 线格式打包测试帧。"""
     payload = bytes(payload)
-    return WIRE_HEADER.pack(version, msg_type, ctrl, msg_id, seq, flag, len(payload)) + payload
+    return WIRE_HEADER.pack(version, msg_type, ctrl, msg_id, seq, causality_id, 0, flag, len(payload)) + payload
 
 
 def unpack_wire(frame):
-    """按 32 字节小端 Envelope v1 线格式解包测试帧。"""
+    """按 48 字节小端 Envelope v1 线格式解包测试帧。"""
     if len(frame) < WIRE_HEADER.size:
         raise AssertionError(f"Frame too short: {len(frame)}")
-    version, msg_type, ctrl, msg_id, seq, flag, length = WIRE_HEADER.unpack_from(frame, 0)
+    version, msg_type, ctrl, msg_id, seq, causality_id, reserved, flag, length = WIRE_HEADER.unpack_from(frame, 0)
     if length != len(frame) - WIRE_HEADER.size:
         raise AssertionError(f"Payload length mismatch: {length} != {len(frame) - WIRE_HEADER.size}")
     return {
@@ -83,6 +84,8 @@ def unpack_wire(frame):
         "ctrl": ctrl,
         "id": msg_id,
         "seq": seq,
+        "causality_id": causality_id,
+        "reserved": reserved,
         "flag": flag,
         "payload": frame[WIRE_HEADER.size:],
     }
@@ -126,7 +129,7 @@ def local_http_request(port, method, req_path, headers=None, body=None):
 
 
 class Peer:
-    """基于标准库 socket 的最小 WebSocket 客户端桩，模拟 core 标准 JSON 控制握手与 32 字节信封收发。"""
+    """基于标准库 socket 的最小 WebSocket 客户端桩，模拟 core 标准 JSON 控制握手与 48 字节信封收发。"""
 
     def __init__(self, port, expected_host_type=None, init_payload=None, offer_version=None):
         self.port = port
@@ -224,8 +227,8 @@ class Peer:
 class EnvelopeConstantsTests(unittest.TestCase):
     def test_v1_wire_values(self):
         self.assertEqual((MESSAGE_EVENT, MESSAGE_CANCEL), (4, 5))
-        self.assertEqual((EnvelopeCtrl.ERROR, EnvelopeCtrl.SYNC, EnvelopeCtrl.EXPECT_REPLY),
-                         (0x0004, 0x0008, 0x0010))
+        self.assertEqual((EnvelopeCtrl.ERROR, EnvelopeCtrl.EXPECT_REPLY), (0x0004, 0x0010))
+        self.assertFalse(hasattr(EnvelopeCtrl, "SYNC"))
 
 
 class RuntimeHostTests(unittest.TestCase):
@@ -236,7 +239,7 @@ class RuntimeHostTests(unittest.TestCase):
         self.assertIsInstance(self.host, RuntimeHost)
         self.assertEqual(self.host.abi_version(), ABI_VERSION)
         self.assertEqual(self.host.envelope_version(), ENVELOPE_VERSION)
-        self.assertEqual(envelope_header_size(), 32)
+        self.assertEqual(envelope_header_size(), 48)
         self.assertIsNone(self.host.host_info())
         self.assertEqual(self.host.on(RuntimeCallbacks()), 0)
         self.assertEqual(self.host.on_task(None), 0)
@@ -306,6 +309,18 @@ class RuntimeHostTests(unittest.TestCase):
 
     def tearDown(self):
         self._cleanup()
+
+    def test_idle_wrapper_cannot_destroy_another_host(self):
+        port = self.host.host_info().host_port
+        with runtime_host_open(LIBRARY) as other:
+            listener = other.on_open(lambda cid: None)
+            self.assertGreater(listener, 0)
+            self.assertFalse(other.init_external())
+            other.destroy()
+            self.assertFalse(other.off(listener))
+            self.assertEqual(self.host.host_info().host_port, port)
+        self.assertEqual(self.host.host_info().host_port, port)
+        self.assertTrue(self.host.off(self.listener_id))
 
     def _handle_task(self, client_id, envelope):
         self.tasks.append((client_id, envelope))
@@ -532,7 +547,7 @@ class RuntimeHostTests(unittest.TestCase):
         raw_payload = bytes(range(128)) + b"\x00ok\xff"
         valid_req = pack_wire(MESSAGE_REQUEST, 11, flag=0xFEDCBA98, payload=raw_payload, ctrl=int(EnvelopeCtrl.EXPECT_REPLY))
         bad_len = bytearray(valid_req)
-        bad_len[28:32] = struct.pack("<I", 1)
+        bad_len[44:48] = struct.pack("<I", 1)
         bad_ver = pack_wire(MESSAGE_REQUEST, 11, flag=0xFEDCBA98, payload=raw_payload, version=ENVELOPE_VERSION + 1)
         for malformed in (valid_req[:16], valid_req + b"x", bytes(bad_len), bad_ver):
             peer.send(malformed)
@@ -752,7 +767,7 @@ class RuntimeHostTests(unittest.TestCase):
     def test_sync_depth_limit_and_recovery(self):
         """第 65 层在发包前失败，前 64 层仍能正常逐层回复和退栈。"""
         peer, cid = self.connect_peer(b'{"protocol":"rapidlink","version":1,"syncFlag":true}')
-        sync = EnvelopeCtrl.EXPECT_REPLY | EnvelopeCtrl.SYNC
+        sync = EnvelopeCtrl.EXPECT_REPLY | WIRE_SYNC
         limit = 64
         refused = []
 
@@ -769,16 +784,23 @@ class RuntimeHostTests(unittest.TestCase):
             for depth in range(limit):
                 request = unpack_wire(peer.receive())
                 self.assertEqual(request["type"], MESSAGE_REQUEST)
+                if not depth:
+                    chain = request["causality_id"]
+                    self.assertNotEqual(chain, 0)
+                self.assertEqual(request["causality_id"], chain)
+                self.assertEqual(request["reserved"], 0)
                 reverse_id = 2 * depth + 1
                 stack.append((request["id"], reverse_id))
-                peer.send(pack_wire(MESSAGE_REQUEST, reverse_id, ctrl=sync))
+                peer.send(pack_wire(MESSAGE_REQUEST, reverse_id, ctrl=sync, causality_id=chain))
             for task_id, reverse_id in reversed(stack):
                 reply = unpack_wire(peer.receive())
                 self.assertEqual((reply["type"], reply["id"], reply["payload"]),
                                  (MESSAGE_RESPONSE, reverse_id, b"limit"))
-                peer.send(pack_wire(MESSAGE_RESPONSE, task_id, payload=reply["payload"]))
+                self.assertEqual(reply["causality_id"], chain)
+                peer.send(pack_wire(MESSAGE_RESPONSE, task_id, payload=reply["payload"], causality_id=chain))
             followup = unpack_wire(peer.receive())
-            peer.send(pack_wire(MESSAGE_RESPONSE, followup["id"], payload=b"ok"))
+            self.assertNotIn(followup["causality_id"], [0, chain])
+            peer.send(pack_wire(MESSAGE_RESPONSE, followup["id"], payload=b"ok", causality_id=followup["causality_id"]))
 
         def invoke():
             result = self.host.task_sync(TaskOptions(cid, 9100))
@@ -795,7 +817,7 @@ class RuntimeHostTests(unittest.TestCase):
         legacy, old_id = self.connect_peer()
         self.assertIs(peer.sync_flag, True)
         expect = EnvelopeCtrl.EXPECT_REPLY
-        sync = expect | EnvelopeCtrl.SYNC
+        sync = expect | WIRE_SYNC
         trace = []
 
         def handle(client, env):
@@ -808,14 +830,22 @@ class RuntimeHostTests(unittest.TestCase):
         def respond():
             outer = unpack_wire(peer.receive())
             self.assertEqual(outer["ctrl"], sync)
-            peer.send(pack_wire(MESSAGE_REQUEST, 101, ctrl=expect, payload=b"later"))
+            chain = outer["causality_id"]
+            self.assertNotEqual(chain, 0)
+            # 相同连接和任务键，独立同步链必须在执行前被拒绝，不能吃掉真正的回调。
+            for other in (chain ^ (1 << 63), 0):
+                peer.send(pack_wire(MESSAGE_REQUEST, 107, ctrl=sync, causality_id=other))
+                busy = unpack_wire(peer.receive())
+                self.assertEqual((busy["type"], busy["ctrl"], busy["id"], busy["causality_id"], busy["payload"]),
+                                 (MESSAGE_RESPONSE, EnvelopeCtrl.ERROR, 107, other, b"Busy"))
+            peer.send(pack_wire(MESSAGE_REQUEST, 101, ctrl=expect, payload=b"later", causality_id=0xfedcba9876543210))
             peer.send(pack_wire(MESSAGE_REQUEST, 103, ctrl=expect))
             peer.send(pack_wire(MESSAGE_CANCEL, 103))
             peer.send(pack_wire(MESSAGE_REQUEST, 105))
-            peer.send(pack_wire(MESSAGE_REQUEST, 107, ctrl=sync))
+            peer.send(pack_wire(MESSAGE_REQUEST, 107, ctrl=sync, causality_id=chain))
             reverse = unpack_wire(peer.receive())
-            self.assertEqual((reverse["id"], reverse["ctrl"]), (107, 0))
-            peer.send(pack_wire(MESSAGE_RESPONSE, outer["id"]))
+            self.assertEqual((reverse["id"], reverse["ctrl"], reverse["causality_id"]), (107, 0, chain))
+            peer.send(pack_wire(MESSAGE_RESPONSE, outer["id"], causality_id=chain))
 
             old = unpack_wire(legacy.receive())
             self.assertEqual(old["ctrl"], expect)
@@ -832,7 +862,46 @@ class RuntimeHostTests(unittest.TestCase):
         self.assertTrue(self.poll_until(lambda: len(trace) == 4))
         self.assertEqual(trace[-1], (101, expect, False))
         later = unpack_wire(peer.receive())
-        self.assertEqual((later["id"], later["payload"]), (101, b"later"))
+        self.assertEqual((later["id"], later["payload"], later["causality_id"]), (101, b"later", 0xfedcba9876543210))
+
+    def test_sync_chain_returns_through_another_client(self):
+        """等待 X 时，同链 Y 可以同步步进，异链、单向帧及错误连接的回复不能借此进入。"""
+        hello = b'{"protocol":"rapidlink","version":1,"syncFlag":true}'
+        x, xid = self.connect_peer(hello)
+        y, yid = self.connect_peer(hello)
+        sync = WIRE_SYNC | EnvelopeCtrl.EXPECT_REPLY
+        trace = []
+
+        def stream(cid, env):
+            trace.append((cid, env.id, env.seq, self.host.is_in_sync_wait()))
+            if env.ctrl & EnvelopeCtrl.EXPECT_REPLY:
+                self.host.reply(ReplyOptions(cid, env.id, b"step", env.seq))
+
+        self.host.on_stream(stream)
+
+        def respond():
+            root = unpack_wire(x.receive())
+            chain = root["causality_id"]
+            self.assertNotEqual(chain, 0)
+            # Y 不能替 X 结束等待。无关流的单向 OPEN 即便带相同 CID，也要延期。
+            y.send(pack_wire(MESSAGE_RESPONSE, root["id"], payload=b"wrong", causality_id=chain))
+            for stream_id in (201, 203):
+                y.send(pack_wire(MESSAGE_STREAM, stream_id, ctrl=EnvelopeCtrl.OPEN, seq=1, causality_id=chain))
+            y.send(pack_wire(MESSAGE_STREAM, 201, ctrl=sync, seq=3, causality_id=chain ^ 1))
+            busy = unpack_wire(y.receive())
+            self.assertEqual((busy["ctrl"], busy["payload"], busy["causality_id"]),
+                             (EnvelopeCtrl.ERROR, b"Busy", chain ^ 1))
+            y.send(pack_wire(MESSAGE_STREAM, 203, ctrl=sync, seq=3, causality_id=chain))
+            step = unpack_wire(y.receive())
+            self.assertEqual((step["type"], step["id"], step["seq"], step["payload"], step["causality_id"]),
+                             (MESSAGE_RESPONSE, 203, 3, b"step", chain))
+            x.send(pack_wire(MESSAGE_RESPONSE, root["id"], payload=b"ok", causality_id=chain))
+
+        reply = self.run_sync_exchange(respond, lambda: self.host.task_sync(TaskOptions(xid, 9100)))
+        self.assertEqual(reply.payload, b"ok")
+        self.assertEqual(trace, [(yid, 203, 1, True), (yid, 203, 3, True)])
+        self.assertTrue(self.poll_until(lambda: len(trace) == 3))
+        self.assertEqual(trace[-1], (yid, 201, 1, False))
 
     def test_sync_flag_send_modes(self):
         """入口自动决定 ctrl，流和事件的同步步骤也带 Sync。"""
@@ -849,7 +918,7 @@ class RuntimeHostTests(unittest.TestCase):
             for kind, extra in [(MESSAGE_STREAM, EnvelopeCtrl.OPEN), (MESSAGE_EVENT, 0)]:
                 msg = unpack_wire(peer.receive())
                 self.assertEqual(msg["type"], kind)
-                self.assertEqual(msg["ctrl"], extra | EnvelopeCtrl.EXPECT_REPLY | EnvelopeCtrl.SYNC)
+                self.assertEqual(msg["ctrl"], extra | EnvelopeCtrl.EXPECT_REPLY | WIRE_SYNC)
                 peer.send(pack_wire(MESSAGE_RESPONSE, msg["id"], seq=msg["seq"]))
 
         def invoke():
@@ -1939,7 +2008,7 @@ class RuntimeHostTests(unittest.TestCase):
         self.assertEqual(first_wire["payload"], b"first")
 
         # 超 64 MiB 单帧在发送端被前置拒绝，且不影响存活连接
-        oversized = bytes(64 * 1024 * 1024 - 31)
+        oversized = bytes(64 * 1024 * 1024 - 47)
         self.assertEqual(self.host.task(TaskOptions(client_id=cid_a, flag=7101, payload=oversized)), 0)
 
         # 主动断开 peer_a，挂起异步请求结算为 None，peer_b 仍可正常通信
@@ -2294,7 +2363,7 @@ class RuntimeHostTests(unittest.TestCase):
         peer, cid = self.connect_peer()
         peer_alive, cid_alive = self.connect_peer()
 
-        # 1. 回复 64 MiB 载荷（加 32B 头超整帧上限）失败后，仍可改发小型 reply_error
+        # 1. 回复 64 MiB 载荷（加 48B 头超整帧上限）失败后，仍可改发小型 reply_error
         oversized_outcomes = []
 
         def oversized_hook(client_id, env):

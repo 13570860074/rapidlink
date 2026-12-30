@@ -22,3 +22,7 @@ endif()
 if(RAPIDLINK_BUILD_CLIENT_NODE AND NOT EMSCRIPTEN)
     add_subdirectory(client)
 endif()
+
+if(BUILD_TESTING AND RAPIDLINK_BUILD_HOST AND NOT EMSCRIPTEN)
+    add_subdirectory(tests)
+endif()

@@ -2,28 +2,6 @@
 #define RAPIDLINK_RUNTIME_SDK_H
 
 #include <stdint.h>
-#include "envelope.h"
-
-#ifndef RAPIDLINK_RUNTIME_ENVELOPE_COMPAT_DEFINED
-#define RAPIDLINK_RUNTIME_ENVELOPE_COMPAT_DEFINED
-typedef envelope_bool_t runtime_envelope_bool_t;
-typedef message_type_t runtime_message_type_t;
-typedef envelope_ctrl_t runtime_envelope_ctrl_t;
-typedef envelope_t runtime_envelope_t;
-#define RUNTIME_ENVELOPE_FALSE ENVELOPE_FALSE
-#define RUNTIME_ENVELOPE_TRUE ENVELOPE_TRUE
-#define RUNTIME_MESSAGE_REQUEST ENVELOPE_MESSAGE_REQUEST
-#define RUNTIME_MESSAGE_RESPONSE ENVELOPE_MESSAGE_RESPONSE
-#define RUNTIME_MESSAGE_STREAM ENVELOPE_MESSAGE_STREAM
-#define RUNTIME_MESSAGE_EVENT ENVELOPE_MESSAGE_EVENT
-#define RUNTIME_MESSAGE_CANCEL ENVELOPE_MESSAGE_CANCEL
-#define RUNTIME_CTRL_NONE ENVELOPE_CTRL_NONE
-#define RUNTIME_CTRL_OPEN ENVELOPE_CTRL_OPEN
-#define RUNTIME_CTRL_END ENVELOPE_CTRL_END
-#define RUNTIME_CTRL_ERROR ENVELOPE_CTRL_ERROR
-#define RUNTIME_CTRL_SYNC ENVELOPE_CTRL_SYNC
-#define RUNTIME_CTRL_EXPECT_REPLY ENVELOPE_CTRL_EXPECT_REPLY
-#endif
 
 /*
  * RapidLink Host 纯 C ABI 公开接口头文件。
@@ -49,7 +27,7 @@ typedef envelope_t runtime_envelope_t;
 #endif
 
 /** 当前 ABI 版本 */
-#define RUNTIME_SDK_ABI_VERSION 2U
+#define RUNTIME_SDK_ABI_VERSION 1U
 
 #ifdef __cplusplus
 extern "C"
@@ -62,6 +40,28 @@ extern "C"
     {
         RUNTIME_SDK_FALSE = 0,
         RUNTIME_SDK_TRUE = 1
+    };
+
+    /** SDK 业务消息类型。 */
+    typedef uint16_t runtime_message_type_t;
+    enum
+    {
+        RUNTIME_MESSAGE_REQUEST = 1,
+        RUNTIME_MESSAGE_RESPONSE = 2,
+        RUNTIME_MESSAGE_STREAM = 3,
+        RUNTIME_MESSAGE_EVENT = 4,
+        RUNTIME_MESSAGE_CANCEL = 5
+    };
+
+    /** 业务可见的控制位，运行时自行管理同步等待。 */
+    typedef uint16_t runtime_envelope_ctrl_t;
+    enum
+    {
+        RUNTIME_CTRL_NONE = 0,
+        RUNTIME_CTRL_OPEN = 0x0001,
+        RUNTIME_CTRL_END = 0x0002,
+        RUNTIME_CTRL_ERROR = 0x0004,
+        RUNTIME_CTRL_EXPECT_REPLY = 0x0010
     };
 
     /** 流消息类型 */
@@ -80,6 +80,28 @@ extern "C"
     typedef void(RUNTIME_SDK_CALL *runtime_wakeup_callback_t)(void *userData);
 
 #pragma pack(push, 8)
+
+    /**
+     * 业务消息。回调参数及其载荷仅在本次回调内有效，延迟回复请保存 clientId、id、seq。
+     * runtime_sync_* 返回的消息及载荷由调用方持有，用 runtime_free 一次释放。
+     */
+    typedef struct runtime_envelope
+    {
+        /** 业务消息类别，使用 RUNTIME_MESSAGE_* 常量区分。 */
+        runtime_message_type_t type;
+        /** 可组合的业务控制位。收到 RUNTIME_CTRL_EXPECT_REPLY 时须按原 id 和 seq 回复。 */
+        runtime_envelope_ctrl_t ctrl;
+        /** 任务、流或事件订阅 ID */
+        uint64_t id;
+        /** 回复时带回原值，取消时 0 表示整条任务或流 */
+        uint64_t seq;
+        /** 由业务双方约定的功能或事件标志。 */
+        uint32_t flag;
+        /** payload 的有效字节数，包含数据中的零字节。 */
+        uint32_t payloadLen;
+        /** 业务载荷指针，长度为 0 时可为 NULL。生命周期与所属消息一致。 */
+        const uint8_t *payload;
+    } runtime_envelope_t;
 
     /** 运行时初始化配置 */
     typedef struct runtime_init_options
@@ -202,8 +224,6 @@ extern "C"
     {
         /** 订阅所属客户端 id */
         uint32_t clientId;
-        /** Envelope 协议版本 */
-        uint32_t version;
         /** 消息大类 */
         runtime_message_type_t type;
         /** 正交控制位图 */
@@ -229,7 +249,7 @@ extern "C"
     /** 异步事件回复回调（取消、断开或销毁时 envelope 为 NULL） */
     typedef void(RUNTIME_SDK_CALL *runtime_event_callback_t)(void *userData, uint32_t clientId, const runtime_envelope_t *envelope);
 
-    /** 监听回调表 */
+    /** 监听回调表。先整体清零，再填写 size 和需要的回调。一次注册的全部回调共用一个监听 ID。 */
     typedef struct runtime_callbacks
     {
         /** 结构体大小，固定填 sizeof(runtime_callbacks_t) */
@@ -250,7 +270,7 @@ extern "C"
         /** 收到客户端发来的流消息 */
         void(RUNTIME_SDK_CALL *onStream)(void *userData, uint32_t clientId, const runtime_envelope_t *envelope);
 
-        /** 收到客户端事件订阅/退订/断连事件（ctrl=OPEN 为订阅，ctrl=END 为退订或断连） */
+        /** 收到事件。按位检查 ctrl，OPEN 表示订阅或更新，END 表示退订或断连，其余为触发。 */
         void(RUNTIME_SDK_CALL *onEvent)(void *userData, uint32_t clientId, const runtime_envelope_t *envelope);
 
         /** 收到客户端取消任务或流的通知 */
@@ -272,10 +292,10 @@ extern "C"
     /** 获取通信协议版本号 */
     RUNTIME_SDK_EXPORT uint32_t RUNTIME_SDK_CALL runtime_envelope_version(void);
 
-    /** 启动运行时服务（接入平台原生主循环：Windows HWND_MESSAGE / macOS GCD；options 可为 NULL） */
+    /** 启动运行时服务（接入平台原生主循环：Windows HWND_MESSAGE / macOS CFRunLoop；options 可为 NULL） */
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_init(const runtime_init_options_t *options);
 
-    /** 以【外部主循环托管模式】启动运行时服务（options 与 onWakeup 均可为 NULL，由宿主主线程调用 runtime_poll() 排空） */
+    /** 由外部主循环托管。onWakeup 可在后台线程触发，只负责通知初始化线程执行 runtime_poll。options 和 onWakeup 均可为 NULL。 */
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_init_external(const runtime_init_options_t *options, runtime_wakeup_callback_t onWakeup, void *userData);
 
     /**
@@ -284,7 +304,7 @@ extern "C"
      */
     RUNTIME_SDK_EXPORT void RUNTIME_SDK_CALL runtime_destroy(void);
 
-    /** 【外部托管模式】在主线程非阻塞排空一次就绪的连接/断开/入站消息；有活动返回 TRUE */
+    /** 在初始化线程非阻塞处理一轮就绪工作。有活动时返回 TRUE，外部主循环可继续调用直至空闲。 */
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_poll(void);
 
     /** 查询主线程是否处于 runtime_sync_* 同步等待中。等待期间匹配异步回复，恢复正常调度后派发回调。 */
@@ -313,7 +333,7 @@ extern "C"
 
     /**
      * 任务、流和事件共用以下调用规则。
-     * runtime_sync_* 按同步调用栈嵌套返回，只有当前连接可反向发起业务。
+     * runtime_sync_* 按同步调用栈嵌套返回，同一调用链可跨连接同步反调。
      * 同步等待时收到的反向请求须在处理器返回前回复或取消，否则自动返回错误。
      * runtime_async_* 在同步等待和业务回调中先登记，恢复正常调度后发送并派发完成回调。
      * 提交失败不保留回调。延期发送失败时回调收到 NULL，无专属回调则通知 onCancel。
@@ -358,7 +378,7 @@ extern "C"
     /** 回复客户端的任务、流或事件消息 */
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_reply(const runtime_reply_options_t *options);
 
-    /** 以 ERROR 控制位（ENVELOPE_CTRL_ERROR）回复客户端的任务、流或事件消息 */
+    /** 以 ERROR 控制位（RUNTIME_CTRL_ERROR）回复客户端的任务、流或事件消息 */
     RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_reply_error(const runtime_reply_options_t *options);
 
     /** 取消正在进行的任务或流 */

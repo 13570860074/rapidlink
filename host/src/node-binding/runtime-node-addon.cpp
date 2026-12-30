@@ -250,7 +250,7 @@ namespace
 			return nullVal(env);
 		}
 		runtime_task_options_t options = {clientId, flag, payloadLen, payload};
-		envelope_t *reply = nullptr;
+		runtime_envelope_t *reply = nullptr;
 		if (runtime_sync_task(&options, &reply) != RUNTIME_SDK_TRUE || reply == nullptr)
 		{
 			runtime_free(reply);
@@ -397,7 +397,7 @@ namespace
 		options.payloadLen = payloadLen;
 		options.payload = payload;
 
-		envelope_t *reply = nullptr;
+		runtime_envelope_t *reply = nullptr;
 		if (runtime_sync_stream(&options, &reply) != RUNTIME_SDK_TRUE || reply == nullptr)
 		{
 			runtime_free(reply);
@@ -511,7 +511,6 @@ namespace
 			napi_value itemObj = nullptr;
 			napi_create_object(env, &itemObj);
 			napi_set_named_property(env, itemObj, "clientId", uint32Val(env, items[i].clientId));
-			napi_set_named_property(env, itemObj, "version", uint32Val(env, items[i].version));
 			napi_set_named_property(env, itemObj, "type", uint32Val(env, items[i].type));
 			napi_set_named_property(env, itemObj, "ctrl", uint32Val(env, items[i].ctrl));
 			napi_set_named_property(env, itemObj, "seq", uint64Val(env, items[i].seq));
@@ -605,7 +604,7 @@ namespace
 			return nullVal(env);
 		}
 		runtime_event_options_t options = {clientId, eventId, payloadLen, payload};
-		envelope_t *reply = nullptr;
+		runtime_envelope_t *reply = nullptr;
 		if (runtime_sync_event(&options, &reply) != RUNTIME_SDK_TRUE || reply == nullptr)
 		{
 			runtime_free(reply);

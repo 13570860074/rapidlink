@@ -4,21 +4,20 @@
 struct caller_packed { uint8_t tag; uint32_t value; };
 #pragma pack(pop)
 #include "runtime-sdk-c.h"
-#include "envelope.h"
 
 /* 同时验证 C/C++03、包含方 pack 隔离和进程内 ABI 的跨位数布局 */
 struct u64_align_probe { uint8_t tag; uint64_t value; };
 #define RUNTIME_TEST_U64_ALIGN offsetof(struct u64_align_probe, value)
 
 typedef char check_caller_pack[offsetof(struct caller_packed, value) == 1 ? 1 : -1];
-typedef char check_envelope_type[offsetof(runtime_envelope_t, type) == 4 ? 1 : -1];
-typedef char check_envelope_ctrl[offsetof(runtime_envelope_t, ctrl) == 6 ? 1 : -1];
-typedef char check_envelope_id[offsetof(runtime_envelope_t, id) == 8 ? 1 : -1];
-typedef char check_envelope_seq[offsetof(runtime_envelope_t, seq) == 16 ? 1 : -1];
-typedef char check_envelope_flag[offsetof(runtime_envelope_t, flag) == 24 ? 1 : -1];
-typedef char check_envelope_length[offsetof(runtime_envelope_t, payloadLen) == 28 ? 1 : -1];
-typedef char check_envelope_payload[offsetof(runtime_envelope_t, payload) == 32 ? 1 : -1];
-typedef char check_envelope_size[sizeof(runtime_envelope_t) == (sizeof(void *) == 8 ? 40 : (RUNTIME_TEST_U64_ALIGN == 8 ? 40 : 36)) ? 1 : -1];
+typedef char check_envelope_type[offsetof(runtime_envelope_t, type) == 0 ? 1 : -1];
+typedef char check_envelope_ctrl[offsetof(runtime_envelope_t, ctrl) == 2 ? 1 : -1];
+typedef char check_envelope_id[offsetof(runtime_envelope_t, id) == RUNTIME_TEST_U64_ALIGN ? 1 : -1];
+typedef char check_envelope_seq[offsetof(runtime_envelope_t, seq) == 8 + RUNTIME_TEST_U64_ALIGN ? 1 : -1];
+typedef char check_envelope_flag[offsetof(runtime_envelope_t, flag) == 16 + RUNTIME_TEST_U64_ALIGN ? 1 : -1];
+typedef char check_envelope_payloadLen[offsetof(runtime_envelope_t, payloadLen) == 20 + RUNTIME_TEST_U64_ALIGN ? 1 : -1];
+typedef char check_envelope_payload[offsetof(runtime_envelope_t, payload) == 24 + RUNTIME_TEST_U64_ALIGN ? 1 : -1];
+typedef char check_envelope_size[sizeof(runtime_envelope_t) == 24 + 2 * RUNTIME_TEST_U64_ALIGN ? 1 : -1];
 
 typedef char check_task_client[offsetof(runtime_task_options_t, clientId) == 0 ? 1 : -1];
 typedef char check_task_flag[offsetof(runtime_task_options_t, flag) == 4 ? 1 : -1];
@@ -54,16 +53,15 @@ typedef char check_event_length[offsetof(runtime_event_options_t, payloadLen) ==
 typedef char check_event_payload[offsetof(runtime_event_options_t, payload) == (sizeof(void *) == 8 ? 24 : RUNTIME_TEST_U64_ALIGN + 12) ? 1 : -1];
 typedef char check_event_options_size[sizeof(runtime_event_options_t) == (sizeof(void *) == 8 ? 32 : (RUNTIME_TEST_U64_ALIGN == 8 ? 24 : 20)) ? 1 : -1];
 
-typedef char check_event_item_client[offsetof(runtime_event_item_t, clientId) == 0 ? 1 : -1];
-typedef char check_event_item_version[offsetof(runtime_event_item_t, version) == 4 ? 1 : -1];
-typedef char check_event_item_type[offsetof(runtime_event_item_t, type) == 8 ? 1 : -1];
-typedef char check_event_item_ctrl[offsetof(runtime_event_item_t, ctrl) == 10 ? 1 : -1];
-typedef char check_event_item_id[offsetof(runtime_event_item_t, id) == 8 + RUNTIME_TEST_U64_ALIGN ? 1 : -1];
-typedef char check_event_item_seq[offsetof(runtime_event_item_t, seq) == 16 + RUNTIME_TEST_U64_ALIGN ? 1 : -1];
-typedef char check_event_item_flag[offsetof(runtime_event_item_t, flag) == 24 + RUNTIME_TEST_U64_ALIGN ? 1 : -1];
-typedef char check_event_item_length[offsetof(runtime_event_item_t, payloadLen) == 28 + RUNTIME_TEST_U64_ALIGN ? 1 : -1];
-typedef char check_event_item_payload[offsetof(runtime_event_item_t, payload) == 32 + RUNTIME_TEST_U64_ALIGN ? 1 : -1];
-typedef char check_event_item_size[sizeof(runtime_event_item_t) == RUNTIME_TEST_U64_ALIGN + sizeof(runtime_envelope_t) ? 1 : -1];
+typedef char check_event_item_clientId[offsetof(runtime_event_item_t, clientId) == 0 ? 1 : -1];
+typedef char check_event_item_type[offsetof(runtime_event_item_t, type) == 4 ? 1 : -1];
+typedef char check_event_item_ctrl[offsetof(runtime_event_item_t, ctrl) == 6 ? 1 : -1];
+typedef char check_event_item_id[offsetof(runtime_event_item_t, id) == 8 ? 1 : -1];
+typedef char check_event_item_seq[offsetof(runtime_event_item_t, seq) == 16 ? 1 : -1];
+typedef char check_event_item_flag[offsetof(runtime_event_item_t, flag) == 24 ? 1 : -1];
+typedef char check_event_item_payloadLen[offsetof(runtime_event_item_t, payloadLen) == 28 ? 1 : -1];
+typedef char check_event_item_payload[offsetof(runtime_event_item_t, payload) == 32 ? 1 : -1];
+typedef char check_event_item_size[sizeof(runtime_event_item_t) == (sizeof(void *) == 8 || RUNTIME_TEST_U64_ALIGN == 8 ? 40 : 36) ? 1 : -1];
 
 typedef char check_init_options_host[offsetof(runtime_init_options_t, hostType) == 0 ? 1 : -1];
 typedef char check_init_options_metadata_size[offsetof(runtime_init_options_t, metadataSize) == sizeof(void *) ? 1 : -1];
@@ -112,6 +110,5 @@ int runtime_sdk_header_check(void)
     memset(&reply, 0, sizeof(reply));
     memset(&cancel, 0, sizeof(cancel));
     memset(&envelope, 0, sizeof(envelope));
-    (void)envelope_decode(NULL, 0, &envelope);
     return (int)envelope.type;
 }

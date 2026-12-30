@@ -91,34 +91,38 @@ function packEnvelope({
     ctrl = RuntimeEnvelopeCtrl.None,
     id = 0,
     seq = 0,
+    causalityId = 0n,
     flag = 0,
     payload = new Uint8Array(0),
 }) {
     const body = Buffer.from(payload);
-    const buf = Buffer.allocUnsafe(32 + body.length);
+    const buf = Buffer.allocUnsafe(48 + body.length);
     buf.writeUInt32LE(version >>> 0, 0);
     buf.writeUInt16LE(type & 0xffff, 4);
     buf.writeUInt16LE(ctrl & 0xffff, 6);
     buf.writeBigUInt64LE(BigInt(id), 8);
     buf.writeBigUInt64LE(BigInt(seq), 16);
-    buf.writeUInt32LE(flag >>> 0, 24);
-    buf.writeUInt32LE(body.length >>> 0, 28);
-    body.copy(buf, 32);
+    buf.writeBigUInt64LE(causalityId, 24);
+    buf.writeBigUInt64LE(0n, 32);
+    buf.writeUInt32LE(flag >>> 0, 40);
+    buf.writeUInt32LE(body.length >>> 0, 44);
+    body.copy(buf, 48);
     return buf;
 }
 
 function unpackEnvelope(buf) {
-    assert.ok(buf.length >= 32, `Envelope too short: ${buf.length}`);
-    const payloadLen = buf.readUInt32LE(28);
-    assert.equal(payloadLen, buf.length - 32);
+    assert.ok(buf.length >= 48, `Envelope too short: ${buf.length}`);
+    const payloadLen = buf.readUInt32LE(44);
+    assert.equal(payloadLen, buf.length - 48);
     return {
         version: buf.readUInt32LE(0),
         type: buf.readUInt16LE(4),
         ctrl: buf.readUInt16LE(6),
         id: Number(buf.readBigUInt64LE(8)),
         seq: Number(buf.readBigUInt64LE(16)),
-        flag: buf.readUInt32LE(24),
-        payload: new Uint8Array(buf.subarray(32)),
+        causalityId: buf.readBigUInt64LE(24),
+        flag: buf.readUInt32LE(40),
+        payload: new Uint8Array(buf.subarray(48)),
     };
 }
 
@@ -305,10 +309,8 @@ test.after(() => {
 
 test("Host 导出的消息类型和控制位与 Envelope V1 线格式一致", () => {
     assert.deepEqual([RuntimeMessageType.Event, RuntimeMessageType.Cancel], [4, 5]);
-    assert.deepEqual(
-        [RuntimeEnvelopeCtrl.Error, RuntimeEnvelopeCtrl.Sync, RuntimeEnvelopeCtrl.ExpectReply],
-        [0x0004, 0x0008, 0x0010],
-    );
+    assert.deepEqual([RuntimeEnvelopeCtrl.Error, RuntimeEnvelopeCtrl.ExpectReply], [0x0004, 0x0010]);
+    assert.equal("Sync" in RuntimeEnvelopeCtrl, false);
 });
 
 test("WASM Worker 引导脚本导出完整、含宿主元数据同步钩子且零 Node 原生依赖", () => {
@@ -333,7 +335,7 @@ test("WASM Worker 引导脚本导出完整、含宿主元数据同步钩子且�
 
 test("RuntimeHost 循环端口探测、本地锁文件宿主表、同端口 HTTP 发现、core 标准 JSON 控制握手与收发生命周期", async () => {
     assert.ok(runtime instanceof RuntimeHost);
-    assert.equal(runtime.abiVersion(), 2);
+    assert.equal(runtime.abiVersion(), 1);
     assert.equal(runtime.envelopeVersion(), 1);
     assert.equal(runtime.isInSyncWait(), false);
     assert.equal(runtime.hostInfo(), null);
@@ -424,6 +426,19 @@ test("RuntimeHost 循环端口探测、本地锁文件宿主表、同端口 HTTP
         assert.deepEqual(openedSecond, openedMain);
         const clientId = openedMain[0];
 
+        // 解析失败也必须完成等待，随后同一连接仍能继续使用。
+        peer.sendBinary(packEnvelope({
+            type: RuntimeMessageType.Request,
+            ctrl: RuntimeEnvelopeCtrl.ExpectReply,
+            id: 99,
+            flag: FLAG_QUERY_HOST_INFO,
+            payload: new TextEncoder().encode("not json"),
+        }));
+        const failed = unpackEnvelope(await peer.nextFrame());
+        assert.equal(failed.id, 99);
+        assert.equal(failed.type, RuntimeMessageType.Response);
+        assert.equal(failed.ctrl, RuntimeEnvelopeCtrl.Error);
+
         // 验证内部查询帧 FLAG_QUERY_HOST_INFO
         peer.sendBinary(
             packEnvelope({
@@ -472,6 +487,9 @@ test("RuntimeHost 循环端口探测、本地锁文件宿主表、同端口 HTTP
         );
         const resolved1 = await promiseReply;
         assert.ok(resolved1 !== null);
+        const businessFields = ["ctrl", "flag", "id", "payload", "seq", "type"];
+        assert.deepEqual(Object.keys(receivedTasks[0].env).sort(), businessFields);
+        assert.deepEqual(Object.keys(resolved1).sort(), businessFields);
         assert.deepEqual(Array.from(resolved1.payload), [6, 7]);
 
         let cbReplyPayload = null;
@@ -543,6 +561,8 @@ test("RuntimeHost 循环端口探测、本地锁文件宿主表、同端口 HTTP
         }
         const snaps = runtime.eventEnvelopes(777);
         assert.equal(snaps.length, 1);
+        assert.deepEqual(Object.keys(receivedEvents[0].env).sort(), businessFields);
+        assert.deepEqual(Object.keys(snaps[0]).sort(), ["clientId", ...businessFields]);
         assert.equal(snaps[0].clientId, clientId);
         assert.equal(snaps[0].id, 501);
         assert.equal(snaps[0].flag, 777);
@@ -584,6 +604,71 @@ test("RuntimeHost 循环端口探测、本地锁文件宿主表、同端口 HTTP
     }
 });
 
+test("事件按连接和订阅 ID 继承 flag，触发不修改订阅，业务快照隐藏 Sync", { timeout: 8000 }, async t => {
+    const { Open, End, ExpectReply } = RuntimeEnvelopeCtrl;
+    const wireSync = 0x0008;
+    const id = 501;
+    const peers = [];
+    t.after(() => {
+        for (const peer of peers) peer.close();
+        runtime.destroy();
+    });
+    assert.equal(runtime.init({ hostType: "ts-event-flags" }), true);
+
+    async function connect() {
+        const peer = await WsTestPeer.connect(runtime.hostInfo().hostPort);
+        peers.push(peer);
+        assert.equal(unpackEnvelope(await peer.nextFrame()).flag, FLAG_INIT_HOST);
+        const opened = Promise.withResolvers();
+        const listener = runtime.onOpen(opened.resolve);
+        peer.sendBinary(packEnvelope({ flag: FLAG_INIT_CLIENT, payload: encodeInitClient() }));
+        const clientId = await opened.promise;
+        runtime.off(listener);
+        return { peer, clientId };
+    }
+
+    async function deliver({ peer, clientId }, seq, ctrl = 0, flag = 0) {
+        const received = Promise.withResolvers();
+        const listener = runtime.onEvent((cid, env) => received.resolve({ cid, env }));
+        peer.sendBinary(packEnvelope({
+            type: RuntimeMessageType.Event, ctrl, id, seq, flag, payload: Uint8Array.of(seq),
+            causalityId: BigInt(seq),
+        }));
+        const { cid, env } = await received.promise;
+        runtime.off(listener);
+        assert.equal(cid, clientId);
+        assert.equal(env.ctrl, ctrl & ~wireSync);
+        assert.equal(env.seq, seq);
+        assert.deepEqual(Array.from(env.payload), [seq]);
+        if (ctrl & ExpectReply) {
+            assert.equal(runtime.reply({ clientId, taskId: id, seq }), true);
+            const response = unpackEnvelope(await peer.nextFrame());
+            assert.equal(response.type, RuntimeMessageType.Response);
+            assert.equal(response.causalityId, BigInt(seq));
+        }
+        return env.flag;
+    }
+
+    const a = await connect();
+    const b = await connect();
+    assert.equal(await deliver(a, 1, Open | ExpectReply | wireSync, 77), 77);
+    assert.equal(await deliver(b, 3, Open, 88), 88);
+    assert.equal(await deliver(a, 5, ExpectReply), 77);
+    assert.equal(await deliver(b, 7, ExpectReply | wireSync), 88);
+    assert.equal(await deliver(a, 9, 0, 99), 99);
+    const [snapshot] = runtime.eventEnvelopes(77);
+    assert.equal(snapshot.ctrl, Open | ExpectReply);
+    assert.equal(snapshot.seq, 1);
+    assert.deepEqual(Array.from(snapshot.payload), [1]);
+    assert.equal(await deliver(a, 11, End), 77);
+    assert.equal(await deliver(a, 13), 0);
+    assert.equal(await deliver(b, 15), 88);
+    assert.equal(await deliver(b, 17, Open, 66), 66);
+    assert.equal(await deliver(b, 19), 66);
+    assert.equal(await deliver(b, 21, End, 55), 55);
+    assert.equal(runtime.eventCount(), 0);
+});
+
 test("多个异步任务立即发出，独立完成，Promise.all 在逆序回复时保持结果顺序", { timeout: 8000 }, async () => {
     const opened = new Promise((resolve) => runtime.onOpen(resolve));
     runtime.onTask(async (clientId, env) => {
@@ -620,5 +705,28 @@ test("多个异步任务立即发出，独立完成，Promise.all 在逆序回�
     } finally {
         peer?.close();
         runtime.destroy();
+    }
+});
+
+test("宿主所有者独占初始化，其他包装实例销毁时只移除自身监听", () => {
+    const owner = new RuntimeHost();
+    const other = new RuntimeHost();
+    try {
+        assert.equal(owner.init({ hostType: "ts-owner" }), true);
+        const port = owner.hostInfo().hostPort;
+        const first = owner.onOpen(() => {});
+        const second = other.onOpen(() => {});
+        assert.equal(other.init(), false);
+        other.destroy();
+        assert.equal(owner.hostInfo().hostPort, port);
+        assert.equal(other.off(second), false);
+        assert.equal(owner.off(first), true);
+        owner.destroy();
+        assert.equal(other.init(), true);
+        owner.destroy();
+        assert.ok(other.hostInfo());
+    } finally {
+        owner.destroy();
+        other.destroy();
     }
 });

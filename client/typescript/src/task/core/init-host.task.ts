@@ -3,19 +3,28 @@ import type { IConnectedHostApp } from "@/types/host";
 import { decodeBase64Bytes, encodeBase64Bytes } from "@/utils/base64";
 import { MAX_CONTROL_METADATA_BYTES, Task } from "../task";
 
+/** 宿主初始化消息中的身份和能力字段，解析后再分别交给连接层与业务层。 */
 export interface IHostWireInfo {
+    /** 宿主监听端口或本地 WASM 虚拟端口。 */
     hostPort: number;
+    /** 宿主进程或实例标识。 */
     processId: number;
+    /** 宿主声明的 Envelope 版本，用于后续业务帧编解码。 */
     envelopeProtoVersion?: number;
+    /** 宿主分配的客户端编号，浏览器 HTTP 轮询用它关联原 WebSocket 连接。 */
     clientId?: number;
+    /** 宿主是否识别带同步标记的请求，这一能力不会传入业务回调。 */
     syncFlag?: boolean;
+    /** 业务定义的宿主类型，同类型可以有多个实例。 */
     hostType: string;
+    /** 解码后的宿主元数据，文本和二进制输入统一转换成字节。 */
     metadata: Uint8Array;
 }
 
 const g_textEncoder = new TextEncoder();
 const g_strictUtf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
+/** 判断元数据能否直接写为 JSON 字符串，含控制字节或非法 UTF-8 时使用 Base64。 */
 function tryDecodePrintableUtf8(bytes: Uint8Array): string | null {
     for (let i = 0; i < bytes.byteLength; i++) {
         const c = bytes[i];

@@ -10,7 +10,7 @@ Designed for modern browsers, Web Workers, Electron, Node.js (`>=18`), Deno, and
 
 - **Zero runtime dependencies**: Built directly over `Uint8Array` bitwise operations without `DataView`, `Buffer`, or Node-only APIs.
 - **Version-prefixed extensibility**: Every packet starts with a fixed 4-byte little-endian `uint32` protocol version (`[0..4)`), allowing header layouts after the first 4 bytes to evolve independently per version (`EEnvelopeProtoVersion.v1_0_0 = 1`).
-- **Byte-compatible with native C ABI**: `v1_0_0` uses a 32-byte, 8-byte-aligned little-endian header (`version`, `type`, `ctrl`, `id`, `seq`, `flag`, `payloadLen`).
+- **Byte-compatible with native C ABI**: `v1_0_0` uses a 48-byte, 8-byte-aligned little-endian header (`version`, `type`, `ctrl`, `id`, `seq`, `causalityId`, `reserved`, `flag`, `payloadLen`).
 - **Zero-allocation hot paths**: `writeEnvelopeHeader` writes headers directly into preallocated buffers, `readEnvelopePayload` validates headers and returns a borrowed payload view without allocating an `IEnvelope` object, and `encodeEnvelope` supports `reuseBuffer`.
 
 ## Installation
@@ -53,7 +53,7 @@ if (packet !== null) {
 // 2. Zero-allocation synchronous hot path
 const sharedBuf = new Uint8Array(4096);
 const payload = Uint8Array.of(1, 2, 3, 4);
-const headerSize = envelopeHeaderSize(); // 32 for v1_0_0
+const headerSize = envelopeHeaderSize(); // 48 for v1_0_0
 sharedBuf.set(payload, headerSize);
 
 if (writeEnvelopeHeader(sharedBuf, EnvelopeType.Response, EnvelopeCtrl.None, 7, 0, 1001, payload.byteLength)) {
@@ -64,7 +64,9 @@ if (writeEnvelopeHeader(sharedBuf, EnvelopeType.Response, EnvelopeCtrl.None, 7, 
 // 3. Stream framing peek from partial chunks
 function peekFrameSize(chunk: Uint8Array): number {
     if (chunk.byteLength < 4) return 0; // Need at least 4-byte version prefix
-    const hdrSize = envelopeHeaderSize(envelopePayloadVersion(chunk));
+    const version = envelopePayloadVersion(chunk);
+    if (version === 0) return -1;
+    const hdrSize = envelopeHeaderSize(version);
     if (hdrSize === 0) return -1; // Unsupported version
     if (chunk.byteLength < hdrSize) return 0; // Incomplete header
     return hdrSize + envelopePayloadLen(chunk);
@@ -73,9 +75,9 @@ function peekFrameSize(chunk: Uint8Array): number {
 
 ## Wire Layout & Semantics
 
-### Version Prefix & `v1_0_0` Header (32 Bytes, Little-Endian)
+### Version Prefix & `v1_0_0` Header (48 Bytes, Little-Endian)
 
-All versions reserve bytes `[0..4)` for `version` (`uint32`). In `EEnvelopeProtoVersion.v1_0_0` (`1`), the 32-byte header layout is:
+All versions reserve bytes `[0..4)` for `version` (`uint32`). In `EEnvelopeProtoVersion.v1_0_0` (`1`), the 48-byte header layout is:
 
 | Offset | Size | Field | Type | Description |
 | :--- | :--- | :--- | :--- | :--- |
@@ -84,8 +86,10 @@ All versions reserve bytes `[0..4)` for `version` (`uint32`). In `EEnvelopeProto
 | `6` | `2` | `ctrl` | `uint16` | Orthogonal control bitmask (`EnvelopeCtrl`) |
 | `8` | `8` | `id` | `uint64` | Request, stream, or event correlation ID |
 | `16` | `8` | `seq` | `uint64` | Frame sequence number (`0` for unary requests; echoed on replies) |
-| `24` | `4` | `flag` | `uint32` | Application/business command flag (`0..0xffffffff`) |
-| `28` | `4` | `payloadLen` | `uint32` | Byte length of the opaque payload immediately following the header |
+| `24` | `8` | `causalityId` | `uint64` | Call chain assigned by the runtime (unsigned `bigint`) |
+| `32` | `8` | `reserved` | `uint64` | Reserved. The runtime sends zero. |
+| `40` | `4` | `flag` | `uint32` | Application/business command flag (`0..0xffffffff`) |
+| `44` | `4` | `payloadLen` | `uint32` | Byte length of the opaque payload immediately following the header |
 
 ### Valid `EnvelopeType` & `EnvelopeCtrl` Combinations
 
@@ -98,11 +102,11 @@ Encoding and decoding strictly enforce protocol invariants and return `null` (or
 - **`EnvelopeType.Stream` (`3`) & `EnvelopeType.Event` (`4`)**: `id` must be non-zero; `Open` and `End` cannot be set simultaneously on the same frame (`ExpectReply` may combine with either `Open`, `None`, or `End`).
 - **`EnvelopeType.Cancel` (`5`)**: `id` must be non-zero and `ctrl` must be `EnvelopeCtrl.None`.
 
-**Upgrade Host, Client and Envelope together.** The V1 handshake cannot distinguish peers using the previous message numbers and control bits.
+`IWireEnvelope` extends `IEnvelope` with two optional `bigint` fields. `decodeEnvelope` preserves all 64 bits. `encodeEnvelope` and `writeEnvelopeHeader` write `0n` for omitted fields. The Host and Client SDKs manage them automatically. Update both endpoints and the codec together.
 
 ### Numeric Bounds & Buffer Lifetimes
 
-- **53-bit Safe Integer `id` / `seq`**: Wire `id` and `seq` occupy 64-bit unsigned integers, represented as JavaScript `number` in `0..Number.MAX_SAFE_INTEGER` (`2^53 - 1`). Non-integers, negative numbers, or unsafe integers are rejected.
+- **53-bit Safe Integer `id` / `seq`**: Wire `id` and `seq` occupy 64-bit unsigned integers, represented as JavaScript `number` in `0..Number.MAX_SAFE_INTEGER` (`2^53 - 1`). Non-integers, negative numbers, or unsafe integers are rejected. The field readers `envelopePayloadId` and `envelopePayloadSeq` return `0` for unsafe integers. Use `decodeEnvelope` to validate a complete frame.
 - **Exact Frame Length**: `decodeEnvelope(bytes)` requires `bytes.byteLength === envelopeHeaderSize(version) + payloadLen`; truncated or over-long buffers return `null`. Use `readEnvelopePayload(bytes, byteLength, ...)` when reading a frame stored inside a larger reusable buffer.
 - **Zero-Copy Borrowing**:
   - `decodeEnvelope(bytes).payload` and `readEnvelopePayload(...)` return `Uint8Array.subarray(...)` views backed by the input buffer.

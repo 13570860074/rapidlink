@@ -9,7 +9,7 @@
 namespace rapidlink
 {
 
-	/** macOS 主线程任务派发器（基于 GCD main queue） */
+	/** macOS 主线程任务派发器（基于可注销的 CFRunLoopSource） */
 	class FMacThreadDispatch : public FThreadDispatch
 	{
 	public:
@@ -22,7 +22,7 @@ namespace rapidlink
 
 	private:
 		struct FState;
-		std::shared_ptr<FState> m_state;
+		std::unique_ptr<FState> m_state;
 
 		static void invoke(void *context);
 	};

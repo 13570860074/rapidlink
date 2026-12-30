@@ -164,8 +164,6 @@ add_library(node_native MODULE ${NODE_NATIVE_SOURCES})
 target_link_libraries(node_native PRIVATE RapidLink::EnvelopeStatic RapidLink::Common)
 
 target_include_directories(node_native PRIVATE
-  "${NODE_HEADER_ROOT}/include/node"
-  "${NODE_UV_INCLUDE_DIR}"
   "${NODE_NATIVE_SOURCE}"
   "${NODE_NATIVE_SOURCE}/application"
   "${NODE_NATIVE_SOURCE}/node-binding"
@@ -174,6 +172,10 @@ target_include_directories(node_native PRIVATE
   "${NODE_NATIVE_SOURCE}/system-manager"
   "${NODE_NATIVE_SOURCE}/connect-manager"
   "${RAPID_RUNTIME_ENVELOPE_DIR}/include"
+)
+target_include_directories(node_native SYSTEM PRIVATE
+  "${NODE_HEADER_ROOT}/include/node"
+  "${NODE_UV_INCLUDE_DIR}"
   "${RAPID_RUNTIME_3RDPARTY_DIR}"
   "${RAPID_RUNTIME_3RDPARTY_DIR}/utils"
   "${RAPID_RUNTIME_3RDPARTY_DIR}/nanotime"
@@ -195,12 +197,14 @@ target_compile_definitions(node_native PRIVATE
 )
 
 if(MSVC)
-  target_compile_options(node_native PRIVATE /utf-8 /EHsc /wd4267)
+  target_compile_options(node_native PRIVATE /utf-8 /EHsc /W4 /wd4267)
 elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  target_compile_options(node_native PRIVATE -finput-charset=UTF-8)
+  target_compile_options(node_native PRIVATE -Wall -Wextra -finput-charset=UTF-8)
 endif()
 
 set_target_properties(node_native PROPERTIES
+  CXX_VISIBILITY_PRESET hidden
+  VISIBILITY_INLINES_HIDDEN YES
   PREFIX ""
   SUFFIX ".node"
   OUTPUT_NAME "node_native_${NODE_NATIVE_PLATFORM}_${NODE_NATIVE_ARCH}_${RAPIDLINK_NODE_NATIVE_VERSION}"

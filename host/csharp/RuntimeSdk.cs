@@ -34,8 +34,6 @@ namespace RapidLink.RuntimeSdk
         End = 0x0002,
         /// <summary>错误回复：仅用于 RESPONSE，表示对端处理当前请求、流帧或事件失败。</summary>
         Error = 0x0004,
-        /// <summary>由运行时按调用入口管理的同步等待标识。</summary>
-        Sync = 0x0008,
         /// <summary>标记该帧期望对端返回 RESPONSE 回复。</summary>
         ExpectReply = 0x0010,
     }
@@ -105,13 +103,11 @@ namespace RapidLink.RuntimeSdk
         }
     }
 
-    /// <summary>拥有 payload 的 32 字节对齐信封（单 id 模型）；线上编解码统一由底层 C Runtime 处理。</summary>
+    /// <summary>回调或同步调用交付的业务消息，拥有独立的 Payload。</summary>
     public sealed class RuntimeEnvelope
     {
-        private const uint HeaderSizeV1 = 32U;
+        private const uint HeaderSizeV1 = 48U;
 
-        /// <summary>协议版本号。</summary>
-        public uint Version = RuntimeHost.ProtocolVersion;
         /// <summary>消息类型（Request / Response / Stream / Cancel / Event）。</summary>
         public ushort Type = RuntimeHost.MessageRequest;
         /// <summary>控制位掩码。</summary>
@@ -232,7 +228,6 @@ namespace RapidLink.RuntimeSdk
     public sealed class RuntimeEventItem
     {
         public uint ClientId { get; private set; }
-        public uint Version { get; private set; }
         public ushort Type { get; private set; }
         public RuntimeEnvelopeCtrl Ctrl { get; private set; }
         public ulong Id { get; private set; }
@@ -243,7 +238,6 @@ namespace RapidLink.RuntimeSdk
 
         public RuntimeEventItem(
             uint clientId,
-            uint version,
             ushort type,
             RuntimeEnvelopeCtrl ctrl,
             ulong id,
@@ -252,7 +246,6 @@ namespace RapidLink.RuntimeSdk
             byte[] payload)
         {
             ClientId = clientId;
-            Version = version;
             Type = type;
             Ctrl = ctrl;
             Id = id;
@@ -273,7 +266,7 @@ namespace RapidLink.RuntimeSdk
     /// </summary>
     public sealed class RuntimeHost : IDisposable
     {
-        public const uint AbiVersion = 2;
+        public const uint AbiVersion = 1;
         public const uint ProtocolVersion = 1;
         public const ushort MessageRequest = (ushort)RuntimeMessageType.Request;
         public const ushort MessageResponse = (ushort)RuntimeMessageType.Response;
@@ -286,7 +279,6 @@ namespace RapidLink.RuntimeSdk
         [StructLayout(LayoutKind.Sequential, Pack = 8)]
         private struct FNativeEnvelope
         {
-            public uint Version;
             public ushort Type;
             public ushort Ctrl;
             public ulong Id;
@@ -349,7 +341,6 @@ namespace RapidLink.RuntimeSdk
         private struct FNativeEventItem
         {
             public uint ClientId;
-            public uint Version;
             public ushort Type;
             public ushort Ctrl;
             public ulong Id;
@@ -482,6 +473,8 @@ namespace RapidLink.RuntimeSdk
             public GCHandle Handle;
         }
 
+        // 在原生回调仍可触发期间保持实例和委托存活。同一模块只允许首个实例拥有运行时。
+        private static readonly Dictionary<IntPtr, RuntimeHost> s_owners = new Dictionary<IntPtr, RuntimeHost>();
         private IntPtr m_module;
         private FAbiVersionDelegate m_abiVersion;
         private FInitDelegate m_init;
@@ -514,6 +507,7 @@ namespace RapidLink.RuntimeSdk
         private FAddReplyDelegate m_reply;
         private FAddReplyDelegate m_replyError;
         private FCancelDelegate m_cancel;
+        /// <summary>原生层只持有函数指针，保留委托的强引用直到运行库停止回调。</summary>
         private FClientCallbackDelegate m_onOpenCb;
         private FClientCallbackDelegate m_onCloseCb;
         private FTaskCallbackDelegate m_onTaskCb;
@@ -523,11 +517,14 @@ namespace RapidLink.RuntimeSdk
         private FTaskCallbackDelegate m_onReplyCb;
         private FTaskCallbackDelegate m_asyncCallback;
         private uint m_nativeListenerId;
+        /// <summary>持有尚未完成的一次性回调，提交失败或回调完成时释放对应的 GCHandle。</summary>
         private readonly List<FAsyncCallbackRegistration> m_asyncCallbacks = new List<FAsyncCallbackRegistration>();
         private bool m_initialized;
         private int m_ownerThread;
+        /// <summary>追踪原生回调嵌套，防止回调尚未退栈时卸载动态库。</summary>
         private int m_callbackDepth;
 
+        /// <summary>运行时由完成初始化的托管线程驱动，业务调用需要回到该线程。</summary>
         private void checkOwner()
         {
             if (m_ownerThread != 0 && m_ownerThread != Thread.CurrentThread.ManagedThreadId)
@@ -536,7 +533,7 @@ namespace RapidLink.RuntimeSdk
             }
         }
 
-        /// <summary>按绝对路径加载 Runtime DLL，解析全部 29 个 C ABI 导出符号并校验 ABI 版本。</summary>
+        /// <summary>按绝对路径加载 Runtime DLL，解析公开的 C ABI 函数并校验 ABI 版本。</summary>
         public static RuntimeHost Open(string absolutePath)
         {
             return new RuntimeHost(absolutePath);
@@ -805,13 +802,14 @@ namespace RapidLink.RuntimeSdk
         public event RuntimeEnvelopeHandler TaskReceived;
         /// <summary>收到客户端发来的流消息帧。</summary>
         public event RuntimeEnvelopeHandler StreamReceived;
-        /// <summary>收到客户端事件订阅/退订/断连消息（Ctrl=Open 为订阅，Ctrl=End 为退订或断连）。</summary>
+        /// <summary>收到客户端事件。按位检查 Ctrl，Open 表示订阅或更新，End 表示退订或断连，其余为触发。</summary>
         public event RuntimeEnvelopeHandler EventReceived;
         /// <summary>收到未被同步/异步等待消费的取消帧。</summary>
         public event RuntimeEnvelopeHandler CancelReceived;
         /// <summary>收到未指定专属回调的兜底回复消息。</summary>
         public event RuntimeEnvelopeHandler ReplyReceived;
 
+        /// <summary>将托管事件汇集到一组原生回调，重复初始化时复用已登记的监听。</summary>
         private bool ensureNativeListener()
         {
             if (m_module == IntPtr.Zero)
@@ -867,6 +865,7 @@ namespace RapidLink.RuntimeSdk
             return m_nativeListenerId != 0U;
         }
 
+        /// <summary>注销原生监听，托管订阅列表由生命周期清理流程单独处理。</summary>
         private void unregisterNativeListener()
         {
             if (m_nativeListenerId != 0U && m_module != IntPtr.Zero && m_off != null)
@@ -876,6 +875,7 @@ namespace RapidLink.RuntimeSdk
             m_nativeListenerId = 0U;
         }
 
+        /// <summary>清除旧宿主的业务订阅，下一次启动不会继续调用这些处理器。</summary>
         private void clearEventSubscribers()
         {
             Opened = null;
@@ -889,6 +889,7 @@ namespace RapidLink.RuntimeSdk
 
         // ==================== 生命周期与事件循环 ====================
 
+        /// <summary>唤醒可能来自后台线程，业务方应通知宿主线程执行 Poll。</summary>
         private void onNativeWakeup(IntPtr _)
         {
             Action cb = m_wakeupAction;
@@ -904,9 +905,38 @@ namespace RapidLink.RuntimeSdk
             }
         }
 
+        /// <summary>初始化前保留监听和唤醒委托，避免原生层在启动过程中回调已被回收的函数。</summary>
         private bool initInternal(RuntimeInitOptions options, bool external, Action onWakeup)
         {
             checkOwner();
+            if (m_module == IntPtr.Zero)
+            {
+                return false;
+            }
+            lock (s_owners)
+            {
+                RuntimeHost owner;
+                if (s_owners.TryGetValue(m_module, out owner) && owner != this)
+                {
+                    return false;
+                }
+                s_owners[m_module] = this;
+            }
+            try
+            {
+                return startRuntime(options, external, onWakeup);
+            }
+            finally
+            {
+                if (!m_initialized)
+                {
+                    lock (s_owners) { s_owners.Remove(m_module); }
+                }
+            }
+        }
+
+        private bool startRuntime(RuntimeInitOptions options, bool external, Action onWakeup)
+        {
             bool wasInitialized = m_initialized;
             if (!ensureNativeListener())
             {
@@ -992,7 +1022,7 @@ namespace RapidLink.RuntimeSdk
             }
         }
 
-        /// <summary>启动运行时服务（接入平台原生主循环：Windows HWND_MESSAGE / macOS GCD）。</summary>
+        /// <summary>启动运行时服务，通过 Windows 消息窗口接入初始化线程的消息循环。</summary>
         public bool Init(RuntimeInitOptions options = null)
         {
             return initInternal(options, false, null);
@@ -1018,8 +1048,16 @@ namespace RapidLink.RuntimeSdk
                 return;
             }
             checkOwner();
-            m_destroy();
-            m_initialized = false;
+            if (m_initialized)
+            {
+                m_destroy();
+                m_initialized = false;
+                lock (s_owners) { s_owners.Remove(m_module); }
+            }
+            else
+            {
+                unregisterNativeListener();
+            }
             m_wakeupAction = null;
             clearEventSubscribers();
             m_nativeListenerId = 0U;
@@ -1681,7 +1719,6 @@ namespace RapidLink.RuntimeSdk
                 return null;
             }
             RuntimeEnvelope envelope = new RuntimeEnvelope();
-            envelope.Version = native.Version;
             envelope.Type = native.Type;
             envelope.Ctrl = (RuntimeEnvelopeCtrl)native.Ctrl;
             envelope.Seq = native.Seq;
@@ -1708,7 +1745,6 @@ namespace RapidLink.RuntimeSdk
             }
             return new RuntimeEventItem(
                 native.ClientId,
-                native.Version,
                 native.Type,
                 (RuntimeEnvelopeCtrl)native.Ctrl,
                 native.Id,
@@ -1717,6 +1753,7 @@ namespace RapidLink.RuntimeSdk
                 payload);
         }
 
+        /// <summary>在原生回调返回前复制消息及载荷，托管对象可以在回调结束后继续使用。</summary>
         private static RuntimeEnvelope decodeEnvelopePtr(IntPtr envelopePointer)
         {
             if (envelopePointer == IntPtr.Zero)
@@ -1727,6 +1764,7 @@ namespace RapidLink.RuntimeSdk
             return fromNativeEnvelope(native);
         }
 
+        /// <summary>按委托调用列表派发连接事件，单个订阅者异常不影响其余订阅者。</summary>
         private void dispatchClient(RuntimeClientHandler handler, uint clientId)
         {
             if (handler == null)
@@ -1752,6 +1790,7 @@ namespace RapidLink.RuntimeSdk
             }
         }
 
+        /// <summary>向托管监听器派发业务消息，只有需要回执的请求、流和事件才能自动回复错误。</summary>
         private void dispatchEnvelope(RuntimeEnvelopeHandler handler, uint clientId, IntPtr envelopePointer, bool autoReplyError)
         {
             RuntimeEnvelope envelope = decodeEnvelopePtr(envelopePointer);
@@ -1884,6 +1923,7 @@ namespace RapidLink.RuntimeSdk
             }
         }
 
+        /// <summary>为一次调用分配独立的 GCHandle 作为原生 userData，多次请求共用同一个回调函数地址。</summary>
         private FAsyncCallbackRegistration allocateAsyncRegistration(
             RuntimeEnvelopeHandler callback, out IntPtr nativeCallback)
         {
@@ -1899,6 +1939,7 @@ namespace RapidLink.RuntimeSdk
             return registration;
         }
 
+        /// <summary>同时移除托管登记和句柄，避免已经完成的请求持续引用业务对象。</summary>
         private void releaseAsyncRegistration(FAsyncCallbackRegistration registration)
         {
             m_asyncCallbacks.Remove(registration);
@@ -1908,6 +1949,7 @@ namespace RapidLink.RuntimeSdk
             }
         }
 
+        /// <summary>在调用业务委托前释放一次性登记，处理器重入时不会再次清理同一项。</summary>
         private void onRuntimeAsyncCallback(IntPtr userData, uint clientId, IntPtr envelopePointer)
         {
             m_callbackDepth++;

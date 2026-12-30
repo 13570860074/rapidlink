@@ -6,7 +6,7 @@
 #include <deque>
 #include <list>
 #include <mutex>
-#include <set>
+#include <map>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -73,8 +73,8 @@ namespace rapidlink
         /** 仅主线程访问。断连时保留身份供 onClose 查询，closing 期间禁止发送。 */
         std::unordered_map<uint32_t, FClientRecord> m_clients;
 
-        /** 尚可回复的入站请求，仅用于单次完成保护。 */
-        std::set<FReplyKey> m_pendingInboundReplies;
+        /** 待回复请求的 CID，异步回复也须回传原调用链。 */
+        std::map<FReplyKey, uint64_t> m_pendingInboundReplies;
 
         /** 断开与打开的脚本队列 */
         std::atomic<bool> m_bClosedScript;
@@ -93,16 +93,35 @@ namespace rapidlink
         bool m_hasDeferred = false;
         FObjectPool<FEnvelopeWrap> m_wrapPool;
 
-        /** 同步层控制反向重入，异步回复单独匹配。 */
+        /** 主线程独占。只有业务处理器的直接同步调用继承入站调用链。 */
+        uint64_t m_lastCausalityId;
+        /** 当前业务处理器可以传给同步子调用的标识，进入等待循环时暂时清零。 */
+        uint64_t m_dispatchCausalityId = 0ULL;
+        /** 为独立调用分配非零标识，任务 ID 和帧序号由另一套计数器分配。 */
+        uint64_t nextCausalityId();
+        /** 保存并恢复上层派发上下文，覆盖嵌套调用和提前返回。 */
+        struct FCausalityScope
+        {
+            uint64_t &current;
+            uint64_t previous;
+            FCausalityScope(uint64_t &slot, uint64_t value) : current(slot), previous(slot) { current = value; }
+            ~FCausalityScope() { current = previous; }
+        };
+
+        /** 仅主线程访问。栈上的各层由对应的 sendSync 调用持有。 */
         FTaskCallStack m_syncCalls;
+        /** 记录仍可接收回复的异步调用，已匹配的完成通知转由 m_asyncWork 持有。 */
         FAsyncReplies m_asyncReplies;
         /** 主线程持有。延期发送、完成通知和断连收尾共用一个 FIFO。 */
         struct FAsyncWork
         {
             uint32_t clientId;
+            /** queued 为 true 表示待发送，为 false 表示待交付的完成通知。断连项单独处理。 */
             FAsyncReplies::FWait wait{};
+            /** 断连收尾占据自己的队列位置，保证失败回调可以查询客户端身份。 */
             bool close = false;
             envelope_t frame{};
+            /** 延期期间由队列节点持有载荷，frame.payload 指向这份副本。 */
             std::vector<uint8_t> payload;
 
             explicit FAsyncWork(uint32_t client) : clientId(client), close(true) {}
@@ -111,13 +130,16 @@ namespace rapidlink
         std::list<FAsyncWork> m_asyncWork;
         /** 业务回调内即使本端没有同步等待，对端也可能正在等待当前回调返回。 */
         unsigned m_dispatchDepth = 0;
+        /** 回调退出时自动恢复派发深度，避免异常或中途返回让后续请求一直延期。 */
         struct FDispatchScope
         {
             unsigned &depth;
             explicit FDispatchScope(unsigned &value) : depth(value) { ++depth; }
             ~FDispatchScope() { --depth; }
         };
+        /** 接收时快照当前代次，用来排除请求发送前就已到达的旧帧。 */
         std::atomic<uint64_t> m_callGeneration{0ULL};
+        /** 新同步层建立前短暂收集旧帧，只入队，避免在建立边界时进入用户代码。 */
         bool m_collecting = false;
 
         /** 后台线程只需判断是否唤醒同步等待，嵌套深度由主线程的同步栈维护。 */
@@ -126,6 +148,7 @@ namespace rapidlink
         /** 同步等待按需唤醒条件变量（替代 500us 盲休眠轮询） */
         std::mutex m_syncWakeMutex;
         std::condition_variable m_syncWakeCv;
+        /** 每次唤醒递增，覆盖最后一次检查队列到实际进入等待之间的通知。 */
         std::atomic<uint64_t> m_syncWakeEpoch{0ULL};
 
         /** 主线程平台派发回调 */
@@ -150,21 +173,27 @@ namespace rapidlink
         bool implement();
 
         /** 尝试在当前调用层派发，返回 false 时由调用方保留帧。 */
-        bool tryDispatch(uint32_t clientId, envelope_t *envelope, uint64_t generation, uint64_t order);
+        bool tryDispatch(uint32_t clientId, const envelope_t *envelope, uint64_t generation, uint64_t order);
 
         /** 按首次派发顺序插入延期队列，调用方持有 m_recvEnvelopeMutex。 */
         void deferInbound(FEnvelopeWrap *wrap);
 
         /** 派发已获准执行的业务请求、流帧或事件。 */
-        void dispatchBusiness(uint32_t clientId, envelope_t *envelope);
+        void dispatchBusiness(uint32_t clientId, const envelope_t *envelope);
 
         /** 子层退出后恢复父层在提前回复之前收到的业务。 */
         void resumeInbound();
+        /** 标记匹配的同步层失败，撤销未发送帧并结算对应的异步等待。 */
         bool cancelCalls(uint32_t clientId, uint64_t id = 0ULL, uint64_t seq = 0ULL);
+        /** 保存延期工作所需的帧副本，调用方返回后可以释放原载荷。 */
         void queueAsync(uint32_t clientId, const FAsyncReplies::FWait &wait, const envelope_t *frame);
+        /** 等待表已移除对应项，按当前派发状态选择直接回调或延期交付。 */
         void completeAsync(uint32_t clientId, const FAsyncReplies::FWait &wait, const envelope_t *reply);
+        /** 按提交顺序处理本轮异步工作，回调中新建的工作留待下一轮。 */
         bool drainAsync();
+        /** 将已受理的请求交给通道，若发送失败则通过完成路径通知业务层。 */
         void sendQueued(FAsyncWork &work);
+        /** 先发送同一连接、同一流或订阅上积压的前序帧，防止后续帧越序。 */
         void sendPrecedingFrames(uint32_t clientId, const envelope_t &frame);
 
         /** 退出实际阻塞的同步等待，恢复线程唤醒机制。 */
@@ -229,7 +258,7 @@ namespace rapidlink
         bool send(uint32_t clientId, const envelope_t &envelope);
 
         /** 同步发送一帧信封并在主线程等待回复 */
-        bool sendSync(uint32_t clientId, const envelope_t &envelope, envelope_t **outReply = NULL);
+        bool sendSync(uint32_t clientId, const envelope_t &envelope, runtime_envelope_t **outReply = NULL);
 
         /** 异步发送一帧信封并可选注册单次回调 */
         bool sendAsync(uint32_t clientId, const envelope_t &envelope, runtime_task_callback_t callback, void *userData);

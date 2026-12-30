@@ -16,7 +16,7 @@ namespace rapidlink
 	/** 主线程事件循环派发模式（内部实现用） */
 	enum class EDispatchMode : uint32_t
 	{
-		/** 接入平台原生主循环自动派发（Windows HWND_MESSAGE / macOS GCD） */
+		/** 接入平台原生主循环自动派发（Windows HWND_MESSAGE / macOS CFRunLoop） */
 		Platform = 0,
 		/** 外部主循环托管：后台有任务时触发 onWakeup，由宿主主线程调用 runtime_poll() 排空 */
 		External = 1

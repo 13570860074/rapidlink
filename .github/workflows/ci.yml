@@ -1,0 +1,51 @@
+name: RapidLink
+
+"on":
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Build and test on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install Node headers and Windows import library
+        run: npx --yes node-gyp@11 install --ensure
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DRAPIDLINK_BUILD_HOST_NODE=ON -DRAPIDLINK_BUILD_CLIENT_NODE=ON
+      - name: Build native libraries and bindings
+        run: cmake --build build --config Release --parallel 3
+      - name: Test native runtime and language bindings
+        run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
+      - name: Install locked dependencies
+        run: |
+          npm --prefix envelope/typescript ci
+          npm --prefix host/typescript ci
+          npm --prefix client/typescript ci
+      - name: Test Envelope and Host
+        run: |
+          npm --prefix envelope/typescript test
+          npm --prefix host/typescript test
+      - name: Check local and npm Envelope interoperability
+        run: node --test tests/envelope-interop.mjs
+      - name: Test Client with native modules required
+        run: npm --prefix client/typescript run test:integration
+      - name: Test installed npm tarballs
+        run: |
+          npm --prefix host/typescript run test:pack
+          npm --prefix client/typescript run test:pack

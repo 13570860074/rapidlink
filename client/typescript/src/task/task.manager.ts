@@ -1,3 +1,4 @@
+import { MAX_WIRE_FRAME_BYTES } from "@/wire-limits";
 import { TaskReplies, type AsyncWait, type InboundReply, type ReplyCallback } from "./task-replies";
 import { Manager } from "../application/manager";
 import { EngineEvent, invokeListener } from "@/utils/event";
@@ -14,7 +15,9 @@ import {
     readEnvelopePayload,
     writeEnvelopeHeader,
 } from "@rapidlink/envelope";
-import type { IEnvelope } from "@rapidlink/envelope";
+import { businessEnvelope, canWaitForReply } from "./task-messages";
+import type { IRuntimeEnvelope, IRuntimeSendOptions, IRuntimeWaitOptions, RuntimeAsyncCallback } from "@/types/message";
+import type { IWireEnvelope } from "@rapidlink/envelope";
 import { EEventState } from "@/event/event.manager";
 
 /** 任务管理器内部派发事件类型 */
@@ -30,10 +33,61 @@ enum ETaskEventType {
 
 /** 同一 JS 线程中的所有 Runtime 共用阻塞深度，Worker 各自独立。 */
 const syncStateKey = Symbol.for("rapidlink.client.syncState");
-const scope = globalThis as Record<symbol, { depth: number; dispatchDepth: number }>;
-const syncState = scope[syncStateKey] ??= { depth: 0, dispatchDepth: 0 };
-syncState.dispatchDepth ??= 0;
+/** 同线程可以有多个 RuntimeClient。同步回调跨连接时，等待栈和当前处理的调用链仍由这个线程共享。 */
+interface SyncState {
+    /** 尚未返回的同步调用层数，包括直接写入缓冲区的快速调用。 */
+    depth: number;
+    /** 当前正在执行的入站处理器和完成回调层数，非零时推迟新的异步工作。 */
+    dispatchDepth: number;
+    /** 栈顶正在等待的调用链。只有同链同步反调可以进入等待中的业务代码。 */
+    waiting: bigint;
+    /** 当前入站处理器可传给直接同步子调用的标识。处理器返回后恢复，await 续体不会继承。 */
+    dispatch: bigint;
+    /** 本线程最近分配的独立调用链标识，与每个连接的任务 ID 分开计数。 */
+    lastId: bigint;
+}
 
+/** 随机选择计数起点，降低不同线程或进程独立发起调用时发生重号的概率。 */
+function initialCausalityId(): bigint {
+    const words = new Uint32Array(2);
+    if (globalThis.crypto?.getRandomValues) {
+        globalThis.crypto.getRandomValues(words);
+    } else {
+        // 部分 JS 宿主没有 Web Crypto。标识只用于调度。
+        words[0] = Math.random() * 0x100000000;
+        words[1] = Math.random() * 0x100000000;
+    }
+    return (BigInt(words[0]) << 32n) | BigInt(words[1]);
+}
+
+const scope = globalThis as Record<symbol, SyncState>;
+const syncState = scope[syncStateKey] ??= {
+    depth: 0, dispatchDepth: 0, waiting: 0n, dispatch: 0n, lastId: initialCausalityId(),
+};
+
+/** 按无符号 64 位递增，回绕时跳过表示无调用上下文的 0。 */
+function nextCausalityId(): bigint {
+    syncState.lastId = BigInt.asUintN(64, syncState.lastId + 1n) || 1n;
+    return syncState.lastId;
+}
+
+// 等待泵内只有入站业务处理器可以重新建立直接反调上下文。
+function enterWait(causalityId: bigint): bigint {
+    const parent = syncState.waiting;
+    syncState.waiting = causalityId;
+    syncState.dispatch = 0n;
+    syncState.depth++;
+    return parent;
+}
+
+/** 恢复父层等待标识和调用者的派发上下文，保证连续两次同步子调用可沿用同一链。 */
+function leaveWait(parent: bigint, caller: bigint): void {
+    syncState.depth--;
+    syncState.dispatch = caller;
+    syncState.waiting = parent;
+}
+
+/** 已登记等待但尚未交给通道的请求。排队期间独占编码后的字节。 */
 interface QueuedSend {
     clientId: number;
     replies: TaskReplies;
@@ -43,14 +97,17 @@ interface QueuedSend {
     bytes: Uint8Array;
 }
 
+/** 延期派发的入站帧。保留原连接的回复表，用于识别断开后被复用的 clientId。 */
 interface QueuedInbound {
     clientId: number;
     replies: TaskReplies;
     eventType: ETaskEventType;
-    envelope: Required<IEnvelope>;
+    envelope: Required<IWireEnvelope>;
 }
 
+/** 已经匹配的完成通知。destroying 为 true 时停止投递业务结果，并以 null 结束专属等待。 */
 type Completion = (destroying: boolean) => void;
+/** 发送、入站和完成通知共享一条有序队列，避免新请求越过已匹配的回复。 */
 type Work = QueuedSend | QueuedInbound | Completion;
 
 /** 脚本端只管理当前连接的收发、回执和回调，跨插件调用顺序由宿主协调。 */
@@ -59,20 +116,24 @@ export class TaskManager extends Manager {
     /** 空载荷复用缓冲区，避免无载荷帧重复分配 */
     private static readonly kEmptyPayload: Uint8Array = new Uint8Array(0);
     private static readonly kTextEncoder: TextEncoder = new TextEncoder();
+    private static readonly kBusy = TaskManager.kTextEncoder.encode("Busy");
     private static readonly kTextDecoder: TextDecoder = new TextDecoder("utf-8", { fatal: false });
 
     /** 脚本端任务/流 ID 分配器（奇数步进 1, 3, 5...，上限 2^52-1，与宿主偶数号段及连接层控制 ID 段物理隔离） */
     private static readonly kMaxBusinessTaskId: number = 0x000fffffffffffff;
-    private static readonly kMaxFrameBytes: number = 64 * 1024 * 1024;
     /** 与 common/sync-limits.h 一致，覆盖 Native、HTTP Wheel 和 WASM 同步入口。 */
     private static readonly kMaxSyncDepth: number = 64;
     private m_taskId: number = 1;
 
+    /** 每个连接的等待表独立，同一 ID 在不同宿主连接上可以分别匹配。 */
     private readonly m_clients = new Map<number, TaskReplies>();
     private readonly m_event = new EngineEvent();
+    /** Set 按插入顺序遍历，支持取消和同流同步调用提前取走指定项。 */
     private readonly m_work = new Set<Work>();
+    /** 当前排队的唤醒函数，同时用于识别销毁前留下的旧回调。 */
     private m_scheduled?: () => void;
 
+    /** 同步栈、用户回调及已排队的前序工作都会影响当前异步请求的发送时机。 */
     private shouldDefer(): boolean {
         return syncState.depth > 0 || syncState.dispatchDepth > 0 || this.m_work.size > 0;
     }
@@ -83,6 +144,7 @@ export class TaskManager extends Manager {
         this.scheduleDrain();
     }
 
+    /** 同一时刻只安排一次排空。若微任务在重入期间执行，改用定时器等外层调用退出。 */
     private scheduleDrain(): void {
         if (this.m_scheduled || !this.m_work.size) return;
         const run = () => {
@@ -99,6 +161,7 @@ export class TaskManager extends Manager {
         queueMicrotask(run);
     }
 
+    /** 每轮只消费进入时已有的工作，即使用户回调抛错也会重新安排剩余项。 */
     private drain(): void {
         // 按快照处理，新产生的工作留到下一轮。同步流帧可能已提前取走前序帧。
         try {
@@ -113,6 +176,7 @@ export class TaskManager extends Manager {
         }
     }
 
+    /** 完成回调内的新异步请求应排在当前派发之后，异常退出时也要恢复深度。 */
     private dispatchCompletion(fn: Completion, destroying: boolean): void {
         syncState.dispatchDepth++;
         try {
@@ -122,11 +186,13 @@ export class TaskManager extends Manager {
         }
     }
 
+    /** 回复可以立即匹配，但向业务层交付结果必须遵循当前调用栈的派发顺序。 */
     private complete(fn: Completion): void {
         if (this.shouldDefer()) this.enqueue(fn);
         else this.dispatchCompletion(fn, false);
     }
 
+    /** 发送前校验连接和等待项的对象身份。任务在排队期间可能已被取消，ID 也可能已复用。 */
     private sendQueued({ clientId, replies, wait, seq, bytes }: QueuedSend): void {
         if (this.m_clients.get(clientId) !== replies || replies.pending(wait.id, seq) !== wait) return;
         wait.queued = false;
@@ -136,7 +202,7 @@ export class TaskManager extends Manager {
             else this.complete(destroying => {
                 if (destroying) return;
                 this.m_event.emit(ETaskEventType.kCancel, clientId, {
-                    version: replies.version, type: EnvelopeType.Cancel, ctrl: 0, id: wait.id, seq,
+                    type: EnvelopeType.Cancel, ctrl: 0, id: wait.id, seq,
                     flag: 0, payload: TaskManager.kEmptyPayload,
                 });
             });
@@ -157,9 +223,12 @@ export class TaskManager extends Manager {
     /** 可复用的发送编码缓冲区与同步回复接收缓冲区（配合 m_syncInUse 支持重入安全） */
     private m_sendBuffer: Uint8Array = new Uint8Array(4096);
     private m_syncReplyBuffer: Uint8Array = new Uint8Array(64 * 1024);
+    /** 外层同步调用借用共享缓冲区期间，嵌套调用必须使用独立存储。 */
     private m_syncInUse: boolean = false;
+    /** 原生层为当前实例登记的缓冲槽，0 表示尚未登记。 */
     private m_syncSlotId: number = 0;
 
+    /** 停止收发，结算等待中的回调，再移除业务监听器。旧队列不能跨越下一次初始化。 */
     destroy(): void {
         // 预注册缓冲区由持有原生绑定的连接服务统一注销。
         this.m_syncSlotId = 0;
@@ -176,6 +245,7 @@ export class TaskManager extends Manager {
         this.m_event.removeAllListeners();
     }
 
+    /** 先撤销连接，再按顺序交付已经匹配的结果、失败通知和关闭事件。未公开的连接不触发 onClose。 */
     private closeClient(clientId: number, exposed = false): void {
         const replies = this.m_clients.get(clientId);
         if (!replies) return;
@@ -195,7 +265,7 @@ export class TaskManager extends Manager {
     }
 
     /** 先准备收发状态，允许 onBeforeExpose 发起初始化请求。 */
-    prepareClient(clientId: number, envelopeVersion: number, syncFlag = false): void {
+    prepareClient(clientId: number, envelopeVersion?: number, syncFlag = false): void {
         this.m_clients.set(clientId, new TaskReplies(envelopeVersion ?? envelopeProtoVersion(), syncFlag));
     }
 
@@ -229,20 +299,22 @@ export class TaskManager extends Manager {
                     break;
                 case EnvelopeType.Response: {
                     // 优先消费匹配的等待回调，未命中则作为兜底回复派发
+                    // 尚未真正发出的请求不可能已有回复，不能让迟到帧取走它的等待项。
                     if (replies.pending(envelope.id, seq)?.queued) break;
                     const waiting = replies.takeAsync(envelope.id, seq);
                     // decodeEnvelope 的 payload 可能借用通道缓冲区。
-                    if (this.shouldDefer()) envelope.payload = new Uint8Array(envelope.payload);
+                    const reply = businessEnvelope(envelope);
+                    if (this.shouldDefer()) reply.payload = new Uint8Array(envelope.payload);
                     this.complete(destroying => {
                         if (waiting?.callback) {
-                            invokeListener(waiting.callback, [destroying ? null : envelope]);
+                            invokeListener(waiting.callback, [destroying ? null : reply]);
                             return;
                         }
                         if (destroying) return;
                         // 正常关闭仍交付已匹配的 ExpectReply，不向复用同一 ID 的新连接投递。
                         const current = this.m_clients.get(clientId);
                         if (current === replies || (!current && waiting)) {
-                            this.m_event.emit(ETaskEventType.kReply, clientId, envelope);
+                            this.m_event.emit(ETaskEventType.kReply, clientId, reply);
                         }
                     });
                     break;
@@ -258,7 +330,7 @@ export class TaskManager extends Manager {
                     const { matched, callbacks } = replies.cancel(envelope.id, seq);
                     this.notifyCancelled(callbacks);
                     if (!matched) {
-                        this.m_event.emit(ETaskEventType.kCancel, clientId, envelope);
+                        this.m_event.emit(ETaskEventType.kCancel, clientId, businessEnvelope(envelope));
                     }
                     break;
                 }
@@ -266,10 +338,12 @@ export class TaskManager extends Manager {
         });
     }
 
+    /** 客户端只分配业务区间内的奇数 ID，宿主主动发起的调用使用偶数。 */
     private static isValidBusinessOddId(id: number): boolean {
         return Number.isSafeInteger(id) && id >= 1 && id <= TaskManager.kMaxBusinessTaskId && id % 2 === 1;
     }
 
+    /** 接受手动指定的 ID 或序号后前移分配器，避免下一次自动分配立即重号。 */
     private advanceTaskIdPast(usedId: number): void {
         if (usedId >= this.m_taskId) {
             const next = usedId + 2;
@@ -288,16 +362,23 @@ export class TaskManager extends Manager {
     /* ============================== 协议发送三原语（对齐 runtime） ============================== */
 
     /** 发送一帧信封（传入 callback 时注册单次回复回调并自动补齐 ExpectReply）；成功返回使用的 id，失败返回 0 */
-    send(clientId: number, envelope: IEnvelope, callback?: (envelope: Required<IEnvelope> | null) => void): number {
+    send<T extends IRuntimeSendOptions>(
+        clientId: number, envelope: T, callback?: T extends IRuntimeWaitOptions ? ReplyCallback : never,
+    ): number {
         const replies = this.m_clients.get(clientId);
         if (!replies) {
             return 0;
         }
         const type = envelope.type;
-        const expectReply = type !== EnvelopeType.Response && type !== EnvelopeType.Cancel &&
-            (callback !== undefined || ((envelope.ctrl ?? 0) & EnvelopeCtrl.ExpectReply) !== 0);
+        const expectReply = callback !== undefined || ((envelope.ctrl ?? 0) & EnvelopeCtrl.ExpectReply) !== 0;
+        if (expectReply && !canWaitForReply(envelope)) return 0;
         const queued = expectReply && this.shouldDefer();
-        const encoded = this.encode(replies.version, envelope, expectReply ? EnvelopeCtrl.ExpectReply : EnvelopeCtrl.None, queued);
+        // 回复可能在异步续体里发出，必须从原请求取回 CID。
+        const causalityId = type === EnvelopeType.Response
+            ? replies.inboundCausalityId(envelope.id, envelope.seq ?? 0)
+            : type === EnvelopeType.Cancel ? 0n : nextCausalityId();
+        if (causalityId === undefined) return 0;
+        const encoded = this.encode(replies.version, envelope, expectReply ? EnvelopeCtrl.ExpectReply : EnvelopeCtrl.None, causalityId, queued);
         if (!encoded) {
             return 0;
         }
@@ -308,9 +389,6 @@ export class TaskManager extends Manager {
             // 发送后再回调，防止重入覆盖发送缓冲区。
             const sent = connect.sendMsg(clientId, bytes);
             this.notifyCancelled(replies.cancel(id, seq).callbacks);
-            if (callback) {
-                this.notifyCancelled([callback]);
-            }
             return sent ? id : 0;
         }
         if (type === EnvelopeType.Response && !replies.takeInbound(id, seq)) {
@@ -336,18 +414,25 @@ export class TaskManager extends Manager {
         return id;
     }
 
+    /** JS 反调中传入的 RESPONSE 必须能单向回包，否则对端可能一直阻塞。取消只能显式发起。 */
+    private forwardResponse(clientId: number, message: IRuntimeSendOptions): null {
+        if (message.type === EnvelopeType.Response) {
+            this.send(clientId, message);
+        }
+        return null;
+    }
+
     /** 异步发送一帧信封并 Promise 等待匹配 RESPONSE；发送失败、取消或断连时返回 null */
-    sendAsync(clientId: number, envelope: IEnvelope): Promise<Required<IEnvelope> | null> {
-        if (envelope.type === EnvelopeType.Cancel || envelope.type === EnvelopeType.Response) {
-            this.send(clientId, envelope);
-            return Promise.resolve(null);
+    sendAsync(clientId: number, envelope: IRuntimeWaitOptions, onTaskId?: (id: number) => void): Promise<IRuntimeEnvelope | null> {
+        if (!canWaitForReply(envelope)) {
+            return Promise.resolve(this.forwardResponse(clientId, envelope));
         }
         return new Promise((resolve) => {
-            const id = this.send(clientId, envelope, (reply: Required<IEnvelope> | null) => {
-                resolve(reply);
-            });
+            const id = this.send(clientId, envelope, resolve);
             if (id === 0) {
                 resolve(null);
+            } else {
+                onTaskId?.(id);
             }
         });
     }
@@ -357,29 +442,30 @@ export class TaskManager extends Manager {
         return syncState.depth > 0;
     }
 
-    /** 同步阻塞发送一帧信封并等待匹配 RESPONSE（CANCEL 与 RESPONSE 始终走单向发送并返回 null） */
-    sendSync(clientId: number, envelope: IEnvelope): Required<IEnvelope> | null {
-        if (envelope.type === EnvelopeType.Cancel || envelope.type === EnvelopeType.Response) {
-            this.send(clientId, envelope);
-            return null;
+    /** 同步阻塞发送请求、流或事件，并等待匹配的 RESPONSE。 */
+    sendSync(clientId: number, envelope: IRuntimeWaitOptions): IRuntimeEnvelope | null {
+        if (!canWaitForReply(envelope)) {
+            return this.forwardResponse(clientId, envelope);
         }
         const replies = this.m_clients.get(clientId);
         if (!replies || syncState.depth >= TaskManager.kMaxSyncDepth) {
             return null;
         }
-        const encoded = this.encode(replies.version, envelope, replies.syncCtrl);
+        const causalityId = syncState.dispatch || nextCausalityId();
+        const encoded = this.encode(replies.version, envelope, replies.syncCtrl, causalityId);
         if (!encoded || !replies.acquireSync(encoded.id, encoded.seq)) {
             return null;
         }
-        syncState.depth++;
+        const caller = syncState.dispatch;
+        const parent = enterWait(causalityId);
         try {
             this.sendPrecedingFrames(clientId, envelope.type, encoded.id);
             const replyBytes = this.m_application.connectManager().sendSync(clientId, encoded.bytes);
             const reply = replyBytes !== null ? decodeEnvelope(replyBytes) : null;
             return reply?.version === replies.version && reply.type === EnvelopeType.Response && reply.id === encoded.id && reply.seq === encoded.seq
-                ? reply : null;
+                ? businessEnvelope(reply) : null;
         } finally {
-            syncState.depth--;
+            leaveWait(parent, caller);
             replies.releaseSync(encoded.id, encoded.seq);
         }
     }
@@ -397,7 +483,7 @@ export class TaskManager extends Manager {
         const version = replies.version;
         const headerSize = envelopeHeaderSize(version);
         const totalLen = headerSize + payloadLen;
-        if (headerSize === 0 || totalLen > TaskManager.kMaxFrameBytes) {
+        if (headerSize === 0 || totalLen > MAX_WIRE_FRAME_BYTES) {
             return null;
         }
         const id = this.nextId();
@@ -418,9 +504,10 @@ export class TaskManager extends Manager {
             replyBuf = new Uint8Array(64 * 1024);
         }
 
-        syncState.depth++;
+        const caller = syncState.dispatch;
+        const parent = enterWait(caller || nextCausalityId());
         try {
-            if (!writeEnvelopeHeader(reqBuf, EnvelopeType.Request, replies.syncCtrl, id, 0, flag, payloadLen, version)) {
+            if (!writeEnvelopeHeader(reqBuf, EnvelopeType.Request, replies.syncCtrl, id, 0, flag, payloadLen, version, syncState.waiting)) {
                 return null;
             }
             if (payloadLen > 0) {
@@ -456,7 +543,7 @@ export class TaskManager extends Manager {
             }
             return null;
         } finally {
-            syncState.depth--;
+            leaveWait(parent, caller);
             replies.releaseSync(id);
             if (acquiredShared) {
                 this.m_syncInUse = false;
@@ -464,10 +551,19 @@ export class TaskManager extends Manager {
         }
     }
 
-    /** 同步等待中延期独立的异步回执请求，旧端保持原有重入规则。 */
-    private routeInbound(eventType: ETaskEventType, clientId: number, replies: TaskReplies, envelope: Required<IEnvelope>): void {
+    /** 同步等待时，异步请求延期，其他调用链的同步请求在进入业务前回错。 */
+    private routeInbound(eventType: ETaskEventType, clientId: number, replies: TaskReplies, envelope: Required<IWireEnvelope>): void {
         const sync = (envelope.ctrl & EnvelopeCtrl.Sync) !== 0;
-        envelope.ctrl &= ~EnvelopeCtrl.Sync;
+        if (sync && this.isWaitingSync() && envelope.causalityId !== syncState.waiting) {
+            // 不占用入站回复表，也不触发该任务的监听器。
+            const busy = encodeEnvelope({
+                version: envelope.version, type: EnvelopeType.Response, ctrl: EnvelopeCtrl.Error,
+                id: envelope.id, seq: envelope.seq, causalityId: envelope.causalityId,
+                flag: envelope.flag, payload: TaskManager.kBusy,
+            });
+            if (busy) this.m_application.connectManager().sendMsg(clientId, busy);
+            return;
+        }
         if (replies.syncFlag && (this.isWaitingSync() || this.m_work.size)) {
             let defer = !sync && (envelope.ctrl & EnvelopeCtrl.ExpectReply) !== 0;
             // 同一流或订阅的单向帧不得越过前序帧。同步步进则先派发它依赖的前序帧。
@@ -493,6 +589,7 @@ export class TaskManager extends Manager {
         this.dispatchInboundWithErrorReply(eventType, clientId, envelope);
     }
 
+    /** 数字连接 ID 可能复用，只有登记时的回复表仍生效才能向该连接交付。 */
     private dispatchQueuedInbound({ clientId, replies, eventType, envelope }: QueuedInbound): void {
         if (this.m_clients.get(clientId) === replies) {
             this.dispatchInboundWithErrorReply(eventType, clientId, envelope);
@@ -511,24 +608,29 @@ export class TaskManager extends Manager {
     }
 
     /** 派发可能期望回执的入站帧；无处理器、抛错或同步重入期间未当场回包均自动回传 RESPONSE | ERROR */
-    private dispatchInboundWithErrorReply(eventType: ETaskEventType, clientId: number, envelope: Required<IEnvelope>): void {
+    private dispatchInboundWithErrorReply(eventType: ETaskEventType, clientId: number, envelope: Required<IWireEnvelope>): void {
         // 收到 Host 的同步调用时，Client 自身的等待深度可能仍为零。
+        const previous = syncState.dispatch;
+        syncState.dispatch = envelope.causalityId;
         syncState.dispatchDepth++;
         try {
             this.dispatchInbound(eventType, clientId, envelope);
         } finally {
             syncState.dispatchDepth--;
+            syncState.dispatch = previous;
         }
     }
 
-    private dispatchInbound(eventType: ETaskEventType, clientId: number, envelope: Required<IEnvelope>): void {
+    /** 对需要回复的帧先登记再调用业务代码，使监听器能在回调内立即回复或取消。 */
+    private dispatchInbound(eventType: ETaskEventType, clientId: number, envelope: Required<IWireEnvelope>): void {
         const expectReply = (envelope.ctrl & EnvelopeCtrl.ExpectReply) !== 0 && envelope.id !== 0;
         if (!expectReply) {
-            this.m_event.emit(eventType, clientId, envelope);
+            this.m_event.emit(eventType, clientId, businessEnvelope(envelope));
             return;
         }
         const replies = this.m_clients.get(clientId);
-        const reply = replies?.beginInbound(envelope);
+        if (!replies) return;
+        const reply = replies.beginInbound(envelope);
         if (!reply) {
             return;
         }
@@ -536,7 +638,7 @@ export class TaskManager extends Manager {
             this.sendErrorReply(clientId, reply, new Error("No handler registered"));
             return;
         }
-        const result = this.m_event.emitCapturingError(eventType, clientId, envelope);
+        const result = this.m_event.emitCapturingError(eventType, clientId, businessEnvelope(envelope));
         if (result.hasError) {
             this.sendErrorReply(clientId, reply, result.error);
         } else if (this.isWaitingSync() && replies.owns(reply)) {
@@ -564,6 +666,7 @@ export class TaskManager extends Manager {
         });
     }
 
+    /** 快速入口只返回载荷视图。协议不匹配返回 null，远端业务错误转为异常。 */
     private unwrapSyncReplyPayload(frame: Uint8Array, frameLen: number, version: number, expectedId: number, flag: number): Uint8Array | null {
         const payload = readEnvelopePayload(frame, frameLen, EnvelopeType.Response, expectedId);
         if (payload === null || envelopePayloadVersion(frame) !== version || envelopePayloadSeq(frame) !== 0) {
@@ -578,8 +681,8 @@ export class TaskManager extends Manager {
         return payload;
     }
 
-    /** 由通道选择同步或异步入口，控制帧由各入口按单向发送处理。 */
-    sendAuto(clientId: number, envelope: IEnvelope): Promise<Required<IEnvelope> | null> {
+    /** 由通道选择同步或异步等待。 */
+    sendAuto(clientId: number, envelope: IRuntimeWaitOptions): Promise<IRuntimeEnvelope | null> {
         if (this.m_application.connectManager().shouldUseSync(clientId)) {
             return Promise.resolve(this.sendSync(clientId, envelope));
         }
@@ -599,22 +702,22 @@ export class TaskManager extends Manager {
     }
 
     /** 监听入站任务请求帧（REQUEST） */
-    onTask(func: (clientId: number, envelope: Required<IEnvelope>) => void): number {
+    onTask(func: (clientId: number, envelope: IRuntimeEnvelope) => void): number {
         return this.m_event.on(ETaskEventType.kTask, func);
     }
 
     /** 监听入站流消息帧（STREAM） */
-    onStream(func: (clientId: number, envelope: Required<IEnvelope>) => void): number {
+    onStream(func: (clientId: number, envelope: IRuntimeEnvelope) => void): number {
         return this.m_event.on(ETaskEventType.kStream, func);
     }
 
     /** 监听入站事件帧（EVENT） */
-    onEvent(func: (clientId: number, envelope: Required<IEnvelope>) => void): number {
+    onEvent(func: (clientId: number, envelope: IRuntimeEnvelope) => void): number {
         return this.m_event.on(ETaskEventType.kEvent, func);
     }
 
     /** 监听未被等待表消费的取消帧（CANCEL） */
-    onCancel(func: (clientId: number, envelope: Required<IEnvelope>) => void): number {
+    onCancel(func: (clientId: number, envelope: IRuntimeEnvelope) => void): number {
         return this.m_event.on(ETaskEventType.kCancel, func);
     }
 
@@ -624,14 +727,14 @@ export class TaskManager extends Manager {
     }
 
     /** 监听未被等待表消费的回复帧（RESPONSE） */
-    onReply(func: (clientId: number, envelope: Required<IEnvelope>) => void): number {
+    onReply(func: (clientId: number, envelope: IRuntimeEnvelope) => void): number {
         return this.m_event.on(ETaskEventType.kReply, func);
     }
 
     /** 补全帧 id / seq，按连接已协商的版本编码 */
-    private encode(version: number, envelope: IEnvelope, replyCtrl: number, queued = false): { id: number; seq: number; bytes: Uint8Array } | null {
+    private encode(version: number, envelope: IRuntimeSendOptions, replyCtrl: number, causalityId: bigint, queued = false): { id: number; seq: number; bytes: Uint8Array } | null {
         const payload = envelope.payload ?? TaskManager.kEmptyPayload;
-        if (payload.byteLength > TaskManager.kMaxFrameBytes - envelopeHeaderSize(version)) {
+        if (payload.byteLength > MAX_WIRE_FRAME_BYTES - envelopeHeaderSize(version)) {
             return null;
         }
         let ctrl = envelope.ctrl ?? EnvelopeCtrl.None;
@@ -667,6 +770,7 @@ export class TaskManager extends Manager {
         }
 
         let seq = 0;
+        // 每次流或事件发送都需要单独匹配回复，显式序号和自动序号共用同一分配器。
         if (isStreamOrEvent) {
             if (envelope.seq !== undefined && envelope.seq !== 0) {
                 if (!TaskManager.isValidBusinessOddId(envelope.seq)) {
@@ -689,19 +793,38 @@ export class TaskManager extends Manager {
             ctrl,
             seq,
             id,
+            causalityId,
             flag: envelope.flag ?? 0,
             payload,
         }, ownBuffer ? undefined : this.m_sendBuffer);
 
-        if (bytes === null || bytes.byteLength > TaskManager.kMaxFrameBytes) {
+        if (bytes === null || bytes.byteLength > MAX_WIRE_FRAME_BYTES) {
             return null;
         }
         return { id, seq, bytes };
     }
 
+    /** 取消回调与正常完成走同一队列，避免在同步等待中直接调用用户代码。 */
     private notifyCancelled(callbacks: ReplyCallback[]): void {
         for (const callback of callbacks) {
             this.complete(() => invokeListener(callback, [null]));
         }
     }
+}
+
+/** Promise 和回调共用同一份等待表。回调模式只在提交成功后触发。 */
+export function requestAsync(
+    tasks: TaskManager,
+    clientId: number,
+    message: IRuntimeWaitOptions | null,
+    callback?: RuntimeAsyncCallback,
+    onTaskId?: (id: number) => void,
+): Promise<IRuntimeEnvelope | null> | boolean {
+    if (!message) return callback ? false : Promise.resolve(null);
+    if (!callback) {
+        return tasks.sendAsync(clientId, message, onTaskId);
+    }
+    const id = tasks.send(clientId, message, reply => callback(clientId, reply));
+    if (id) onTaskId?.(id);
+    return id !== 0;
 }

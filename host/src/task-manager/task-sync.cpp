@@ -1,4 +1,5 @@
 #include "task-manager.h"
+#include "runtime-api/runtime-internal.h"
 #include "application/application.h"
 #include "connect-manager/connect-manager.h"
 #include "sync-limits.h"
@@ -32,6 +33,7 @@ namespace rapidlink
 #endif
     }
 
+    /** 先在锁内推进通知序号再唤醒，等待方可识别进入休眠前已发生的通知。 */
     void FTaskManager::notifySyncWaiters()
     {
         {
@@ -51,16 +53,16 @@ namespace rapidlink
             return;
         }
         const size_t payloadLen = frame.payload ? frame.payloadLen : 0U;
-        if (payloadLen > SIZE_MAX - sizeof(envelope_t))
+        if (payloadLen > SIZE_MAX - sizeof(runtime_envelope_t))
         {
             return;
         }
-        auto *reply = static_cast<envelope_t *>(std::malloc(sizeof(envelope_t) + payloadLen));
+        auto *reply = static_cast<runtime_envelope_t *>(std::malloc(sizeof(runtime_envelope_t) + payloadLen));
         if (!reply)
         {
             return;
         }
-        *reply = frame;
+        *reply = runtime_message_view(frame);
         auto *payload = reinterpret_cast<uint8_t *>(reply + 1);
         if (payloadLen)
         {
@@ -139,6 +141,7 @@ namespace rapidlink
         return ctx.ok;
     }
 
+    /** 子层退出时恢复父层的入站顺序，只有最外层退出才切回正常调度。 */
     void FTaskManager::leaveSync()
     {
         this->m_syncCalls.pop();
@@ -168,7 +171,7 @@ namespace rapidlink
     }
 
     /** 同步发送一帧信封并在主线程等待回复（仅主线程调用） */
-    bool FTaskManager::sendSync(uint32_t clientId, const envelope_t &envelope, envelope_t **outReply)
+    bool FTaskManager::sendSync(uint32_t clientId, const envelope_t &envelope, runtime_envelope_t **outReply)
     {
         // 在带出前序帧、轮询和登记等待之前拒绝超深调用。
         if (this->m_stopping || this->m_syncCalls.depth() >= kMaxSyncDepth)
@@ -191,6 +194,9 @@ namespace rapidlink
 
         const uint32_t version = client->second.envelopeProtoVersion;
         envelope_t request = envelope;
+        request.causalityId = m_dispatchCausalityId ? m_dispatchCausalityId : nextCausalityId();
+        // 等待泵本身不继承调用者的上下文，反调由 dispatchBusiness 重新建立。
+        FCausalityScope suspended(m_dispatchCausalityId, 0ULL);
         if (client->second.syncFlag)
         {
             request.ctrl |= ENVELOPE_CTRL_SYNC;
@@ -207,7 +213,8 @@ namespace rapidlink
 
         FSyncContext ctx;
         ctx.outReply = outReply;
-        this->m_syncCalls.push(ctx, clientId, envelope, ++this->m_callGeneration);
+        // 发送失败也必须弹出本层并恢复父层，避免同步状态残留到下一次调用。
+        this->m_syncCalls.push(ctx, clientId, request, ++this->m_callGeneration);
         struct FSyncGuard
         {
             FTaskManager *self;

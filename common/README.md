@@ -7,6 +7,7 @@
 | [shared-memory](shared-memory/native-layout.h) | Windows 和 POSIX 的槽位、等待标记、通知状态及命名后缀 | 宿主创建映射，客户端打开映射。两端各自完成原子操作、等待和唤醒。WASM 使用独立的多槽布局。 |
 | [host-registry](host-registry/host-registry-reader.h) | 目录解析、记录编解码、锁位置、枚举、清理和排序 | [宿主写入端](../host/src/host-manager/host-registry-writer.h)创建目录、发布记录、持有存活锁和注销。 |
 | [protocol](protocol/handshake.h) | 控制帧编号、握手能力、宿主信息、元数据编码和大小限制 | 两端各自负责握手流程、任务调度和连接状态。TypeScript 的浏览器实现独立编译。 |
+| [wire-frame.h](protocol/wire-frame.h) | 原生共享内存的帧版本和长度验证，区分半包与不可恢复的帧头错误 | 浏览器和 WASM 客户端的大小限制在 [wire-limits.ts](../client/typescript/src/wire-limits.ts) 中维护。 |
 | [sync-limits.h](sync-limits.h) | 原生端的同步嵌套上限为 64 层 | Host 和 Client 分别统计本地调用深度。TypeScript 端在 [TaskManager](../client/typescript/src/task/task.manager.ts) 中按 JS 线程计数。 |
 
 ## 兼容性验证

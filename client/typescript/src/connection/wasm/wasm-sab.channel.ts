@@ -17,11 +17,13 @@ export class WasmSabChannel {
     private readonly m_hub: WasmSabHub;
     private readonly m_slotIndex: number;
     private readonly m_clientId: number;
+    /** 当前槽位控制区的起始索引，单位为 Int32 元素。 */
     private readonly m_base: number;
     private readonly m_reqByteOff: number;
     private readonly m_repByteOff: number;
 
     private m_closed: boolean = false;
+    /** 等待请求槽腾空的分片，保持原始发送顺序。 */
     private m_outboundChunks: Array<Uint8Array> = [];
     /** 只保留当前未完成的包头或整帧，后续分片直接写入目标位置。 */
     private m_recvBuffer: Uint8Array | null = null;
@@ -29,11 +31,13 @@ export class WasmSabChannel {
     /** 同一槽拆出的完整帧由所有重入层共享，先消费旧帧再读取新槽。 */
     private readonly m_readyFrames: Uint8Array[] = [];
     private m_readyIndex = 0;
+    /** 本通道最内层的同步等待，父层可通过 parent 找回。 */
     private m_syncWait: SyncReplyWait | null = null;
     private m_onMsg: ((data: Uint8Array) => void) | null = null;
     private m_onClose: (() => void) | null = null;
     private readonly m_boundPump: () => void;
 
+    /** 将一条客户端连接绑定到 Hub 分配的槽位，缓存控制区和双向数据区的偏移。 */
     constructor(hub: WasmSabHub, slotIndex: number, clientId: number) {
         this.m_hub = hub;
         this.m_slotIndex = slotIndex;
@@ -45,9 +49,12 @@ export class WasmSabChannel {
         this.m_hub.addReplyListener(this.m_boundPump);
     }
 
+    /** 返回本次绑定的客户端 ID，区别于会被复用的物理槽位号。 */
     get clientId(): number { return this.m_clientId; }
+    /** 返回当前通道占用的 Hub 槽位下标。 */
     get slotIndex(): number { return this.m_slotIndex; }
 
+    /** 同时检查本地状态、宿主状态和共享槽的归属，防止旧通道访问复用的槽位。 */
     isOpen(): boolean {
         if (this.m_closed || this.m_hub.isClosed()) {
             return false;
@@ -182,6 +189,7 @@ export class WasmSabChannel {
         }
     }
 
+    /** 仅在请求槽空闲时写入。先复制数据和长度，最后通过原子序号发布给 Worker。 */
     private tryWriteRequestChunk(chunk: Uint8Array): boolean {
         if (Atomics.load(this.m_hub.i32, this.m_base + P.SLOT_REQ_SEQ) !== 0) {
             return false;
@@ -193,6 +201,7 @@ export class WasmSabChannel {
         return true;
     }
 
+    /** 请求槽仍忙时保留队首分片，等下一次处理通道时继续发送。 */
     private flushOutbound(): void {
         while (this.m_outboundChunks.length > 0 && this.isOpen()) {
             if (!this.tryWriteRequestChunk(this.m_outboundChunks[0])) {
@@ -227,6 +236,7 @@ export class WasmSabChannel {
         if (len === 0 || len > this.m_hub.chunkCapacity) {
             Atomics.store(this.m_hub.i32, this.m_base + P.SLOT_REP_SEQ, 0);
             Atomics.notify(this.m_hub.i32, this.m_base + P.SLOT_REP_SEQ, 1);
+            this.close();
             return false;
         }
 
@@ -248,7 +258,8 @@ export class WasmSabChannel {
             if (this.m_recvBuffer === null) {
                 const frameLen = this.peekFrameLength(chunk, offset);
                 if (frameLen < 0) {
-                    break;
+                    this.close();
+                    return;
                 }
                 if (offset === 0 && frameLen === chunk.byteLength) {
                     this.deliverFrame(chunk);
@@ -269,14 +280,17 @@ export class WasmSabChannel {
             this.m_recvBuffer = null;
             this.m_recvSize = 0;
             // 版本前缀也可能跨槽。先补齐对应版本的包头，再按声明长度补齐 payload。
-            const headerSize = envelopeHeaderSize(envelopePayloadVersion(buffer));
+            const version = envelopePayloadVersion(buffer);
+            const headerSize = version && envelopeHeaderSize(version);
             if (!headerSize) {
-                break;
+                this.close();
+                return;
             }
             if (buffer.length <= headerSize) {
                 const target = buffer.length < headerSize ? headerSize : this.peekFrameLength(buffer, 0);
                 if (target <= 0) {
-                    break;
+                    this.close();
+                    return;
                 }
                 if (target > buffer.length) {
                     this.m_recvBuffer = new Uint8Array(target);

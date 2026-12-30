@@ -2,7 +2,7 @@
 
 #define NANOTIME_IMPLEMENTATION
 #include "nanotime.h"
-#include "envelope.h"
+#include "protocol/wire-frame.h"
 
 #include <algorithm>
 #include <thread>
@@ -40,6 +40,7 @@ bool SharedMemoryTransport::open(const std::string &channelName, uint32_t envelo
 	return true;
 }
 
+/** 请求槽被占用时只重试当前分片。每轮检查关闭和取消标志，断连后及时解除阻塞。 */
 bool SharedMemoryTransport::sendChunkBlocking(const uint8_t *data, uint32_t len)
 {
 	uint32_t spinCount = 0U;
@@ -110,6 +111,7 @@ bool SharedMemoryTransport::send(const uint8_t *data, uint32_t len)
 	return true;
 }
 
+/** 升级握手阶段直接读取宿主写入的通道名称，尚未进入 Envelope 拆帧流程。 */
 bool SharedMemoryTransport::pollRawChunk(std::vector<uint8_t> &chunk)
 {
 	if (!this->m_open.load(std::memory_order_acquire) || this->m_client == nullptr)
@@ -129,6 +131,7 @@ bool SharedMemoryTransport::pollRawChunk(std::vector<uint8_t> &chunk)
 	return result;
 }
 
+/** 按当前读偏移取出一帧，半帧保留到下次收到分片后继续拼接。 */
 bool SharedMemoryTransport::extractBufferedMessage(std::vector<uint8_t> &message)
 {
 	const uint32_t headerSize = this->m_headerSize;
@@ -137,17 +140,16 @@ bool SharedMemoryTransport::extractBufferedMessage(std::vector<uint8_t> &message
 		return false;
 	}
 	const size_t available = this->m_recvBuffer.size() - this->m_recvOffset;
-	if (available < headerSize)
+	if (available < sizeof(uint32_t))
 	{
 		return false;
 	}
 
 	const uint8_t *header = this->m_recvBuffer.data() + this->m_recvOffset;
-	const uint32_t payloadLen = envelope_payload_len(header, static_cast<uint32_t>(available));
-	const uint32_t maxPayloadLen = kMaxMessageBytes - headerSize;
-	if (payloadLen > maxPayloadLen)
+	uint32_t frameLen = 0U;
+	if (!rapidlink::wireFrameLength(header, static_cast<uint32_t>(available), headerSize, frameLen))
 	{
-		/** 异常超长包头：仅标记断开并唤醒监听线程，由上层先 join 再 close 释放映射 */
+		/** 版本不符或包头超长：仅标记断开并唤醒监听线程，由上层先 join 再 close 释放映射 */
 		this->m_recvBuffer.clear();
 		this->m_recvOffset = 0U;
 		this->m_cancelled.store(true, std::memory_order_release);
@@ -156,8 +158,7 @@ bool SharedMemoryTransport::extractBufferedMessage(std::vector<uint8_t> &message
 		return false;
 	}
 
-	const size_t frameLen = static_cast<size_t>(headerSize) + payloadLen;
-	if (available < frameLen)
+	if (frameLen == 0U || available < frameLen)
 	{
 		return false;
 	}
@@ -178,6 +179,7 @@ bool SharedMemoryTransport::extractBufferedMessage(std::vector<uint8_t> &message
 	return true;
 }
 
+/** 单次最多交付一帧。先处理累积区，再尝试从共享槽直接交给同步等待者。 */
 SharedMemoryTransport::PollResult SharedMemoryTransport::pollOne(
 	std::vector<uint8_t> &message, DirectConsumeFn tryDirect, void *userData)
 {
@@ -202,7 +204,6 @@ SharedMemoryTransport::PollResult SharedMemoryTransport::pollOne(
 	}
 
 	/** 无可读回复槽时无锁快返 */
-	const uint32_t maxPayloadLen = kMaxMessageBytes - headerSize;
 	while (this->m_open.load(std::memory_order_acquire))
 	{
 		const uint8_t *slotData = nullptr;
@@ -220,8 +221,8 @@ SharedMemoryTransport::PollResult SharedMemoryTransport::pollOne(
 		/** 快路径：缓存为空且当前槽位恰好是一条完整消息 */
 		if (this->m_recvBuffer.empty() && slotLen >= headerSize)
 		{
-			const uint32_t payloadLen = envelope_payload_len(slotData, slotLen);
-			if (payloadLen <= maxPayloadLen && payloadLen == slotLen - headerSize)
+			uint32_t frameLen = 0U;
+			if (rapidlink::wireFrameLength(slotData, slotLen, headerSize, frameLen) && frameLen == slotLen)
 			{
 				/** 优先直接拷贝至调用方同步等待缓冲区（1 次 memcpy 零中间拷贝），随后立刻归还槽位 */
 				if (tryDirect != nullptr && tryDirect(userData, slotData, slotLen))
@@ -259,6 +260,7 @@ bool SharedMemoryTransport::hasReadableSlot() const
 	return this->m_client->hasReadableData();
 }
 
+/** 设置客户端等待回复的标志，宿主据此决定发布数据后是否需要系统唤醒。 */
 void SharedMemoryTransport::setReplyWaiting(bool waiting)
 {
 	if (this->m_client != nullptr)
@@ -285,6 +287,7 @@ bool SharedMemoryTransport::isOpen() const
 	return this->m_open.load(std::memory_order_acquire);
 }
 
+/** 请求终止忙槽等待，底层映射仍由关闭流程回收。 */
 void SharedMemoryTransport::cancelSends()
 {
 	this->m_cancelled.store(true, std::memory_order_release);

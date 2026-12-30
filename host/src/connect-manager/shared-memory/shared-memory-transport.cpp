@@ -40,6 +40,7 @@ namespace rapidlink
 		return true;
 	}
 
+	/** 正常轮询时直接转交入站帧。在阻塞发送中代收的帧必须复制，稍后再进入业务代码。 */
 	void FSharedMemoryTransport::onServerRecv(void *userData, const uint8_t *data, uint32_t len)
 	{
 		FSharedMemoryTransport *self = static_cast<FSharedMemoryTransport *>(userData);
@@ -59,6 +60,7 @@ namespace rapidlink
 		}
 	}
 
+	/** 对端也可能在等待请求槽可写。持有发送锁时只腾出请求槽，暂存收到的数据。 */
 	void FSharedMemoryTransport::drainIncomingLocked()
 	{
 		if (this->m_server == nullptr)
@@ -73,11 +75,13 @@ namespace rapidlink
 			~FDeferGuard() { this->flag = this->prev; }
 		} deferGuard(this->m_deferRecv);
 
+		this->m_server->dispatchReadyFrames();
 		while (this->m_server != nullptr && this->m_server->poll())
 		{
 		}
 	}
 
+	/** 按原顺序交付阻塞发送期间代收的帧，回调前移出当前项，允许嵌套轮询。 */
 	bool FSharedMemoryTransport::deliverDeferred()
 	{
 		bool delivered = false;
@@ -117,6 +121,7 @@ namespace rapidlink
 		this->m_hasDeferredRecv.store(false, std::memory_order_release);
 	}
 
+	/** 大帧按序逐片发送。等待对端释放回复槽时继续腾出本端请求槽。 */
 	bool FSharedMemoryTransport::sendChunkBlocking(const uint8_t *data, uint32_t len, const uint8_t *tail, uint32_t tailLen)
 	{
 		uint32_t spinCount = 0U;
@@ -157,6 +162,7 @@ namespace rapidlink
 		return this->sendParts(data, len, nullptr, 0U);
 	}
 
+	/** 两段输入分别借用包头和业务载荷。能够立即写完时直接提交，延期发送时由队列保存字节。 */
 	bool FSharedMemoryTransport::sendParts(const uint8_t *head, uint32_t headLen, const uint8_t *body, uint32_t bodyLen)
 	{
 		if (head == nullptr || headLen == 0U || (bodyLen > 0U && body == nullptr))
@@ -250,6 +256,7 @@ namespace rapidlink
 		return true;
 	}
 
+	/** 先尝试推进积压的出站帧，再交付已暂存的入站消息，最后读取新到达的数据。 */
 	bool FSharedMemoryTransport::poll()
 	{
 		if (!this->m_open.load(std::memory_order_acquire) || this->m_server == nullptr)
@@ -260,7 +267,7 @@ namespace rapidlink
 		const bool hasPending = this->m_hasPending.load(std::memory_order_acquire);
 		const bool hasDeferred = this->m_hasDeferredRecv.load(std::memory_order_acquire);
 		/** 无锁快路径：既无待发消息也无暂存/可读请求槽时直接返回，降低微秒级轮询开销 */
-		if (!hasPending && !hasDeferred && !this->m_server->hasReadableData())
+		if (!hasPending && !hasDeferred && !this->m_server->hasReadyFrames() && !this->m_server->hasReadableData())
 		{
 			return false;
 		}
@@ -304,6 +311,11 @@ namespace rapidlink
 			return hasActivity;
 		}
 
+		if (this->m_server->hasReadyFrames())
+		{
+			this->m_server->dispatchReadyFrames();
+			hasActivity = true;
+		}
 		if (this->m_server->poll())
 		{
 			hasActivity = true;
@@ -328,7 +340,7 @@ namespace rapidlink
 		return this->m_open.load(std::memory_order_acquire) &&
 			   this->m_server != nullptr &&
 			   (this->m_hasDeferredRecv.load(std::memory_order_acquire) ||
-				this->m_server->hasReadableData());
+				this->m_server->hasReadyFrames() || this->m_server->hasReadableData());
 	}
 
 	void FSharedMemoryTransport::setRequestWaiting(bool waiting)

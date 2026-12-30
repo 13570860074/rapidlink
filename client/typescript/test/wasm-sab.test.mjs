@@ -526,6 +526,74 @@ test("按实际调用入口和握手结果选择 Sync，不改动调用者信封
     }
 });
 
+test("CID 只沿直接反调传递，独立同步请求在业务前被拒绝，延迟回复仍回传原 CID", async t => {
+    const client = new RuntimeClient();
+    const { ExpectReply, Sync, Error: ErrorCtrl } = EnvelopeCtrl;
+    let receive;
+    const requests = [], responses = [], handled = [];
+    const reg = registerLocalHost({
+        hostType: "cad",
+        createChannel(cid, port) {
+            queueMicrotask(() => receive(hostHello(port, cid, true)));
+            return {
+                isOpen: () => true, onMsg(fn) { receive = fn; }, onClose() {}, close() {},
+                send(bytes) {
+                    const msg = decodeEnvelope(bytes);
+                    if (msg.type === Response) responses.push(msg);
+                    if (msg.type === Request && msg.flag === 13) {
+                        requests.push(msg);
+                        receive(encodeEnvelope({ ...msg, type: Response, ctrl: 0 }));
+                    }
+                    return true;
+                },
+                sendSync(bytes) {
+                    const msg = decodeEnvelope(bytes);
+                    requests.push(msg);
+                    if (msg.flag === 10) {
+                        const callback = { type: Request, id: 2, flag: 11, ctrl: Sync | ExpectReply, payload: new Uint8Array() };
+                        for (const causalityId of [0n, msg.causalityId ^ (1n << 63n), msg.causalityId]) {
+                            receive(encodeEnvelope({ ...callback, causalityId }));
+                        }
+                    }
+                    return encodeEnvelope({ ...msg, type: Response, ctrl: 0 });
+                },
+            };
+        },
+    });
+    t.after(() => { client.destroy(); reg.dispose(); });
+    await client.init();
+    const { clientId } = await client.connectChannelAsync(reg.hostPort);
+    client.onTask((cid, env) => {
+        handled.push(env.id);
+        assert.ok(!("causalityId" in env) && !("reserved" in env));
+        if (env.id === 2) {
+            client.sendRequestSync(cid, 12, new Uint8Array());
+            client.sendAsync(cid, { type: Request, flag: 13 });
+            client.send(cid, { type: Response, id: env.id });
+        } else {
+            return Promise.resolve().then(() => client.send(cid, { type: Response, id: env.id }));
+        }
+    });
+    const result = client.sendSync(clientId, { type: Request, flag: 10, causalityId: 0n });
+    assert.ok(!("causalityId" in result) && !("reserved" in result));
+    const chain = requests[0].causalityId;
+    assert.notEqual(chain, 0n);
+    assert.deepEqual(handled, [2]);
+    assert.deepEqual(responses.map(r => [r.ctrl, r.causalityId, new TextDecoder().decode(r.payload)]), [
+        [ErrorCtrl, 0n, "Busy"], [ErrorCtrl, chain ^ (1n << 63n), "Busy"], [0, chain, ""],
+    ]);
+    await new Promise(resolve => setImmediate(resolve));
+    client.sendRequestSync(clientId, 14, new Uint8Array());
+    assert.deepEqual(requests.map(r => r.flag), [10, 12, 13, 14]);
+    assert.equal(requests[1].causalityId, chain);
+    assert.equal(new Set(requests.map(r => r.causalityId)).size, 3);
+    assert.ok(requests.every(r => r.causalityId !== 0n && r.reserved === 0n));
+    const delayed = 0xfedcba9876543210n;
+    receive(encodeEnvelope({ type: Request, id: 4, ctrl: ExpectReply, flag: 15, causalityId: delayed, payload: new Uint8Array() }));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(responses[3].causalityId, delayed);
+});
+
 test("同步等待暂存独立请求和流帧，保留载荷，处理取消、同流步进和断连", async t => {
     const client = new RuntimeClient();
     const { ExpectReply, Sync, Open, End } = EnvelopeCtrl;
@@ -545,7 +613,8 @@ test("同步等待暂存独立请求和流帧，保留载荷，处理取消、�
                 sendSync(data) {
                     const msg = decodeEnvelope(data);
                     const push = (type, id, seq, ctrl) => {
-                        const raw = encodeEnvelope({ type, id, seq, ctrl, flag: 42, payload: Uint8Array.of(id) });
+                        const causalityId = ctrl & Sync ? msg.causalityId : BigInt(id);
+                        const raw = encodeEnvelope({ type, id, seq, ctrl, causalityId, flag: 42, payload: Uint8Array.of(id) });
                         receive(raw);
                         raw.fill(0);
                     };
@@ -806,4 +875,24 @@ test("无 callback 的 ExpectReply 与同步、异步等待互斥，取消和失
     client.closeChannel(cid);
     assert.equal(client.sendSync(cid, request), null);
     assert.equal(client.taskManager().m_clients.size, 0);
+});
+
+test("SAB 遇到无法定位下一帧的包头时关闭会话，同步等待返回 null", t => {
+    for (const version of [0, 2]) {
+        const { channel, frames, write } = fixture(t);
+        let closes = 0;
+        channel.onClose(() => ++closes);
+        const packet = frame(Response, 101, 0);
+        new DataView(packet.buffer, packet.byteOffset).setUint32(0, version, true);
+        if (version === 2) {
+            write(packet.subarray(0, 2));
+            channel.pump();
+            assert.equal(channel.isOpen(), true);
+        }
+        write(version === 2 ? packet.subarray(2) : packet);
+        assert.equal(channel.sendSync(frame(Request, 101, 0)), null);
+        channel.close();
+        assert.equal(closes, 1);
+        assert.deepEqual(frames, []);
+    }
 });

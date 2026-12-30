@@ -54,7 +54,7 @@ namespace host_node
 
 	FRuntimeNodeState *getState(napi_env env);
 	void cleanupState(napi_env env, void *data, void *hint);
-	void RUNTIME_SDK_CALL onNativeAsyncCallback(void *userData, uint32_t clientId, const envelope_t *envelope);
+	void RUNTIME_SDK_CALL onNativeAsyncCallback(void *userData, uint32_t clientId, const runtime_envelope_t *envelope);
 
 	napi_value jsOnOpen(napi_env env, napi_callback_info info);
 	napi_value jsOnClose(napi_env env, napi_callback_info info);

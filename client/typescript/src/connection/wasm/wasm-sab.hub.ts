@@ -1,5 +1,6 @@
 import { checkVirtualPort, EWasmSabSlotState, WASM_SAB_PROTOCOL as P } from "./wasm-sab.protocol";
 
+/** 创建共享内存 Hub 时确定槽位数量和容量，双方按同一布局计算偏移。 */
 export interface IWasmSabHubOptions {
     /** 最大并发客户端槽位数（1..32，默认 4） */
     maxClients?: number;
@@ -18,7 +19,8 @@ interface IAtomicsWithWaitAsync {
     waitAsync?: (typedArray: Int32Array, index: number, value: number, timeout?: number) => IAtomicsWaitAsyncResult;
 }
 
-function getWaitAsync(): IAtomicsWithWaitAsync["waitAsync"] | null {
+/** 检查当前环境是否支持非阻塞原子等待，缺少该接口时改用定时检查。 */
+function getWaitAsync(): NonNullable<IAtomicsWithWaitAsync["waitAsync"]> | null {
     if (typeof Atomics !== "object") {
         return null;
     }
@@ -32,14 +34,22 @@ function getWaitAsync(): IAtomicsWithWaitAsync["waitAsync"] | null {
  * 同时将 `hub` 传入 `registerLocalHost`，即可被 `@rapidlink/client` 无端口发现并直连。
  */
 export class WasmSabHub {
+    /** 交给宿主 Worker 的共享存储，包含公共头和每个客户端的双向槽位。 */
     readonly buffer: SharedArrayBuffer;
+    /** 用于原子操作的控制字视图，索引单位为 32 位整数。 */
     readonly i32: Int32Array;
+    /** 用于复制帧数据的字节视图，偏移以字节为单位。 */
     readonly u8: Uint8Array;
+    /** 可同时占用独立槽位的客户端数。 */
     readonly maxClients: number;
+    /** 每个方向可一次写入的最大分片字节数，较大的消息分片传输。 */
     readonly chunkCapacity: number;
+    /** 一个槽位的总字节数，包含控制区和两块数据区。 */
     readonly slotStride: number;
+    /** 同一槽位跨度换算为 Int32Array 的索引单位。 */
     readonly slotStrideI32: number;
 
+    /** 所有连接共用一次唤醒，监听器各自检查所属槽位是否有可读数据。 */
     private m_replyListeners: Set<() => void> = new Set();
     private m_waitLoopActive: boolean = false;
     private m_fallbackTimer: ReturnType<typeof setInterval> | null = null;
@@ -101,14 +111,20 @@ export class WasmSabHub {
         return new WasmSabHub(buffer, maxClients, chunkCapacity);
     }
 
+    /** 读取共享头中的本地宿主端口，尚未分配时为 0。 */
     virtualPort(): number { return Atomics.load(this.i32, P.HDR_VIRTUAL_PORT); }
+    /** 将注册表确定的虚拟端口写回共享头，供 Worker 读取。 */
     setVirtualPort(port: number): void {
         checkVirtualPort(port);
         Atomics.store(this.i32, P.HDR_VIRTUAL_PORT, port);
     }
+    /** 查询宿主是否已在共享头中发布关闭状态。 */
     isClosed(): boolean { return Atomics.load(this.i32, P.HDR_HOST_CLOSED) !== 0; }
+    /** 返回该槽控制区在 i32 中的起始索引。 */
     slotCtrlBase(slotIndex: number): number { return P.HEADER_I32_COUNT + slotIndex * this.slotStrideI32; }
+    /** 返回客户端写入请求时使用的字节偏移。 */
     slotReqByteOffset(slotIndex: number): number { return P.HEADER_BYTES + slotIndex * this.slotStride + P.SLOT_CTRL_BYTES; }
+    /** 返回客户端读取回复时使用的字节偏移。 */
     slotRepByteOffset(slotIndex: number): number { return this.slotReqByteOffset(slotIndex) + this.chunkCapacity; }
 
     /** 利用共享头的预留字段分配编号，同一 Hub 的不同 Worker 不会重复取号。 */
@@ -226,6 +242,7 @@ export class WasmSabHub {
         }
     }
 
+    /** 整个 Hub 共用一个异步等待循环，避免每个槽位分别轮询。 */
     private ensureWaitLoop(): void {
         if (this.m_waitLoopActive || this.isClosed()) {
             return;
@@ -238,6 +255,7 @@ export class WasmSabHub {
                     this.m_waitLoopActive = false;
                     return;
                 }
+                // 先读唤醒序号再扫描槽位。扫描中若又有写入，waitAsync 会发现序号已变化并立即返回。
                 const seen = Atomics.load(this.i32, P.HDR_REPLY_WAKE_SEQ);
                 this.dispatchReplyListeners();
                 if (!this.m_waitLoopActive || this.m_replyListeners.size === 0 || this.isClosed()) {

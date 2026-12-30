@@ -48,6 +48,7 @@ void HostFastChannel::setCallbacks(const Callbacks &callbacks)
 	this->m_callbacks = callbacks;
 }
 
+/** 单连接时直接缓存通道地址，进入多宿主模式后清除缓存，改为按连接查找。 */
 void HostFastChannel::refreshSingleChannelCache()
 {
 	if (this->m_channels.size() == 1U)
@@ -63,6 +64,7 @@ void HostFastChannel::refreshSingleChannelCache()
 	}
 }
 
+/** 开始新一轮升级，先清理同一连接的旧通道并记录本次握手期限。 */
 void HostFastChannel::beginOpening(uint32_t clientId, std::chrono::steady_clock::time_point deadline)
 {
 	this->close(clientId);
@@ -105,6 +107,7 @@ bool HostFastChannel::open(uint32_t clientId, const std::string &channelName, ui
 	return true;
 }
 
+/** 唤醒线程只安排主线程轮询，业务消息仍由绑定线程派发。 */
 void HostFastChannel::schedulePoll()
 {
 	if (Application *app = Application::instance())
@@ -116,6 +119,7 @@ void HostFastChannel::schedulePoll()
 	}
 }
 
+/** 将重新启用回复通知的操作交给下一轮主线程派发，合并连续同步调用间的状态切换。 */
 void HostFastChannel::scheduleSyncReArm()
 {
 	if (Application *app = Application::instance())
@@ -152,6 +156,7 @@ void HostFastChannel::onSyncReArmDispatch(void *userData)
 	}
 }
 
+/** 恢复通知前复查是否已进入新的同步调用。若挂载时已有回复，直接在主线程处理。 */
 void HostFastChannel::reArmAfterSyncBurst()
 {
 	this->m_syncReArmScheduled = false;
@@ -166,6 +171,7 @@ void HostFastChannel::reArmAfterSyncBurst()
 	}
 }
 
+/** 先设置每条通道的等待标志，再检查是否已有可读回复，覆盖写入方未发通知的时间窗口。 */
 bool HostFastChannel::setChannelsReplyWaiting(bool waiting)
 {
 	if (this->m_channels.empty())
@@ -199,6 +205,7 @@ bool HostFastChannel::setChannelsReplyWaiting(bool waiting)
 	return hasReadable;
 }
 
+/** 同步等待主动轮询回复槽，进入最外层时可暂时关闭空闲唤醒。 */
 void HostFastChannel::beginSyncWait()
 {
 	if (this->m_dispatchDepth == 0U && this->m_replyWaitingArmed)
@@ -208,6 +215,7 @@ void HostFastChannel::beginSyncWait()
 	}
 }
 
+/** 退出等待后安排一次通知恢复。若外层正在派发，由外层负责重新挂载。 */
 void HostFastChannel::endSyncWait()
 {
 	if (this->m_dispatchDepth == 0U && !this->m_replyWaitingArmed && !this->m_syncReArmScheduled)
@@ -310,6 +318,7 @@ void HostFastChannel::runDispatchLoop()
 	}
 }
 
+/** 唤醒线程等待系统通知并向主线程投递工作，不在此线程调用 JS。 */
 void HostFastChannel::startWakeThread(Channel &channel)
 {
 	this->stopWakeThread(channel);
@@ -421,6 +430,7 @@ void HostFastChannel::closeAll()
 	this->m_syncReArmScheduled = false;
 }
 
+/** 区分通道未启用、已发送和发送失败，调用方据此决定能否走 WebSocket。 */
 HostFastChannel::SendResult HostFastChannel::trySend(uint32_t clientId, const uint8_t *data, uint32_t len)
 {
 	Channel *channel = nullptr;
@@ -444,7 +454,7 @@ HostFastChannel::SendResult HostFastChannel::trySend(uint32_t clientId, const ui
 	}
 	if (channel->transport == nullptr || !channel->transport->isOpen())
 	{
-		return SendResult::Inactive;
+		return SendResult::Failed;
 	}
 	return channel->transport->send(data, len) ? SendResult::Sent : SendResult::Failed;
 }
@@ -456,7 +466,7 @@ size_t HostFastChannel::poll(size_t maxEvents, DirectMessageFn tryDirect, void *
 		return 0U;
 	}
 
-	/** 单通道快路径：99% 场景仅 1 个活跃通道，直接轮询避免快照拷贝与 map 查找 */
+	/** 单连接直接轮询缓存的通道，省去构造连接快照和查表的开销。 */
 	if (this->m_singleChannel != nullptr)
 	{
 		const uint32_t clientId = this->m_singleClientId;
@@ -501,6 +511,7 @@ size_t HostFastChannel::poll(size_t maxEvents, DirectMessageFn tryDirect, void *
 	return handled;
 }
 
+/** 校验宿主预写入的通道名称。超时、映射失效或名称不符时通知连接层回退。 */
 void HostFastChannel::pollOpening(uint32_t clientId, Channel &channel)
 {
 	auto notifyFallback = [this, clientId]()
@@ -553,6 +564,7 @@ void HostFastChannel::pollOpening(uint32_t clientId, Channel &channel)
 	}
 }
 
+/** 优先尝试将匹配的同步回复交给等待层，其他完整帧按普通消息路径派发。 */
 void HostFastChannel::pollActive(
 	uint32_t clientId, size_t &handled, size_t maxEvents, DirectMessageFn tryDirect, void *userData)
 {
@@ -616,7 +628,7 @@ void HostFastChannel::pollActive(
 			}
 		}
 
-		/** 映射异常断开：关闭加速通道并通知所属连接服务回退 WebSocket */
+		/** 映射失效，通知连接服务结束已绑定的会话 */
 		if (transport == nullptr || !transport->isOpen())
 		{
 			this->close(clientId);

@@ -41,8 +41,6 @@ async function testPackage() {
     const dir = mkdtempSync(join(tmpdir(), "rapidlink-client-pack-"));
     try {
         run(process.cwd(), npm, "pack", "--pack-destination", dir);
-        // 同时验证本仓库的编解码器 tarball，无需先发布新版依赖。
-        run(process.cwd(), npm, "pack", "../../envelope/typescript", "--pack-destination", dir);
         const tarballs = readdirSync(dir).filter(name => name.endsWith(".tgz")).map(name => join(dir, name));
         writeFileSync(join(dir, "package.json"), '{"private":true,"type":"module"}');
         run(dir, npm, "install", "--prefer-offline", "--ignore-scripts", "--no-audit", "--no-fund", ...tarballs);

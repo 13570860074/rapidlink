@@ -79,8 +79,6 @@ namespace rapidlink
 			registeredPorts.insert(static_cast<uint32_t>(host.hostPort));
 		}
 
-		constexpr uint32_t kHostPortStart = 12500U;
-		constexpr uint32_t kMaxListenAttempts = 30U;
 		uint32_t attempts = 0U;
 		for (uint32_t port = kHostPortStart; port <= 65535U && attempts < kMaxListenAttempts; ++port)
 		{
@@ -154,6 +152,11 @@ namespace rapidlink
 		const auto result = this->m_fastChannel->trySendParts(clientId, head, headLen, body, bodyLen);
 		if (result != FHostFastChannel::SendResult::Inactive)
 		{
+			if (result == FHostFastChannel::SendResult::Failed)
+			{
+				// 发送可能已写入部分分片，不允许重放或留下无法收齐的请求。
+				this->disconnectClient(clientId);
+			}
 			return result == FHostFastChannel::SendResult::Sent;
 		}
 		if (bodyLen == 0U)

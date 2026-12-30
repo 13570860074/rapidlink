@@ -110,7 +110,7 @@ void HostConnectionService::init()
 		return;
 	}
 	this->m_initialized = true;
-	this->m_accepting.store(true, std::memory_order_release);
+	this->m_connectionEvents.start();
 	HostFastChannel::Callbacks callbacks = {};
 	callbacks.userData = this;
 	callbacks.onReady = &HostConnectionService::onFastChannelReady;
@@ -125,7 +125,7 @@ void HostConnectionService::destroy()
 		return;
 	}
 	this->m_initialized = false;
-	this->m_accepting.store(false, std::memory_order_release);
+	this->m_connectionEvents.stop();
 	if (this->m_handshakeTimerActive)
 	{
 		this->m_handshakeTimerActive = false;
@@ -142,11 +142,6 @@ void HostConnectionService::destroy()
 		std::lock_guard<std::mutex> lock(this->m_directMutex);
 		this->m_directDispatchClients.clear();
 		this->m_fastChannelAttemptIds.clear();
-	}
-	{
-		std::lock_guard<std::mutex> lock(this->m_eventMutex);
-		this->m_connectionEvents.clear();
-		this->m_hasConnectionEvents.store(false, std::memory_order_release);
 	}
 	while (!this->m_sessions.empty())
 	{
@@ -202,6 +197,7 @@ void HostConnectionService::bind(
 	this->updateHandshakeTimer();
 }
 
+/** 仅剩一条连接时缓存对应会话，增删连接后必须重新判断缓存是否有效。 */
 void HostConnectionService::refreshSingleSessionCache()
 {
 	if (this->m_sessions.size() == 1U)
@@ -222,6 +218,7 @@ void HostConnectionService::close(uint32_t clientId)
 	this->closeHostSession(clientId, true);
 }
 
+/** 只有快通道未启用时才走 WebSocket。已尝试发送后若失败，不能跨通道重放同一业务帧。 */
 bool HostConnectionService::send(uint32_t clientId, const uint8_t *data, uint32_t len)
 {
 	if (!this->m_initialized || clientId == 0U || data == nullptr || len == 0U || len > rapidlink::kMaxWireFrameBytes)
@@ -250,6 +247,10 @@ bool HostConnectionService::send(uint32_t clientId, const uint8_t *data, uint32_
 	const auto result = this->m_fastChannel->trySend(clientId, data, len);
 	if (result != HostFastChannel::SendResult::Inactive)
 	{
+		if (result == HostFastChannel::SendResult::Failed && host->fastChannelAnnounced)
+		{
+			this->closeHostSession(clientId, true);
+		}
 		return result == HostFastChannel::SendResult::Sent;
 	}
 	return host->connection->sendBinary(data, len);
@@ -261,7 +262,7 @@ void HostConnectionService::handleWebSocketEvent(
 	const std::vector<uint8_t> &initPayload,
 	WebSocketClientEvent &&event)
 {
-	if (!this->m_accepting.load(std::memory_order_acquire))
+	if (!this->m_connectionEvents.accepting())
 	{
 		return;
 	}
@@ -281,7 +282,7 @@ void HostConnectionService::handleWebSocketEvent(
 		break;
 	case WebSocketClientEventType::Message:
 		if (!this->isFastChannelControlReply(clientId, event.data.data(), static_cast<uint32_t>(event.data.size())) &&
-			!this->m_hasConnectionEvents.load(std::memory_order_acquire) &&
+			this->m_connectionEvents.canDispatchDirectly() &&
 			this->isDirectDispatchEnabled(clientId))
 		{
 			if (EventManager *eventManager = Application::instance()->eventManager())
@@ -297,14 +298,9 @@ void HostConnectionService::handleWebSocketEvent(
 
 void HostConnectionService::enqueueEvent(ConnectionEvent &&event)
 {
+	if (!this->m_connectionEvents.push(std::move(event)))
 	{
-		std::lock_guard<std::mutex> lock(this->m_eventMutex);
-		if (!this->m_accepting.load(std::memory_order_acquire))
-		{
-			return;
-		}
-		this->m_connectionEvents.push_back(std::move(event));
-		this->m_hasConnectionEvents.store(true, std::memory_order_release);
+		return;
 	}
 	if (Application *app = Application::instance())
 	{
@@ -334,9 +330,10 @@ bool HostConnectionService::isDirectDispatchEnabled(uint32_t clientId)
 	return this->m_directDispatchClients.find(clientId) != this->m_directDispatchClients.end();
 }
 
+/** 区分升级握手的控制回复与普通业务回复，防止迟到的升级结果占用业务回调。 */
 bool HostConnectionService::isFastChannelControlReply(uint32_t clientId, const uint8_t *data, uint32_t len)
 {
-	if (data == nullptr || len < 32U ||
+	if (data == nullptr || len < envelope_header_size(0U) ||
 		envelope_payload_type(data, len) != ENVELOPE_MESSAGE_RESPONSE)
 	{
 		return false;
@@ -396,23 +393,10 @@ size_t HostConnectionService::poll(
 	}
 	this->m_inPoll = true;
 
-	size_t handled = 0U;
-	bool stateChanged = false;
-	if (this->m_hasConnectionEvents.load(std::memory_order_acquire))
-	{
-		std::deque<ConnectionEvent> batch;
-		{
-			std::lock_guard<std::mutex> lock(this->m_eventMutex);
-			batch.swap(this->m_connectionEvents);
-			this->m_hasConnectionEvents.store(false, std::memory_order_release);
-		}
-		for (auto &event : batch)
-		{
-			this->handleConnectionEvent(std::move(event));
-			++handled;
-		}
-		stateChanged = true;
-	}
+	size_t handled = this->m_connectionEvents.drainBatch([this](ConnectionEvent &&event) {
+		this->handleConnectionEvent(std::move(event));
+	});
+	bool stateChanged = handled != 0U;
 	if (this->m_handshakeTimerActive)
 	{
 		this->checkInitTimeouts();
@@ -572,6 +556,7 @@ void HostConnectionService::sendCloseFastChannel(const HostSession &channel, uin
 	}
 }
 
+/** 仅在握手阶段允许回退。已启用的通道故障时通过断连结算在途调用。 */
 void HostConnectionService::fallbackToWebSocket(uint32_t clientId)
 {
 	this->m_fastChannel->close(clientId);
@@ -582,16 +567,15 @@ void HostConnectionService::fallbackToWebSocket(uint32_t clientId)
 	}
 	if (it->second.fastChannelAnnounced)
 	{
-		it->second.fastChannelAnnounced = false;
-		if (EventManager *eventManager = Application::instance()->eventManager())
-		{
-			eventManager->_emit(EEventType::kHostBridge_FastChannelState, clientId, false);
-		}
+		// 已启用的通道可能还有半帧或在途调用。关闭整个会话，不能切回 WS 继续发送。
+		this->closeHostSession(clientId, true);
+		return;
 	}
 	sendCloseFastChannel(it->second, it->second.fastChannelAttemptId);
 	this->completeHostBind(clientId);
 }
 
+/** 先公布版本和同步能力，再投递绑定结果及握手期间暂存的消息。回调后复查会话是否仍存在。 */
 void HostConnectionService::completeHostBind(uint32_t clientId)
 {
 	auto it = this->m_sessions.find(clientId);

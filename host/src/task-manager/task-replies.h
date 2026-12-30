@@ -16,6 +16,7 @@ namespace rapidlink
         uint64_t id;
         uint64_t seq;
 
+        /** 排序使同连接、同 ID 的帧连续存放，支持从 lower_bound 开始批量取消。 */
         bool operator<(const FReplyKey &other) const
         {
             return std::tie(clientId, id, seq) < std::tie(other.clientId, other.id, other.seq);
@@ -26,14 +27,19 @@ namespace rapidlink
     class FAsyncReplies
     {
     public:
+        /** 一次已受理的异步调用，从入队到实际发送期间持续占用匹配键。 */
         struct FWait
         {
+            /** 延期阶段记录提交顺序，真正发送时更新为可接受回复的最早代次。 */
             uint64_t generation;
+            /** 可为空，此时匹配的回复交给全局 onReply。 */
             runtime_task_callback_t callback;
+            /** 调用方传入的上下文，保持有效直到完成回调返回。 */
             void *userData;
+            /** 为 true 时尚未发送，不能用收到的同键回复完成本项。 */
             bool queued;
 
-            void invoke(uint32_t clientId, const envelope_t *reply) const
+            void invoke(uint32_t clientId, const runtime_envelope_t *reply) const
             {
                 try
                 {
@@ -46,11 +52,13 @@ namespace rapidlink
             }
         };
 
+        /** 只接受新的匹配键，重复提交不能覆盖原有回调。 */
         bool add(const FReplyKey &key, const FWait &wait)
         {
             return m_pending.emplace(key, wait).second;
         }
 
+        /** 立即发送失败时撤销登记，调用方直接通过提交结果获知失败。 */
         void erase(const FReplyKey &key) { m_pending.erase(key); }
 
         /** 排队时已占用键，真正发送后才允许匹配回复。 */
@@ -101,6 +109,7 @@ namespace rapidlink
             return !callbacks.empty();
         }
 
+        /** 销毁时直接用空回复结算剩余专属回调，不再向主线程追加工作。 */
         bool cancel(uint32_t clientId = 0U, uint64_t id = 0ULL, uint64_t seq = 0ULL)
         {
             return cancel(clientId, id, seq, [](uint32_t client, const FWait &wait) {

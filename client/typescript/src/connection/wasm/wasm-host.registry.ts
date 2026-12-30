@@ -12,20 +12,31 @@ const LOCAL_WASM_CLIENT_ID_BASE = 0x10000000;
 
 /* ============================== 本地 WASM 宿主注册表 ============================== */
 
+/** 本地宿主提供的单连接传输接口。收发单位为完整的 Envelope 字节帧。 */
 export interface ILocalHostChannel {
+    /** 判断通道是否仍可收发，握手和同步能力检查都依赖该状态。 */
     isOpen(): boolean;
+    /** 提交一帧，返回是否受理。若需排队，传输实现应保存自己的字节副本。 */
     send(data: Uint8Array): boolean;
+    /** 可选的阻塞调用入口，返回匹配的完整回复帧，失败时返回 null。 */
     sendSync?(data: Uint8Array): Uint8Array | null;
+    /** 设置入站帧处理器，握手成功后会切换为业务处理器。传入 null 解除绑定。 */
     onMsg(handler: ((data: Uint8Array) => void) | null): void;
+    /** 设置断连通知，传入 null 表示撤销通知。 */
     onClose(handler: (() => void) | null): void;
+    /** 关闭该客户端通道，宿主和其他客户端的生命周期独立。 */
     close(): void;
 }
 
+/** 更新本地发现记录，省略的字段保留现值。 */
 export interface ILocalHostMetaUpdate {
+    /** 宿主类型标识，同类型实例由虚拟端口区分。 */
     hostType?: string;
+    /** 宿主对外公开的元数据，字符串按 UTF-8 编码。 */
     metadata?: Uint8Array | string | null;
 }
 
+/** 注册本地 WASM 宿主的发现信息及通道来源，可使用共享 Hub 或自定义工厂。 */
 export interface ILocalHostOptions {
     /** 宿主类型名称（例如 "wcad" / "oda25.2_wasm32"） */
     hostType: string;
@@ -45,6 +56,7 @@ export interface ILocalHostOptions {
     allowSyncAuto?: boolean;
 }
 
+/** 可用于建立连接的内部记录，包含发现快照之外的通道工厂和存活检测。 */
 interface ILocalHostRecord extends IRunHostApp {
     envelopeProtoVersion: number;
     metadata: Uint8Array;
@@ -54,9 +66,13 @@ interface ILocalHostRecord extends IRunHostApp {
     allowSyncAuto: boolean;
 }
 
+/** 本次注册的操作句柄。注销后同端口可重新注册，旧句柄无法修改新记录。 */
 export interface IRegisteredLocalHost {
+    /** 客户端建连时使用的虚拟端口。 */
     readonly hostPort: number;
+    /** 实时读取本次注册记录的宿主类型。 */
     readonly hostType: string;
+    /** 注册时提供的共享内存 Hub，自定义通道可省略。 */
     readonly hub?: WasmSabHub;
     /** 动态更新主线程注册表中的 WASM 宿主元数据（可直接接入 Worker 发来的 `type === "host-meta"` 消息） */
     updateMeta(meta: ILocalHostMetaUpdate): boolean;
@@ -72,6 +88,7 @@ interface ILocalHostRegistryState {
     hosts: Map<number, ILocalHostRecord>;
 }
 
+/** 同一全局环境中重复加载 SDK 时共享本地宿主表和编号分配状态。 */
 const g_registrySymbol = Symbol.for("rapidlink.localHosts");
 
 function getRegistryState(): ILocalHostRegistryState {
@@ -96,6 +113,7 @@ export function allocateLocalClientId(hub?: WasmSabHub): number {
     return id;
 }
 
+/** 统一检查共享 Hub 和自定义宿主的存活状态。 */
 function isRecordClosed(record: ILocalHostRecord): boolean {
     if (record.isClosed !== undefined) {
         return record.isClosed();
@@ -106,6 +124,7 @@ function isRecordClosed(record: ILocalHostRecord): boolean {
     return false;
 }
 
+/** 查找虚拟端口对应的宿主，顺便移除已关闭的记录。 */
 export function getLocalHost(hostPort: number): ILocalHostRecord | undefined {
     const state = getRegistryState();
     const record = state.hosts.get(hostPort);
@@ -170,6 +189,7 @@ export function registerLocalHost(options: ILocalHostOptions): IRegisteredLocalH
     };
     state.hosts.set(port, record);
 
+    // 端口号可以复用，按记录对象判断此句柄是否仍控制该端口。
     const isCurrent = () => state.hosts.get(port) === record;
     return {
         get hostPort(): number { return port; },

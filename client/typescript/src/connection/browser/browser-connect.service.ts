@@ -1,6 +1,6 @@
-import type { IClientHandshakeIdentity, IRunHostApp } from "@/types/host";
+import type { IClientHandshakeIdentity, IConnectedHostApp } from "@/types/host";
 import { EngineEvent } from "@/utils/event";
-import { ConnectService } from "../connect.service";
+import { ConnectService, type ChannelBindCallback } from "../connect.service";
 import { ClientHandshake } from "../handshake";
 import { HttpWheelClient } from "./http-wheel.client";
 import { WebSocketClient } from "./websocket.client";
@@ -91,11 +91,11 @@ export class BrowserConnectService extends ConnectService {
     /** 绑定宿主 WebSocket 通道并在正式连接上按服务端下发的 clientId 初始化 HTTP 同步轮询客户端 */
     bindChannel(
         port: number,
-        func: (clientId: number, app: IRunHostApp) => void,
+        func: ChannelBindCallback,
         probe: boolean = false,
         identity?: IClientHandshakeIdentity,
     ): void {
-        let app: IRunHostApp = null;
+        let app: IConnectedHostApp | null = null;
         let remoteClientId = 0;
         const socket = new WebSocketClient();
         const handshake = new ClientHandshake(identity, frame => socket.send(frame));

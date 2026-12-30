@@ -1,8 +1,8 @@
 # RapidLink Envelope
 
-Runtime Envelope 的独立 CMake 子项目。模块只负责 32 字节对齐 Envelope 头（头部长度通过 `envelope_header_size(version)` 查询）和不透明 payload 的编解码，不依赖 Rapidbuf 或具体业务协议。
+Runtime Envelope 的独立 CMake 子项目。模块只负责 48 字节定长 Envelope 头（头部长度通过 `envelope_header_size(version)` 查询）和不透明 payload 的编解码，不依赖 Rapidbuf 或具体业务协议。
 
-V1 采用 32 字节小端包头。消息类型 `Request`、`Response`、`Stream`、`Event`、`Cancel` 依次为 `1`、`2`、`3`、`4`、`5`。
+V1 采用 48 字节小端包头。`seq` 后依次是 `uint64_t causalityId`（偏移 24）、`uint64_t reserved`（偏移 32）、`uint32_t flag`（偏移 40）和 `uint32_t payloadLen`（偏移 44）。消息类型 `Request`、`Response`、`Stream`、`Event`、`Cancel` 依次为 `1`、`2`、`3`、`4`、`5`。
 
 | 控制位 | 数值 | 用途 |
 | --- | --- | --- |
@@ -14,7 +14,9 @@ V1 采用 32 字节小端包头。消息类型 `Request`、`Response`、`Stream`
 
 仅请求、流和事件可以要求回复。双方声明支持 `syncFlag` 时，RapidLink SDK 自动为同步调用设置 `SYNC | EXPECT_REPLY`（`0x0018`）。异步请求需要回复时使用 `EXPECT_REPLY`（`0x0010`）。
 
-**兼容性提示**　消息编号和控制位重排后仍使用版本号 1。握手无法识别旧编号，升级时请同步更新两端及其 SDK。
+C 接口通过 `envelope_payload_causality_id(data, len)` 读取包头中的 `causalityId`。
+
+SDK 在独立调用时生成非零 `causalityId`，直接嵌套的同步调用沿用该值，回复回传原请求的值。`reserved` 由运行时置零。仅支持这一种 V1 布局，两端需同步更新。
 
 ## CMake
 

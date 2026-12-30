@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <set>
+#include <utility>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -69,18 +71,11 @@ namespace rapidlink
         bool tryEnqueueOutbound(uint32_t clientId, const uint8_t *msg, uint32_t len);
 
     private:
-        /** 一条带 EXPECT_REPLY 的入站信封对应一个等待项，嵌套调用可同时保留多项。 */
-        struct FWaitEntry
-        {
-            uint64_t id;
-            uint64_t seq;
-        };
-
         /** 同一 WebSocket 连接上的多轮 XHR 共享这份状态。 */
         struct FClientSession
         {
             /** 尚未收到响应或取消帧的等待项。 */
-            std::vector<FWaitEntry> pendingWaits;
+            std::set<std::pair<uint64_t, uint64_t>> pendingWaits;
             /** 请求、流和事件均按原始 (id, seq) 登记。 */
             void addWait(uint64_t id, uint64_t seq);
             /** 仅整条任务取消时匹配同一 ID 的全部序号。 */

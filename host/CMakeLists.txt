@@ -72,21 +72,20 @@ set(RUNTIME_PRIVATE_INCLUDE_DIRS
     ${CMAKE_CURRENT_SOURCE_DIR}/src/system-manager
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${RAPIDLINK_ENVELOPE_DIR}/include
+)
+set(RUNTIME_SYSTEM_INCLUDE_DIRS
     ${RAPIDLINK_3RDPARTY_DIR}
     ${RAPIDLINK_3RDPARTY_DIR}/utils
 )
 if(NOT EMSCRIPTEN)
-    list(APPEND RUNTIME_PRIVATE_INCLUDE_DIRS
+    list(APPEND RUNTIME_SYSTEM_INCLUDE_DIRS
         ${RAPIDLINK_3RDPARTY_DIR}/websocketpp
         ${RAPIDLINK_3RDPARTY_DIR}/nanotime
         ${RAPIDLINK_3RDPARTY_DIR}/asio/asio/include
     )
 endif()
 
-set(RUNTIME_PUBLIC_INCLUDE_DIRS
-    ${CMAKE_CURRENT_SOURCE_DIR}/include
-    ${RAPIDLINK_ENVELOPE_DIR}/include
-)
+set(RUNTIME_PUBLIC_INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 set(RUNTIME_COMMON_DEFINITIONS
     RUNTIME_BUILD
@@ -172,16 +171,20 @@ endif()
 set(BUILD_TESTING "${_RUNTIME_SAVED_BUILD_TESTING}")
 
 function(runtime_configure_common_options target)
+    if(APPLE)
+        target_link_libraries(${target} PRIVATE "-framework CoreFoundation")
+    endif()
     target_compile_features(${target} PRIVATE cxx_std_11)
+    target_include_directories(${target} SYSTEM PRIVATE ${RUNTIME_SYSTEM_INCLUDE_DIRS})
     set_target_properties(${target} PROPERTIES
         C_VISIBILITY_PRESET hidden
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN YES
     )
     if(MSVC)
-        target_compile_options(${target} PRIVATE /utf-8 /FS /wd4267)
+        target_compile_options(${target} PRIVATE /utf-8 /FS /W4 /wd4267)
     elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        target_compile_options(${target} PRIVATE -finput-charset=UTF-8 -fexec-charset=UTF-8)
+        target_compile_options(${target} PRIVATE -Wall -Wextra -finput-charset=UTF-8 -fexec-charset=UTF-8)
     endif()
 endfunction()
 
@@ -243,7 +246,7 @@ if(RUNTIME_BUILD_STATIC)
         PUBLIC RUNTIME_SDK_STATIC
         PRIVATE ${RUNTIME_COMMON_DEFINITIONS}
     )
-    target_link_libraries(runtime_static PUBLIC RapidLink::EnvelopeStatic PRIVATE RapidLink::Common)
+    target_link_libraries(runtime_static PRIVATE RapidLink::EnvelopeStatic RapidLink::Common)
     set_target_properties(runtime_static PROPERTIES
         OUTPUT_NAME "runtime_static_${RAPIDLINK_RUNTIME_PLATFORM}_${RUNTIME_ARCH}_${RAPIDLINK_RUNTIME_VERSION}"
         POSITION_INDEPENDENT_CODE ON
@@ -331,6 +334,8 @@ if(RUNTIME_BUILD_NODE)
     target_link_libraries(runtime_node PRIVATE RapidLink::EnvelopeStatic RapidLink::Common)
     target_include_directories(runtime_node PRIVATE
         ${RUNTIME_PRIVATE_INCLUDE_DIRS}
+    )
+    target_include_directories(runtime_node SYSTEM PRIVATE
         "${NODE_HEADER_ROOT}/include/node"
         "${NODE_UV_INCLUDE_DIR}"
     )
@@ -398,7 +403,6 @@ if(BUILD_TESTING AND NOT EMSCRIPTEN AND TARGET runtime)
         ${CMAKE_CURRENT_SOURCE_DIR}/include
         ${CMAKE_CURRENT_SOURCE_DIR}/loader/c
         ${CMAKE_CURRENT_SOURCE_DIR}/loader/cpp
-        ${RAPIDLINK_ENVELOPE_DIR}/include
     )
 
     add_executable(runtime-sdk-test tests/runtime-sdk-test.cpp)
@@ -453,7 +457,7 @@ if(BUILD_TESTING AND NOT EMSCRIPTEN AND TARGET runtime)
         "$<TARGET_FILE:runtime-sdk-old-abi>")
     set_tests_properties(runtime.native PROPERTIES TIMEOUT 30)
 
-    option(RUNTIME_BUILD_BINDING_TESTS "Enable Python/C# ABI v2 binding integration tests" ON)
+    option(RUNTIME_BUILD_BINDING_TESTS "Enable Python/C# ABI v1 binding integration tests" ON)
 
     if(RUNTIME_BUILD_BINDING_TESTS)
         find_package(Python3 COMPONENTS Interpreter QUIET)

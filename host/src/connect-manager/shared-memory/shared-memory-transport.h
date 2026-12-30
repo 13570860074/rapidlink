@@ -47,7 +47,7 @@ namespace rapidlink
 		bool send(const uint8_t *data, uint32_t len);
 
 		/**
-		 * 两段式散聚发送（32B 包头 + 负载直写共享内存槽位，零中间拼包拷贝）；
+		 * 两段式散聚发送（48B 包头 + 负载直写共享内存槽位，零中间拼包拷贝）；
 		 * 超出单槽容量或槽位繁忙时自动回退分片阻塞/队列路径。
 		 */
 		bool sendParts(const uint8_t *head, uint32_t headLen, const uint8_t *body, uint32_t bodyLen);
@@ -65,6 +65,19 @@ namespace rapidlink
 		bool hasPendingOutbound() const
 		{
 			return this->m_hasPending.load(std::memory_order_acquire);
+		}
+
+		/** 诊断时对两条队列采样，正常收发路径无需额外更新计数器。 */
+		struct FQueueDepth
+		{
+			size_t outbound;
+			size_t deferredInbound;
+		};
+
+		FQueueDepth queueDepth()
+		{
+			std::lock_guard<std::recursive_mutex> lock(this->m_mutex);
+			return {this->m_pendingMessages.size(), this->m_deferredRecv.size()};
 		}
 
 		/** 无锁检查是否存在阻塞发送期间暂存的入站消息 */

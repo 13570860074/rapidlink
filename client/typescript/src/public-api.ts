@@ -9,3 +9,10 @@ export { WasmSabChannel } from "./connection/wasm/wasm-sab.channel";
 export { registerLocalHost, unregisterLocalHost, listLocalHosts, updateLocalHostMeta } from "./connection/wasm/wasm-host.registry";
 export type { ILocalHostChannel, ILocalHostMetaUpdate, ILocalHostOptions, IRegisteredLocalHost } from "./connection/wasm/wasm-host.registry";
 export type { IConnectChannelOptions, IRunHostApp, IRunHostAppsOptions } from "./types/host";
+export { RuntimeEnvelopeCtrl, RuntimeMessageType, RuntimeStreamType } from "./types/message";
+export type {
+    IRuntimeEnvelope, IRuntimeSendOptions, IRuntimeWaitOptions,
+    IRuntimeTaskOptions, IRuntimeAsyncTaskOptions, IRuntimeStreamOptions,
+    IRuntimeSubscriptionOptions, IRuntimeEventOptions, IRuntimeReplyOptions, IRuntimeCancelOptions,
+    RuntimeAsyncCallback,
+} from "./types/message";

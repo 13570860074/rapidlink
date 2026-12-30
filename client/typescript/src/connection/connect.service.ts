@@ -1,9 +1,13 @@
 import { invokeListener } from "@/utils/event";
-import type { IClientHandshakeIdentity, IRunHostApp } from "@/types/host";
+import type { IClientHandshakeIdentity, IConnectedHostApp } from "@/types/host";
+
+/** 握手失败时返回 (0, null)，成功时带回通道能力。 */
+export type ChannelBindCallback = (clientId: number, app: IConnectedHostApp | null) => void;
 
 /** 底层传输通道服务抽象基类（由 NativeConnectService、BrowserConnectService 与 WasmConnectService 实现） */
 export abstract class ConnectService {
 
+    /** 持有尚未完成的握手收尾函数。握手、超时或销毁中最先完成的一方负责通知调用者。 */
     protected readonly m_pendingBinds = new Set<() => void>();
 
     /** 立即结束握手，释放通道和定时器。每个完成函数会先从集合中移除自身。 */
@@ -45,7 +49,7 @@ export abstract class ConnectService {
     /** 连接到指定端口并完成握手协商（probe=true 表示仅探测不升级加速通道） */
     abstract bindChannel(
         port: number,
-        func: (clientId: number, app: IRunHostApp) => void,
+        func: ChannelBindCallback,
         probe: boolean,
         identity?: IClientHandshakeIdentity,
     ): void;
