@@ -1,3 +1,22 @@
 [build-system]
-requires = ["setuptools>=42", "wheel"]
-build-backend = "setuptools.build_meta"
+requires = ["flit_core>=3.11,<4"]
+build-backend = "flit_core.buildapi"
+
+[project]
+name = "rapidlink-envelope"
+version = "1.0.0"
+description = "Standalone RapidLink Envelope v1 binary codec"
+readme = "README.md"
+requires-python = ">=3.8"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "RapidLink" }]
+keywords = ["rapidlink", "envelope", "binary", "codec", "rpc"]
+classifiers = [
+    "Programming Language :: Python :: 3 :: Only",
+    "Operating System :: OS Independent",
+    "Typing :: Typed",
+]
+
+[tool.flit.module]
+name = "rapidlink_envelope"

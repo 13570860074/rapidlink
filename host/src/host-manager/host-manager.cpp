@@ -9,6 +9,8 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+// 元数据回调在 EM_ASM 内使用该函数，最终链接时需显式保留对应的 JS 实现。
+EM_JS_DEPS(rapidlink_host_meta, "$UTF8ToString");
 #else
 #include "host-registry-writer.h"
 #include "system-manager/system-manager.h"
@@ -242,9 +244,10 @@ namespace rapidlink
         const char *typePtr = this->m_self.hostType.c_str();
         const uint8_t *metadataPtr = this->m_self.metadata.empty() ? NULL : this->m_self.metadata.data();
         const uint32_t metadataSize = static_cast<uint32_t>(this->m_self.metadata.size());
+        // clang-format off
         EM_ASM(
             {
-                if (typeof globalThis.__rapidlinkOnHostMeta == = "function")
+                if (typeof globalThis.__rapidlinkOnHostMeta === "function")
                 {
                     const t = UTF8ToString($0);
                     const len = $2 >>> 0;
@@ -253,6 +256,7 @@ namespace rapidlink
                 }
             },
             typePtr, metadataPtr, metadataSize);
+        // clang-format on
 #endif
     }
 } // namespace rapidlink

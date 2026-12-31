@@ -1,12 +1,9 @@
 {
     "configurations": [
         {
-            "name": "Mac",
-            "compilerPath": "/usr/bin/clang++",
-            "intelliSenseMode": "macos-clang-arm64",
-            "cStandard": "c17",
-            "cppStandard": "c++17",
-            "compileCommands": "${workspaceFolder}/build/macos-debug-arm64/compile_commands.json"
+            "name": "RapidLink Host",
+            "configurationProvider": "ms-vscode.cmake-tools",
+            "cppStandard": "c++11"
         }
     ],
     "version": 4

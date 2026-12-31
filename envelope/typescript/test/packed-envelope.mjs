@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { testTarball } from "../../../scripts/check-package.mjs";
+import { checkConsumerTypes, testTarball } from "../../../scripts/check-package.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "rapidlink-envelope-pack-"));
 function run(...args) {
@@ -26,7 +26,7 @@ try {
         if (message?.id !== 7 || message.payload[1] !== 255) throw Error("Invalid wire frame");
     `);
     const tsc = createRequire(import.meta.url).resolve("typescript/bin/tsc");
-    run(tsc, "--strict", "--target", "ES2022", "--module", "NodeNext", "consumer.mts");
+    checkConsumerTypes(dir, tsc, ["consumer.mts"], true);
     run("consumer.mjs");
 } finally {
     rmSync(dir, { recursive: true, force: true });

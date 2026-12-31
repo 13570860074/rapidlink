@@ -1,6 +1,8 @@
 # RapidLink.Envelope
 
-Standalone Envelope v1 codec for .NET Standard 2.1. The wire format uses a fixed 48-byte little-endian header followed by an opaque payload. No native library or running Host is required.
+Standalone Envelope v1 codec for .NET Standard 2.0, .NET Standard 2.1 and .NET 8. The wire format uses a fixed 48-byte little-endian header followed by an opaque payload. No native library or running Host is required.
+
+For .NET Framework 4.8, install `RapidLink.Envelope` via NuGet. The .NET Standard 2.0 build depends on `System.Memory`. Deploy its dependencies alongside the plugin. The other targets use the platform's built-in span APIs.
 
 ```csharp
 using System;

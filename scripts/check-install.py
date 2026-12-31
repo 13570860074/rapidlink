@@ -15,8 +15,13 @@ def check(prefix):
                 raise FileNotFoundError(f"{doc.name} -> {path}")
 
     sys.path.insert(0, str(prefix / "python"))
+    import rapidlink_envelope
     from runtime_sdk import RuntimeHost
     from rapidlink_client import RuntimeClient
+
+    codec = prefix / "python" / "rapidlink_envelope"
+    if Path(rapidlink_envelope.__file__).parent != codec or not (codec / "py.typed").is_file():
+        raise RuntimeError("Missing installed Python Envelope package or py.typed marker")
 
     for role, endpoint in (("runtime", RuntimeHost), ("client", RuntimeClient)):
         files = [file for folder in ("lib", "bin") for file in (prefix / folder).glob(f"{role}_*")

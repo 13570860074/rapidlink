@@ -14,9 +14,9 @@ const esbuildOptions = {
     format: "esm",
     platform: "neutral",
     target: "es2020",
-    minify: true,
+    minify: false,
     treeShaking: true,
-    sourcemap: false,
+    sourcemap: true,
     splitting: false,
     outdir: "dist",
     external: ["node:*"],
@@ -32,8 +32,8 @@ const emitDts = () => {
         [tscBin, "-p", "tsconfig.json", "--declaration", "--emitDeclarationOnly", "--noEmit", "false", "--outDir", "dist"],
         { stdio: "inherit" },
     );
-    copyFileSync("../../LICENSE", "dist/LICENSE");
-    copyFileSync("../../THIRD-PARTY-NOTICES.txt", "dist/THIRD-PARTY-NOTICES.txt");
+    copyFileSync("../../LICENSE", "LICENSE");
+    copyFileSync("../../THIRD-PARTY-NOTICES.txt", "THIRD-PARTY-NOTICES.txt");
 };
 
 rmSync("dist", { recursive: true, force: true });

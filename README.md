@@ -1,5 +1,7 @@
 # RapidLink
 
+[更新记录](CHANGELOG.md) · [性能基准](BENCHMARK.md)
+
 `RapidLink` 是一个**独立自包含、零业务序列化耦合**的跨语言、跨进程 / Web / WASM 高性能二进制信封通信运行时，专为桌面端 CAD / CAE / DCC 工业引擎、多进程微服务插件以及浏览器 / WebAssembly 协同应用设计。
 
 ---
@@ -114,7 +116,11 @@
 
 ## 性能实测概览
 
-以下是 2026-12-30 开发阶段的历史采样，使用 64 B 载荷，未按当前 48 字节包头复测。测试在 Apple M4（10 核、16 GiB）、macOS 26.6.2 arm64 上进行，独立 C++ Release Host 和 Node.js v24.22.1 Client 通过共享内存跨进程通信。Windows 和真实 CAD 仍需单独验证。
+2026-12-31 使用当前 48 字节包头复测了两个 Node.js 进程间的共享内存同步回显。64 B 载荷的往返耗时为 **2.315 µs**（三轮平均耗时的中位数）。单槽最大载荷 1,048,528 B 的耗时为 295.793 µs，多 1 B 后需要分片，耗时升至 2,257.378 µs。详见[测量方法和逐轮数据](BENCHMARK.md#同步回显复测)。
+
+### 历史数据
+
+以下是 2026-12-30 开发阶段的历史采样，使用 64 B 载荷。该组嵌套调用和 CPU 数据尚未按当前包头复测。测试在 Apple M4（10 核、16 GiB）、macOS 26.6.2 arm64 上进行，独立 C++ Release Host 和 Node.js v24.22.1 Client 通过共享内存跨进程通信。Windows 和真实 CAD 仍需单独验证。
 
 一次嵌套调用按 `Client → Host → Client → Host` 发起三次同步请求，逐层返回后计一次。P50 从最外层发起计到最终返回。**CPU 100% 表示占用一个逻辑核**，每列统计该进程的全部线程。
 
@@ -258,6 +264,8 @@ RAPIDLINK_PACKAGE_TARGETS=macos-arm64 npm run pack:release
 RAPIDLINK_TEST_PACKAGES=/path/to/build/npm-candidate-xxxxxx npm run test:pack
 ```
 
+Host 和 Client 包在根目录包含 `LICENSE` 和 `THIRD-PARTY-NOTICES.txt`。JavaScript 产物附带源映射，Node.js 可用 `--enable-source-maps` 定位到 TypeScript 代码。
+
 原生代码统一使用 clang-format 23.1.8。安装 `python -m pip install clang-format==23.1.8` 后执行 `python scripts/format-native.py` 检查，加 `--write` 可格式化自有代码。安装两个 SDK 后可用 `python -I scripts/check-install.py ./dist/local` 校验文档路径和 Python 加载行为。
 
 独立 Envelope 包的 Python 和 .NET 构建方式见 [Envelope 发包检查](envelope/README.md#独立包检查)。
@@ -270,7 +278,9 @@ RAPIDLINK_TEST_PACKAGES=/path/to/build/npm-candidate-xxxxxx npm run test:pack
 
 ### 2. TypeScript 包构建与端到端测试
 
-Client 从 npm 安装 `@rapidlink/envelope`，当前锁定 1.1.0。CI 还会构建本地 Envelope，运行 `node --test tests/envelope-interop.mjs` 比较两份实现的线格式与双向解码结果。
+Client 开发环境从 npm 安装 `@rapidlink/envelope`，锁文件记录 1.1.0。CI 用 `node --test tests/envelope-interop.mjs` 验证它和仓库中 1.2.0 的双向兼容性。联合验收通过 `RAPIDLINK_TEST_PACKAGES` 安装同一批次的三个候选包。
+
+发包顺序为先发布 `@rapidlink/envelope@1.2.0`。确认 npm 可以安装后，执行 `npm --prefix client/typescript install "@rapidlink/envelope@^1.2.0"`，同步更新清单和锁文件，重新运行集成测试及打包检查后再发布 Client。
 
 ```bash
 # 1. @rapidlink/host（如需重建当前平台原生扩展，可执行对应 native:* 脚本，如 npm --prefix host/typescript run native:macos:arm64）

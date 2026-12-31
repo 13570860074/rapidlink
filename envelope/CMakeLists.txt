@@ -85,7 +85,8 @@ install(FILES
 )
 
 # 独立编解码器以源码交付。原生运行时只链接 EnvelopeStatic，不依赖这些语言环境。
-install(FILES python/rapidlink_envelope.py DESTINATION python)
+install(FILES python/rapidlink_envelope/__init__.py python/rapidlink_envelope/py.typed
+    DESTINATION python/rapidlink_envelope)
 install(FILES csharp/Envelope.cs csharp/RapidLink.Envelope.csproj csharp/README.md DESTINATION csharp)
 install(FILES README.md DESTINATION . RENAME README-envelope.md)
 install(FILES typescript/LICENSE DESTINATION .)

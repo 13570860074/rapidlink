@@ -1,7 +1,7 @@
 /** 按 npm 实际选入的文件做检查，避免开发目录中多余的文件掩盖漏包。 */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -70,22 +70,44 @@ export function packAndCheck(destination) {
     assert.equal(archive.name, pkg.name);
     assert.equal(archive.version, pkg.version);
     const entrypoints = Object.values(pkg.exports).flatMap(entry => Object.values(entry));
-    const required = ["package.json", "README.md", pkg.main, pkg.types, ...entrypoints];
+    const required = ["package.json", "README.md", "LICENSE", pkg.main, pkg.types, ...entrypoints];
     if (pkg.name === "@rapidlink/envelope") {
-        required.push("LICENSE", "README.zh-CN.md");
+        required.push("README.zh-CN.md");
     } else {
-        required.push("dist/LICENSE", "dist/THIRD-PARTY-NOTICES.txt");
+        required.push("THIRD-PARTY-NOTICES.txt");
+        for (const file of files) {
+            if (file.endsWith(".js")) required.push(file + ".map");
+        }
         checkNativeFiles(pkg.name.split("/")[1], files);
     }
     for (const entry of required) {
         assert.ok(files.has(entry.replace(/^\.\//, "")), pkg.name + " missing " + entry);
     }
     for (const file of files) {
-        assert.match(file, /^(?:package\.json|LICENSE|README(?:\.zh-CN)?\.md|dist\/(?:LICENSE|THIRD-PARTY-NOTICES\.txt|.+\.(?:js|d\.ts))|prebuilds\/[^/]+\.node)$/,
+        assert.match(file, /^(?:package\.json|LICENSE|README(?:\.zh-CN)?\.md|THIRD-PARTY-NOTICES\.txt|dist\/.+\.(?:js(?:\.map)?|d\.ts)|prebuilds\/[^/]+\.node)$/,
             "Unexpected package content: " + file);
     }
     console.log(pkg.name + "@" + pkg.version + " verified, " + files.size + " files");
     if (destination) return join(destination, archive.filename);
+}
+
+/** 只检查消费方显式导入的类型，避免临时目录上层的 @types 影响结果。 */
+export function checkConsumerTypes(cwd, tsc, files, emit = false) {
+    const config = join(cwd, ".tsconfig.sdk-types.json");
+    try {
+        for (const [module, moduleResolution] of [["NodeNext", "NodeNext"], ["ESNext", "Bundler"]]) {
+            writeFileSync(config, JSON.stringify({
+                compilerOptions: {
+                    strict: true, types: [], target: "ES2022", module, moduleResolution,
+                    noEmit: !emit || moduleResolution === "Bundler",
+                },
+                files,
+            }));
+            execFileSync(process.execPath, [tsc, "--project", config], { cwd, stdio: "inherit" });
+        }
+    } finally {
+        rmSync(config, { force: true });
+    }
 }
 
 /** 验收最终归档时直接使用传入的包，禁止重新从运行器工作区打包。 */

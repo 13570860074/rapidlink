@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { build } from "esbuild";
 import { pathToFileURL } from "node:url";
 import { hostUrl as localHostUrl } from "./support.mjs";
-import { testTarball } from "../../../scripts/check-package.mjs";
+import { checkConsumerTypes, testTarball } from "../../../scripts/check-package.mjs";
 
 const tsc = createRequire(import.meta.url).resolve("typescript/bin/tsc");
 const npm = process.env.npm_execpath;
@@ -31,25 +31,7 @@ function suite(cwd, extraTypeTests = []) {
             loadNativeRuntimeBinding();
         `);
     }
-    const typecheckConfig = join(cwd, ".tsconfig.sdk-types.json");
-    try {
-        for (const [mode, resolution] of [["NodeNext", "NodeNext"], ["ESNext", "Bundler"]]) {
-            writeFileSync(typecheckConfig, JSON.stringify({
-                compilerOptions: {
-                    strict: true,
-                    noEmit: true,
-                    target: "ES2022",
-                    module: mode,
-                    moduleResolution: resolution,
-                    types: [],
-                },
-                files: ["test/sdk-types.mts", ...extraTypeTests],
-            }));
-            run(cwd, tsc, "--project", typecheckConfig);
-        }
-    } finally {
-        rmSync(typecheckConfig, { force: true });
-    }
+    checkConsumerTypes(cwd, tsc, ["test/sdk-types.mts", ...extraTypeTests]);
     const tests = readdirSync(join(cwd, "test")).filter(name => name.endsWith(".test.mjs"));
     run(cwd, "--test", "--test-concurrency=1", ...tests.map(name => join("test", name)));
 }
@@ -68,7 +50,9 @@ async function testPackage() {
         }
         run(dir, npm, "install", "--prefer-offline", "--ignore-scripts", "--no-audit", "--no-fund", ...packages);
         const installed = join(dir, "node_modules", "@rapidlink", "client");
-        assert.deepEqual(readFileSync(join(installed, "dist", "LICENSE")), readFileSync("../../LICENSE"));
+        for (const name of ["LICENSE", "THIRD-PARTY-NOTICES.txt"]) {
+            assert.deepEqual(readFileSync(join(installed, name)), readFileSync("../../" + name));
+        }
         await build({
             absWorkingDir: dir, platform: "browser", bundle: true, write: false, format: "esm",
             stdin: { contents: 'export * from "@rapidlink/client"; export * from "@rapidlink/client/advanced";', resolveDir: dir },

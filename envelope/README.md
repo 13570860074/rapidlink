@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | [C++](include/envelope.h) | `envelope_encode` | `envelope_decode` | `envelope_encode_header` |
 | [C#](csharp/Envelope.cs) | `Encode` | `TryDecode` | `TryWriteHeader` |
-| [Python](python/rapidlink_envelope.py) | `encode` | `decode` | `write_header` |
+| [Python](python/rapidlink_envelope/__init__.py) | `encode` | `decode` | `write_header` |
 | [TypeScript](typescript/README.zh-CN.md) | `encodeEnvelope` | `decodeEnvelope` | `writeEnvelopeHeader` |
 
 完整编码需要 `48 + 载荷字节数` 字节。调用方传入的缓冲区容量足够时原地复用，未传或容量不足时才分配新的帧缓冲区。源载荷可以与目标重叠。非法字段会在写入前被拒绝。
@@ -23,7 +23,7 @@ C++ 的 `envelope_encode(&message, data, &written)` 接收 `nullptr` 或由 `new
 
 ### Python
 
-在仓库根目录执行 `python3 -m pip install ./envelope/python`，也可以单独复制 `rapidlink_envelope.py`。Python 3.8 及以上可用，只依赖标准库。
+在仓库根目录执行 `python3 -m pip install ./envelope/python`，也可以单独复制整个 `rapidlink_envelope/` 目录。Python 3.8 及以上可用，只依赖标准库。
 
 ```python
 from rapidlink_envelope import EnvelopeCtrl, EnvelopeHeader, EnvelopeType, encode, decode
@@ -41,7 +41,9 @@ if result is not None:
 
 ### C#
 
-引用 `csharp/RapidLink.Envelope.csproj`（.NET Standard 2.1），或将 `Envelope.cs` 加入支持 `Span<T>` 和 `BinaryPrimitives` 的项目。
+引用 `csharp/RapidLink.Envelope.csproj`（.NET Standard 2.0、2.1 和 .NET 8），或将 `Envelope.cs` 加入支持 C# 8、`Span<T>` 和 `BinaryPrimitives` 的项目。直接编入源码时需启用可空引用类型。
+
+.NET Framework 4.8 插件可通过 NuGet 引用 `RapidLink.Envelope`，使用 .NET Standard 2.0 目标，部署插件时一并带上 `System.Memory` 和传递依赖。其他两个目标使用框架内置实现。
 
 ```csharp
 using System;
@@ -107,7 +109,7 @@ ctest --test-dir build/envelope --output-on-failure
 
 ## 独立包检查
 
-三个独立包的发布版本分别在 `typescript/package.json`、`python/setup.cfg` 和 `csharp/RapidLink.Envelope.csproj` 维护。版本升级不改变线格式。以下命令在仓库根目录执行，Python 环境需要安装 `build`、`twine`，C# 测试使用 .NET 8 SDK。
+三个独立包的发布版本分别在 `typescript/package.json`、`python/pyproject.toml` 和 `csharp/RapidLink.Envelope.csproj` 维护。版本升级不改变线格式。以下命令在仓库根目录执行，Python 环境需要安装 `build`、`twine` 和 `mypy`，C# 测试使用 .NET 8 SDK。
 
 ```sh
 npm --prefix envelope/typescript ci
@@ -118,4 +120,8 @@ python3 -m twine check --strict build/packages/*.whl build/packages/*.tar.gz
 dotnet pack envelope/csharp/RapidLink.Envelope.csproj -c Release -o build/packages
 ```
 
-分发前从空白项目安装候选包，验证示例和共用样本。npm 测试会自动创建并清理临时项目。上面的命令只构建或检验本地文件，不上传到包仓库。
+在独立虚拟环境安装 wheel 后，执行 `python -I envelope/tests/test_envelope.py` 和 `python -m mypy --strict -p rapidlink_envelope` 验证安装后的编解码器和类型信息。
+
+NuGet 包包含 XML 注释，调试符号单独输出为 `.snupkg`。Windows CI 从本地候选包还原 .NET Framework 4.8 和 .NET 8 消费项目，分别运行同一套线格式样本与缓冲区测试。
+
+npm 测试会自动创建并清理临时项目。上面的命令只构建或检验本地文件，不上传到包仓库。

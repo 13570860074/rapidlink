@@ -1,0 +1,25 @@
+# RapidLink 更新记录
+
+各包独立版本化。以下版本均使用 Envelope v1 的 48 字节包头，Host 和 Client 的 C ABI 均为 v1。
+
+## 未发布
+
+### @rapidlink/envelope 1.2.0
+
+- 相比 1.1.0，`encodeEnvelope` 在缓冲区恰好容纳整帧时直接返回传入的 `Uint8Array`，省去额外的视图对象。缓冲区更大时只返回有效区间，容量不足时才分配新的帧缓冲区。
+- 安装测试隔离上层目录的环境类型，覆盖 NodeNext 和 Bundler 两种模块解析方式。
+
+### @rapidlink/host 1.0.0 和 @rapidlink/client 1.0.0
+
+- Host 与 Client 共用 C++ 通信核心。订阅同一事件时复用底层订阅，通过 `subscribe` 和 `unsubscribe` 管理业务回调。
+- 修复 WASM Host 内联 JavaScript 的严格比较运算符，保留元数据回调依赖的 UTF-8 转换函数。Worker 生成器会检查自定义导出名。
+- 两个 npm 包均在根目录提供许可证和第三方声明，并附带未压缩的 JavaScript 与源映射。
+
+### RapidLink.Envelope 1.0.0 （NuGet）
+
+- 提供 .NET Standard 2.0、.NET Standard 2.1 和 .NET 8 程序集。仅 .NET Standard 2.0 依赖 `System.Memory`，供 .NET Framework 4.8 等消费方使用。
+- 包含 XML 文档、可空引用标注以及独立的调试符号包。
+
+### rapidlink-envelope 1.0.0 （PyPI）
+
+- 提供带有 `py.typed` 的 Python 包，保留 `import rapidlink_envelope` 导入方式。源码部署时请复制整个 `rapidlink_envelope/` 目录。

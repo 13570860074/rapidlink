@@ -12,6 +12,7 @@
     "shared-memory",
     "wasm"
   ],
+  "author": "RapidLink",
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
@@ -33,6 +34,8 @@
   "files": [
     "dist",
     "prebuilds/node_host_*.node",
+    "LICENSE",
+    "THIRD-PARTY-NOTICES.txt",
     "README.md"
   ],
   "engines": {

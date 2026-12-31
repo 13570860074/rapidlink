@@ -12,6 +12,7 @@
     "codec",
     "zero-copy"
   ],
+  "author": "RapidLink",
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,

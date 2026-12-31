@@ -1,6 +1,7 @@
 # rapidlink-envelope
 
 Standalone RapidLink Envelope v1 codec for Python 3.8 and later. It uses only the standard library.
+The package includes inline type hints and a PEP 561 `py.typed` marker.
 The 48-byte little-endian header is followed by an opaque byte payload.
 
 ```python

@@ -16,14 +16,18 @@ namespace rapidlink
                                          reinterpret_cast<void *>(&FTaskManager::onConnectRecvMsgEvent), this);
     }
 
-    /** 每次有活动后先自旋 500 微秒。空闲时挂起等待，避免长时间占用主线程所在的核心。 */
+    /** 原生端在有活动后先自旋 500 微秒。WASM 在排空就绪工作后直接等共享内存通知。 */
     bool FTaskManager::sync(FSyncContext &ctx)
     {
+#ifndef __EMSCRIPTEN__
         auto spinDeadline = std::chrono::steady_clock::now() + std::chrono::microseconds(500);
+#endif
 
         while (!ctx.done && !this->m_stopping)
         {
+#ifndef __EMSCRIPTEN__
             const uint64_t wakeEpochBefore = this->m_syncWakeEpoch.load(std::memory_order_acquire);
+#endif
 
             const bool hadDispatchWork = pApplication->systemManager()->threadDispatchService()->process();
             if (ctx.done || this->m_stopping)
@@ -48,7 +52,9 @@ namespace rapidlink
 
             if (hadDispatchWork || hadQueuedWork || hadFastActivity)
             {
+#ifndef __EMSCRIPTEN__
                 spinDeadline = std::chrono::steady_clock::now() + std::chrono::microseconds(500);
+#endif
                 continue;
             }
 

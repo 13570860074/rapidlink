@@ -3,38 +3,60 @@ using System.Buffers.Binary;
 
 namespace RapidLink.Envelope
 {
+    /// <summary>消息类型。每帧只能选择一种类型。</summary>
     public enum EnvelopeType : ushort
     {
+        /// <summary>请求，可单向发送或要求回复。</summary>
         Request = 1,
+        /// <summary>请求、流或事件的回复。</summary>
         Response = 2,
+        /// <summary>流的打开、数据或结束帧。</summary>
         Stream = 3,
+        /// <summary>事件的订阅、触发或退订。</summary>
         Event = 4,
+        /// <summary>取消指定任务或其中一帧。</summary>
         Cancel = 5
     }
 
+    /// <summary>消息控制位，允许的组合由消息类型决定。</summary>
     [Flags]
     public enum EnvelopeCtrl : ushort
     {
+        /// <summary>不设置控制位。</summary>
         None = 0,
+        /// <summary>打开流或订阅事件。</summary>
         Open = 0x01,
+        /// <summary>结束流或退订事件。</summary>
         End = 0x02,
+        /// <summary>标记错误回复。</summary>
         Error = 0x04,
+        /// <summary>发送方正在同步等待，需同时设置 ExpectReply。</summary>
         Sync = 0x08,
+        /// <summary>要求对端回复。</summary>
         ExpectReply = 0x10
     }
 
     /// <summary>独立的 v1 线格式字段。完整编码时，载荷长度直接取自传入的字节区间。</summary>
     public readonly struct EnvelopeHeader
     {
+        /// <summary>线格式版本。</summary>
         public uint Version { get; }
+        /// <summary>消息类型。</summary>
         public EnvelopeType Type { get; }
+        /// <summary>消息控制位。</summary>
         public EnvelopeCtrl Ctrl { get; }
+        /// <summary>任务标识。</summary>
         public ulong Id { get; }
+        /// <summary>流或事件帧的序号。</summary>
         public ulong Seq { get; }
+        /// <summary>同步调用链标识。</summary>
         public ulong CausalityId { get; }
+        /// <summary>按原值传递的保留字段。</summary>
         public ulong Reserved { get; }
+        /// <summary>业务标识。</summary>
         public uint Flag { get; }
 
+        /// <summary>创建包头。编码时校验版本、类型和控制位。</summary>
         public EnvelopeHeader(EnvelopeType type, ulong id, uint flag = 0, EnvelopeCtrl ctrl = EnvelopeCtrl.None,
             ulong seq = 0, ulong causalityId = 0, ulong reserved = 0, uint version = EnvelopeCodec.ProtoVersion)
         {
@@ -52,7 +74,9 @@ namespace RapidLink.Envelope
     /// <summary>按小端序读写，不依赖动态库。Try 方法不分配帧缓冲区。</summary>
     public static class EnvelopeCodec
     {
+        /// <summary>当前线格式版本号。</summary>
         public const uint ProtoVersion = 1;
+        /// <summary>v1 包头的字节数。</summary>
         public const int HeaderSizeV1 = 48;
         private const uint MaxPayload = uint.MaxValue - HeaderSizeV1;
         private const EnvelopeCtrl Allowed = EnvelopeCtrl.Open | EnvelopeCtrl.End | EnvelopeCtrl.Error
@@ -147,11 +171,11 @@ namespace RapidLink.Envelope
         /// <summary>返回独立的完整帧。</summary>
         public static byte[] Encode(in EnvelopeHeader header, ReadOnlySpan<byte> payload = default)
         {
-            return Encode(header, payload, null).Array;
+            return Encode(header, payload, null).Array!;
         }
 
         /// <summary>返回整帧的有效区间。数组为空或容量不足时分配新数组，原数组保持不变。</summary>
-        public static ArraySegment<byte> Encode(in EnvelopeHeader header, ReadOnlySpan<byte> payload, byte[] buffer)
+        public static ArraySegment<byte> Encode(in EnvelopeHeader header, ReadOnlySpan<byte> payload, byte[]? buffer)
         {
             if (!Valid(header, (uint)payload.Length))
                 throw new ArgumentException("Invalid Envelope v1 header.", nameof(header));

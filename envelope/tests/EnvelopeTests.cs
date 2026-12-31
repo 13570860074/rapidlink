@@ -9,11 +9,21 @@ static class EnvelopeTests
         if (!condition) throw new Exception("Envelope test failed: " + name);
     }
 
+    // .NET Framework 4.8 没有 Convert.FromHexString，两套运行时使用同一份样本。
+    static byte[] FromHex(string text)
+    {
+        Check(text.Length % 2 == 0, "odd-length hex");
+        var bytes = new byte[text.Length / 2];
+        for (int i = 0; i < bytes.Length; ++i)
+            bytes[i] = Convert.ToByte(text.Substring(i * 2, 2), 16);
+        return bytes;
+    }
+
     static void CheckVector(string row)
     {
-        string[] values = row.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        string[] values = row.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
         string name = values[0];
-        byte[] frame = Convert.FromHexString(values[^1]);
+        byte[] frame = FromHex(values[values.Length - 1]);
         bool ok = EnvelopeCodec.TryDecode(frame, out var decoded, out var body);
         if (name.StartsWith("!"))
         {
@@ -24,7 +34,7 @@ static class EnvelopeTests
         var header = new EnvelopeHeader((EnvelopeType)ushort.Parse(values[1]), ulong.Parse(values[3]),
             uint.Parse(values[7]), (EnvelopeCtrl)ushort.Parse(values[2]), ulong.Parse(values[4]),
             ulong.Parse(values[5]), ulong.Parse(values[6]));
-        byte[] payload = values[8] == "-" ? Array.Empty<byte>() : Convert.FromHexString(values[8]);
+        byte[] payload = values[8] == "-" ? Array.Empty<byte>() : FromHex(values[8]);
         Check(ok && decoded.Equals(header) && body.SequenceEqual(payload), name);
         Check(EnvelopeCodec.Encode(header, payload).AsSpan().SequenceEqual(frame), name);
         var exact = new byte[frame.Length];

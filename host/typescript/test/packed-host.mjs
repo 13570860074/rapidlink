@@ -4,7 +4,7 @@ import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { testTarball } from "../../../scripts/check-package.mjs";
+import { checkConsumerTypes, testTarball } from "../../../scripts/check-package.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "rapidlink-host-pack-"));
 const npm = process.env.npm_execpath;
@@ -35,20 +35,7 @@ try {
         host.taskSync({ clientId, flag: 1, onTaskId: () => {} });
         void [RuntimeEnvelopeCtrl.ExpectReply, buildWasmHostWorkerScript];
     `);
-    for (const [mode, resolution] of [["NodeNext", "NodeNext"], ["ESNext", "Bundler"]]) {
-        writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({
-            compilerOptions: {
-                strict: true,
-                noEmit: true,
-                target: "ES2022",
-                module: mode,
-                moduleResolution: resolution,
-                types: [],
-            },
-            files: ["main.mts"],
-        }));
-        run([tsc, "--project", "tsconfig.json"]);
-    }
+    checkConsumerTypes(dir, tsc, ["main.mts"]);
     copyFileSync("test/runtime-host.test.mjs", join(dir, "runtime-host.test.mjs"));
     run(["--test", "runtime-host.test.mjs"]);
 } finally {

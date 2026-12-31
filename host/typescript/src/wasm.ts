@@ -50,15 +50,22 @@ export interface IWasmHostWorkerBootstrapOptions {
     moduleFactoryName?: string;
 }
 
-/**
- * 生成通用的 Emscripten WASM Host Worker 启动脚本（支持 SharedArrayBuffer Atomics.waitAsync、postMessage 降级及宿主元数据实时同步）。
- */
+// Worker 模板使用点运算符访问导出。只接受单个导出名，生成脚本前就报告配置错误。
+function exportName(option: string, value: string): string {
+    if (typeof value !== "string" || !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(value)) {
+        throw new TypeError(`${option} must be a JavaScript identifier`);
+    }
+    return value;
+}
+
+/** 生成支持共享内存和 postMessage 回退的 Emscripten Host Worker 启动脚本。 */
 export function buildWasmHostWorkerScript(options: IWasmHostWorkerBootstrapOptions): string {
     const P = WASM_HOST_SAB_PROTOCOL;
-    const initFn = options.initExport ?? "_runtime_wasm_init";
-    const pollFn = options.pollExport ?? "_runtime_wasm_poll";
-    const shutdownFn = options.shutdownExport ?? "_runtime_wasm_shutdown";
-    const factoryFallback = options.moduleFactoryName ? ` || ns.${options.moduleFactoryName}` : "";
+    const initFn = exportName("initExport", options.initExport ?? "_runtime_wasm_init");
+    const pollFn = exportName("pollExport", options.pollExport ?? "_runtime_wasm_poll");
+    const shutdownFn = exportName("shutdownExport", options.shutdownExport ?? "_runtime_wasm_shutdown");
+    const factoryFallback = options.moduleFactoryName === undefined
+        ? "" : ` || ns.${exportName("moduleFactoryName", options.moduleFactoryName)}`;
 
     const channelPrelude = options.isNodeEnv
         ? `(async () => {

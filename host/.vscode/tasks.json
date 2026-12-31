@@ -2,13 +2,17 @@
     "version": "2.0.0",
     "tasks": [
         {
-            "label": "opencax:runtime:x64:build:release",
+            "label": "rapidlink:host:build:release",
             "type": "shell",
             "command": "cmake --preset release-dll-x64 && cmake --build --preset release-dll-x64 --parallel",
             "windows": {
                 "options": {
                     "shell": { "executable": "cmd.exe", "args": ["/d", "/c"] }
                 }
+            },
+            "linux": {
+                "command": "cmake -S . -B build/linux-release -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux-release --parallel",
+                "problemMatcher": ["$gcc"]
             },
             "osx": {
                 "command": "cmake --preset release-dylib-macos-x86_64 && cmake --build --preset release-dylib-macos-x86_64 --parallel",
@@ -19,7 +23,7 @@
             "problemMatcher": ["$msCompile"]
         },
         {
-            "label": "opencax:runtime:macos:arm64:build:debug",
+            "label": "rapidlink:host:macos:arm64:build:debug",
             "type": "shell",
             "command": "cmake --preset debug-dylib-macos-arm64 && cmake --build --preset debug-dylib-macos-arm64 --parallel",
             "options": { "cwd": "${workspaceFolder}" },

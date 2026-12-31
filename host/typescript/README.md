@@ -26,6 +26,8 @@
 
 同一 Node.js 环境中的多个 `RuntimeHost` 共享原生服务。第一个成功调用 `init()` 的实例拥有该服务，其他实例可以注册监听，调用 `init()` 会返回 `false`。所有者调用 `destroy()` 将结束会话并清空本轮全部监听，其他实例调用 `destroy()` 只移除自己的监听。服务结束后可以更换所有者。
 
+自定义 `initExport`、`pollExport`、`shutdownExport` 或 `moduleFactoryName` 时，请传入单个导出名（英文字母、数字、下划线或 `$`，首字符不能是数字）。生成脚本时会检查名称，格式有误将抛出 `TypeError`。
+
 使用 WASM Worker 的 `isSab: false` 选项时，应用还需向客户端的 `registerLocalHost` 提供 `createChannel`，负责对接 Worker 的 `postMessage` 消息。
 
 ## 调用顺序

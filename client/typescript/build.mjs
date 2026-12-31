@@ -39,9 +39,9 @@ const esbuildOptions = {
     format: "esm",
     platform: "neutral",
     target: "es2020",
-    minify: true,
+    minify: false,
     treeShaking: true,
-    sourcemap: false,
+    sourcemap: true,
     splitting: true,
     outdir: "dist",
     external: ["@rapidlink/envelope", "node:*"],
@@ -58,8 +58,8 @@ const emitDts = () => {
         { stdio: "inherit" },
     );
     rewriteDeclarationPaths(path.resolve("dist"));
-    copyFileSync("../../LICENSE", "dist/LICENSE");
-    copyFileSync("../../THIRD-PARTY-NOTICES.txt", "dist/THIRD-PARTY-NOTICES.txt");
+    copyFileSync("../../LICENSE", "LICENSE");
+    copyFileSync("../../THIRD-PARTY-NOTICES.txt", "THIRD-PARTY-NOTICES.txt");
 };
 
 // 同一环境的主入口与高级入口共享类和原生绑定，Node 和浏览器各自持有默认连接服务。

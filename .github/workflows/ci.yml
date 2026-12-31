@@ -18,6 +18,29 @@ jobs:
       - run: python -m pip install clang-format==23.1.8
       - run: python scripts/format-native.py
 
+  wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install Emscripten
+        run: |
+          git clone --depth 1 --branch 4.0.23 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 4.0.23
+          "$RUNNER_TEMP/emsdk/emsdk" activate 4.0.23
+      - name: Link and run the WASM Host in Node
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          emcmake cmake -S host -B build/wasm -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build/wasm --parallel 3 --target runtime-wasm-test
+          ctest --test-dir build/wasm --output-on-failure --no-tests=error
+
   native:
     name: Build and test on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -67,15 +90,27 @@ jobs:
         run: npm --prefix client/typescript run test:integration
       - name: Test installed npm tarballs
         run: npm run test:pack
-      - name: Build and check standalone Python and NuGet packages
+      - name: Build and check the Python package
         if: runner.os == 'Linux'
         run: |
-          python -m pip install build twine
+          python -m pip install build twine mypy
           python -m build --outdir build/packages envelope/python
           python -m twine check --strict build/packages/*.whl build/packages/*.tar.gz
           python -m pip install --no-deps build/packages/*.whl
           python -I envelope/tests/test_envelope.py
-          dotnet pack envelope/csharp/RapidLink.Envelope.csproj -c Release -o build/packages
+          python -m mypy --strict -p rapidlink_envelope
+      - name: Consume the NuGet package on .NET Framework 4.8 and .NET 8
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $project = "envelope/csharp/RapidLink.Envelope.csproj"
+          $version = dotnet msbuild $project -nologo -getProperty:Version
+          dotnet pack $project -c Release -o build/packages
+          dotnet build envelope/tests/EnvelopeTests.csproj -c Release --artifacts-path build/consumer `
+            -p:RestoreAdditionalProjectSources="$PWD/build/packages" -p:EnvelopePackageVersion=$version
+          & ./build/consumer/bin/EnvelopeTests/release_net48/EnvelopeTests.exe envelope/tests/fixtures/v1.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet build/consumer/bin/EnvelopeTests/release_net8.0/EnvelopeTests.dll envelope/tests/fixtures/v1.txt
 
   windows-cross:
     name: Cross-compile Windows ARM64 and Linux on Windows

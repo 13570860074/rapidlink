@@ -326,11 +326,24 @@ test("WASM Worker 引导脚本导出完整、含宿主元数据同步钩子且�
         initExport: "_custom_init",
         pollExport: "_custom_poll",
         shutdownExport: "_custom_shutdown",
+        moduleFactoryName: "createModule$1",
     });
     assert.ok(scriptSab.includes("sabPump"));
     assert.ok(scriptSab.includes("__rapidlinkOnHostMeta"));
     assert.ok(scriptFallback.includes("_custom_init"));
+    assert.ok(scriptFallback.includes("ns.createModule$1"));
     assert.ok(scriptFallback.includes("drainFallbackSlots"));
+});
+
+test("WASM Worker 在生成脚本前检查可选的导出名", () => {
+    const options = { isNodeEnv: false, isSab: true };
+    for (const key of ["initExport", "pollExport", "shutdownExport", "moduleFactoryName"]) {
+        for (const value of ["", "0init", "bad-name", "nested.method", 42]) {
+            assert.throws(() => buildWasmHostWorkerScript({ ...options, [key]: value }), {
+                name: "TypeError", message: new RegExp(key),
+            });
+        }
+    }
 });
 
 test("RuntimeHost 循环端口探测、本地锁文件宿主表、同端口 HTTP 发现、core 标准 JSON 控制握手与收发生命周期", async () => {

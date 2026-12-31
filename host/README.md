@@ -175,3 +175,15 @@ cmake --install host/build --prefix host/build/sdk
 npm --prefix host/typescript install
 npm --prefix host/typescript run test:pack
 ```
+
+## WASM Host 验证
+
+CI 使用 Emscripten 4.0.23 和 Node.js。激活 emsdk 后，在仓库根目录执行以下命令，链接最终的 JS 与 WASM 产物，分别使用 `SharedArrayBuffer` 和普通 `ArrayBuffer` 检查宿主初始化、元数据回调和槽位回收。
+
+```sh
+emcmake cmake -S host -B build/wasm -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build/wasm --target runtime-wasm-test --parallel
+ctest --test-dir build/wasm --output-on-failure --no-tests=error
+```
+
+Worker 使用外部派发模式时，通过 `runtime_init_external` 初始化，再调用 `runtime_poll` 处理就绪工作。

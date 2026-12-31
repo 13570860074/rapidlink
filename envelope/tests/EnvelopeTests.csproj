@@ -1,11 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework Condition="'$(EnvelopePackageVersion)' == ''">net8.0</TargetFramework>
+    <TargetFrameworks Condition="'$(EnvelopePackageVersion)' != ''">net48;net8.0</TargetFrameworks>
+    <LangVersion>8.0</LangVersion>
     <OutputType>Exe</OutputType>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="EnvelopeTests.cs" />
-    <ProjectReference Include="../csharp/RapidLink.Envelope.csproj" />
+    <ProjectReference Include="../csharp/RapidLink.Envelope.csproj" Condition="'$(EnvelopePackageVersion)' == ''" />
+    <PackageReference Include="RapidLink.Envelope" Version="[$(EnvelopePackageVersion)]"
+                      Condition="'$(EnvelopePackageVersion)' != ''" />
   </ItemGroup>
 </Project>

@@ -195,7 +195,7 @@ SAB 头部索引 8 用于协调多个 Worker 的连接编号。槽位索引 6 �
 
 ## 构建与测试
 
-在 `client/typescript` 目录运行 `npm ci`。开发和打包测试均从 npm 安装 `@rapidlink/envelope`，当前锁定 1.1.0。跨进程测试还需要双方的原生扩展和 Host 的 TypeScript 包。
+在 `client/typescript` 目录运行 `npm ci`。默认开发环境从 npm 安装 `@rapidlink/envelope`，锁文件记录 1.1.0。联合验收时，`RAPIDLINK_TEST_PACKAGES` 指定同一批次的三个 npm 归档，覆盖本地 Envelope 1.2.0。跨进程测试还需要双方的原生扩展和 Host 的 TypeScript 包。
 
 在源码仓库中可运行 `npm run native:win:arm64` 构建 Windows ARM64 扩展，需要 VS 2022 的 ARM64 工具和 `arm64/node.lib`。在 macOS 或 Windows 上可通过 Zig 运行 `native:linux:x64`、`native:linux:arm64` 或 `native:linux:x86` 构建 glibc Linux 扩展，Windows 还需要 Ninja。
 

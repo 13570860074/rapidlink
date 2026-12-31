@@ -410,6 +410,18 @@ if(NOT EMSCRIPTEN AND (TARGET runtime OR TARGET runtime_static))
 endif()
 
 # -------------------------- 单元测试（CTest） --------------------------
+if(BUILD_TESTING AND EMSCRIPTEN AND TARGET runtime_static)
+    find_program(RAPIDLINK_NODE node REQUIRED)
+    add_executable(runtime-wasm-test tests/wasm-host-test.cpp)
+    target_link_libraries(runtime-wasm-test PRIVATE RapidLink::HostStatic)
+    target_link_options(runtime-wasm-test PRIVATE -sMODULARIZE=1 -sENVIRONMENT=node)
+    foreach(mode shared fallback)
+        add_test(NAME rapidlink.wasm-${mode} COMMAND "${RAPIDLINK_NODE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/wasm-host-test.mjs" "$<TARGET_FILE:runtime-wasm-test>" "${mode}")
+        set_tests_properties(rapidlink.wasm-${mode} PROPERTIES TIMEOUT 15)
+    endforeach()
+endif()
+
 if(BUILD_TESTING AND NOT EMSCRIPTEN AND TARGET runtime)
     set(_RUNTIME_TEST_INCLUDE_DIRS
         ${CMAKE_CURRENT_SOURCE_DIR}/include
