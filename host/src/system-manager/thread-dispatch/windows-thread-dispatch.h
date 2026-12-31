@@ -5,8 +5,10 @@
 
 #include <windows.h>
 #include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <mutex>
+#include <thread>
 #include "thread-dispatch.h"
 
 namespace rapidlink
@@ -26,9 +28,16 @@ namespace rapidlink
 		static LRESULT CALLBACK WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
 
 	private:
+		void retryLoop();
+
 		std::mutex m_mtx;
+		std::condition_variable m_retryCv;
+		std::thread m_retryThread;
 		HWND m_hMsgWnd;
 		HINSTANCE m_module;
+		DWORD m_ownerThreadId;
+		bool m_retryPending;
+		bool m_stopping;
 		std::function<void()> m_handler;
 		std::atomic_bool m_wakeupPending;
 	};

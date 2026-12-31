@@ -217,6 +217,11 @@ namespace
         }
     }
 
+    inline runtime_sdk_bool_t toSdkBool(bool ok)
+    {
+        return static_cast<runtime_sdk_bool_t>(ok ? RUNTIME_SDK_TRUE : RUNTIME_SDK_FALSE);
+    }
+
     runtime_sdk_bool_t initRuntimeInternal(
         const runtime_init_options_t *options,
         EDispatchMode mode,
@@ -239,7 +244,7 @@ namespace
         {
             const bool compatible = pApplication->taskManager()->isMainThread() &&
                                     pApplication->systemManager()->threadDispatchService()->mode() == mode;
-            return compatible ? RUNTIME_SDK_TRUE : RUNTIME_SDK_FALSE;
+            return toSdkBool(compatible);
         }
 
         FThreadDispatchConfig dispatchConfig;
@@ -549,7 +554,7 @@ extern "C" RUNTIME_SDK_EXPORT runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_try_de
         return RUNTIME_SDK_FALSE;
     }
     runtime_destroy();
-    return !pApplication && !g_listeners ? RUNTIME_SDK_TRUE : RUNTIME_SDK_FALSE;
+    return toSdkBool(!pApplication && !g_listeners);
 }
 
 runtime_sdk_bool_t runtime_poll(void)
@@ -573,7 +578,7 @@ runtime_sdk_bool_t runtime_poll(void)
     }
     if (g_destroyPending)
     {
-        return hadActivity ? RUNTIME_SDK_TRUE : RUNTIME_SDK_FALSE;
+        return toSdkBool(hadActivity);
     }
     if (dispatch->pollExternal())
     {
@@ -581,13 +586,13 @@ runtime_sdk_bool_t runtime_poll(void)
     }
     if (g_destroyPending)
     {
-        return hadActivity ? RUNTIME_SDK_TRUE : RUNTIME_SDK_FALSE;
+        return toSdkBool(hadActivity);
     }
     if (app->taskManager()->flush())
     {
         hadActivity = true;
     }
-    return hadActivity ? RUNTIME_SDK_TRUE : RUNTIME_SDK_FALSE;
+    return toSdkBool(hadActivity);
 }
 
 void runtime_dispatch_open(uint32_t clientId)
@@ -748,7 +753,7 @@ static envelope_t buildTaskEnvelope(FTaskManager &manager, const runtime_task_op
 {
     envelope_t envelope = {};
     envelope.type = ENVELOPE_MESSAGE_REQUEST;
-    envelope.ctrl = expectReply ? ENVELOPE_CTRL_EXPECT_REPLY : ENVELOPE_CTRL_NONE;
+    envelope.ctrl = static_cast<envelope_ctrl_t>(expectReply ? ENVELOPE_CTRL_EXPECT_REPLY : ENVELOPE_CTRL_NONE);
     envelope.id = manager.nextId();
     envelope.flag = options.flag;
     envelope.payload = options.payload;
@@ -798,7 +803,7 @@ runtime_sdk_bool_t runtime_close_client(uint32_t clientId)
         /** WASM 断连可以内联派发 onClose，回调前释放锁并推迟可能的销毁。 */
         lock.unlock();
         FRuntimeActiveScope activeScope;
-        return app->connectManager()->disconnectClient(clientId) ? RUNTIME_SDK_TRUE : RUNTIME_SDK_FALSE;
+        return toSdkBool(app->connectManager()->disconnectClient(clientId));
     }
 #ifdef __EMSCRIPTEN__
     return RUNTIME_SDK_FALSE;
@@ -816,7 +821,7 @@ runtime_sdk_bool_t runtime_close_client(uint32_t clientId)
             }
         }
     } guard;
-    return app->connectManager()->disconnectClient(clientId) ? RUNTIME_SDK_TRUE : RUNTIME_SDK_FALSE;
+    return toSdkBool(app->connectManager()->disconnectClient(clientId));
 #endif
 }
 
@@ -827,7 +832,7 @@ runtime_sdk_bool_t runtime_is_in_sync_wait(void)
     {
         return RUNTIME_SDK_FALSE;
     }
-    return app->taskManager()->isInSyncWait() ? RUNTIME_SDK_TRUE : RUNTIME_SDK_FALSE;
+    return toSdkBool(app->taskManager()->isInSyncWait());
 }
 
 runtime_sdk_bool_t runtime_sync_task(const runtime_task_options_t *options, runtime_envelope_t **outReply)
@@ -844,7 +849,7 @@ runtime_sdk_bool_t runtime_sync_task(const runtime_task_options_t *options, runt
     FRuntimeActiveScope activeScope;
     FTaskManager *taskManager = app->taskManager();
     const auto envelope = buildTaskEnvelope(*taskManager, *options, true);
-    return taskManager->sendSync(options->clientId, envelope, outReply) ? RUNTIME_SDK_TRUE : RUNTIME_SDK_FALSE;
+    return toSdkBool(taskManager->sendSync(options->clientId, envelope, outReply));
 }
 
 uint64_t runtime_stream(const runtime_stream_options_t *options)
@@ -865,7 +870,7 @@ runtime_sdk_bool_t runtime_async_stream(const runtime_stream_options_t *options,
         return RUNTIME_SDK_FALSE;
     }
     runtime_stream_callback_t cb = (callback != NULL) ? *callback : NULL;
-    return app->taskManager()->streamService()->asyncStream(*options, cb, userData) ? RUNTIME_SDK_TRUE : RUNTIME_SDK_FALSE;
+    return toSdkBool(app->taskManager()->streamService()->asyncStream(*options, cb, userData));
 }
 
 runtime_sdk_bool_t runtime_sync_stream(const runtime_stream_options_t *options, runtime_envelope_t **outReply)
@@ -880,7 +885,7 @@ runtime_sdk_bool_t runtime_sync_stream(const runtime_stream_options_t *options, 
         return RUNTIME_SDK_FALSE;
     }
     FRuntimeActiveScope activeScope;
-    return app->taskManager()->streamService()->stream(*options, true, outReply) != 0ULL ? RUNTIME_SDK_TRUE : RUNTIME_SDK_FALSE;
+    return toSdkBool(app->taskManager()->streamService()->stream(*options, true, outReply) != 0ULL);
 }
 
 void runtime_free(const void *ptr)
@@ -903,7 +908,7 @@ static runtime_sdk_bool_t replyToRequest(const runtime_reply_options_t *options,
     envelope.id = options->taskId;
     envelope.payload = options->payload;
     envelope.payloadLen = options->payloadLen;
-    return app->taskManager()->replyInbound(options->clientId, envelope) ? RUNTIME_SDK_TRUE : RUNTIME_SDK_FALSE;
+    return toSdkBool(app->taskManager()->replyInbound(options->clientId, envelope));
 }
 
 runtime_sdk_bool_t runtime_reply(const runtime_reply_options_t *options)
@@ -929,7 +934,7 @@ runtime_sdk_bool_t runtime_cancel(const runtime_cancel_options_t *options)
     envelope.seq = options->seq;
     envelope.payload = options->payload;
     envelope.payloadLen = options->payloadLen;
-    return app->taskManager()->send(options->clientId, envelope) ? RUNTIME_SDK_TRUE : RUNTIME_SDK_FALSE;
+    return toSdkBool(app->taskManager()->send(options->clientId, envelope));
 }
 
 runtime_sdk_bool_t runtime_event_envelopes(uint32_t flag, runtime_event_item_t **outItems, uint32_t *outCount)
@@ -947,7 +952,7 @@ runtime_sdk_bool_t runtime_event_envelopes(uint32_t flag, runtime_event_item_t *
     {
         return RUNTIME_SDK_FALSE;
     }
-    return app->taskManager()->eventService()->eventEnvelopes(flag, outItems, outCount) ? RUNTIME_SDK_TRUE : RUNTIME_SDK_FALSE;
+    return toSdkBool(app->taskManager()->eventService()->eventEnvelopes(flag, outItems, outCount));
 }
 
 runtime_sdk_bool_t runtime_event(const runtime_event_options_t *options)
@@ -957,7 +962,7 @@ runtime_sdk_bool_t runtime_event(const runtime_event_options_t *options)
     {
         return RUNTIME_SDK_FALSE;
     }
-    return app->taskManager()->eventService()->emit(*options) ? RUNTIME_SDK_TRUE : RUNTIME_SDK_FALSE;
+    return toSdkBool(app->taskManager()->eventService()->emit(*options));
 }
 
 runtime_sdk_bool_t runtime_async_event(const runtime_event_options_t *options, const runtime_event_callback_t *callback, void *userData)
@@ -968,7 +973,7 @@ runtime_sdk_bool_t runtime_async_event(const runtime_event_options_t *options, c
         return RUNTIME_SDK_FALSE;
     }
     runtime_event_callback_t cb = (callback != NULL) ? *callback : NULL;
-    return app->taskManager()->eventService()->asyncEmit(*options, cb, userData) ? RUNTIME_SDK_TRUE : RUNTIME_SDK_FALSE;
+    return toSdkBool(app->taskManager()->eventService()->asyncEmit(*options, cb, userData));
 }
 
 runtime_sdk_bool_t runtime_sync_event(const runtime_event_options_t *options, runtime_envelope_t **outReply)
@@ -983,5 +988,5 @@ runtime_sdk_bool_t runtime_sync_event(const runtime_event_options_t *options, ru
         return RUNTIME_SDK_FALSE;
     }
     FRuntimeActiveScope activeScope;
-    return app->taskManager()->eventService()->syncEmit(*options, outReply) ? RUNTIME_SDK_TRUE : RUNTIME_SDK_FALSE;
+    return toSdkBool(app->taskManager()->eventService()->syncEmit(*options, outReply));
 }

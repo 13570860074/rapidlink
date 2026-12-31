@@ -40,8 +40,6 @@ if(APPLE AND CMAKE_OSX_ARCHITECTURES)
     endif()
 endif()
 
-option(ENVELOPE_BUILD_SHARED "Build the Envelope shared library" OFF)
-option(ENVELOPE_BUILD_STATIC "Build the Envelope static library" ON)
 set(RAPIDLINK_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>" CACHE STRING "MSVC runtime library for RapidLink libraries")
 set(CMAKE_MSVC_RUNTIME_LIBRARY "${RAPIDLINK_MSVC_RUNTIME_LIBRARY}")
 
@@ -71,51 +69,26 @@ function(envelope_configure_target target output_name)
     endif()
 endfunction()
 
-if(ENVELOPE_BUILD_SHARED)
-    add_library(envelope SHARED ${ENVELOPE_SOURCE})
-    add_library(RapidLink::Envelope ALIAS envelope)
-    envelope_configure_target(envelope "envelope_${ENVELOPE_PLATFORM}_${ENVELOPE_ARCH}_${RAPIDLINK_ENVELOPE_VERSION}")
-    target_compile_definitions(envelope PUBLIC ENVELOPE_BUILD)
-    target_compile_definitions(envelope PRIVATE ENVELOPE_IMPLEMENTATION)
+add_library(envelope_static STATIC ${ENVELOPE_SOURCE})
+add_library(RapidLink::EnvelopeStatic ALIAS envelope_static)
+envelope_configure_target(envelope_static "envelope_static_${ENVELOPE_PLATFORM}_${ENVELOPE_ARCH}_${RAPIDLINK_ENVELOPE_VERSION}")
+target_compile_definitions(envelope_static PUBLIC ENVELOPE_BUILD ENVELOPE_STATIC)
+set_target_properties(envelope_static PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-    if(WIN32)
-        set_target_properties(envelope PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS OFF)
-    endif()
-
-    install(TARGETS envelope
-        RUNTIME DESTINATION bin
-        LIBRARY DESTINATION lib
-        ARCHIVE DESTINATION lib
-    )
-endif()
-
-if(ENVELOPE_BUILD_STATIC)
-    add_library(envelope_static STATIC ${ENVELOPE_SOURCE})
-    add_library(RapidLink::EnvelopeStatic ALIAS envelope_static)
-    envelope_configure_target(envelope_static "envelope_static_${ENVELOPE_PLATFORM}_${ENVELOPE_ARCH}_${RAPIDLINK_ENVELOPE_VERSION}")
-    target_compile_definitions(envelope_static PUBLIC ENVELOPE_BUILD ENVELOPE_STATIC)
-    set_target_properties(envelope_static PROPERTIES POSITION_INDEPENDENT_CODE ON)
-
-    install(TARGETS envelope_static
-        ARCHIVE DESTINATION lib
-    )
-endif()
-
-if(ENVELOPE_BUILD_SHARED OR ENVELOPE_BUILD_STATIC)
-    install(FILES
-        include/envelope.h
-        DESTINATION include
-    )
-endif()
+install(TARGETS envelope_static
+    ARCHIVE DESTINATION lib
+)
+install(FILES
+    include/envelope.h
+    DESTINATION include
+)
 
 include(CTest)
-if(BUILD_TESTING AND (TARGET envelope_static OR TARGET envelope))
-    if(TARGET envelope_static)
-        set(ENVELOPE_TEST_LIBRARY RapidLink::EnvelopeStatic)
-    else()
-        set(ENVELOPE_TEST_LIBRARY RapidLink::Envelope)
-    endif()
+if(BUILD_TESTING)
     add_executable(envelope_tests tests/envelope-test.cpp)
-    target_link_libraries(envelope_tests PRIVATE ${ENVELOPE_TEST_LIBRARY})
+    target_link_libraries(envelope_tests PRIVATE RapidLink::EnvelopeStatic)
+    if(MSVC)
+        target_compile_options(envelope_tests PRIVATE /utf-8)
+    endif()
     add_test(NAME envelope.roundtrip COMMAND envelope_tests)
 endif()

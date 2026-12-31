@@ -116,7 +116,7 @@ namespace rapidlink
         const std::string payload = reply ? reply->stringify() : "Invalid control request";
         envelope_t frame = {};
         frame.type = ENVELOPE_MESSAGE_RESPONSE;
-        frame.ctrl = reply ? ENVELOPE_CTRL_NONE : ENVELOPE_CTRL_ERROR;
+        frame.ctrl = static_cast<envelope_ctrl_t>(reply ? ENVELOPE_CTRL_NONE : ENVELOPE_CTRL_ERROR);
         frame.id = request.id;
         frame.seq = request.seq;
         frame.causalityId = request.causalityId;

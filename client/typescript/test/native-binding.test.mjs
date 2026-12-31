@@ -114,6 +114,9 @@ test("并发握手时对端断开或未响应，每次绑定只收到一次失�
     const sockets = [];
     const server = createServer((socket) => {
         sockets.push(socket);
+        socket.on("error", (err) => {
+            if (err?.code !== "ECONNRESET") throw err;
+        });
         socket.resume();
         // 第一个连接主动断开，另外两个只接收数据，让客户端完成握手超时清理。
         if (sockets.length === 1) socket.end();

@@ -45,7 +45,19 @@ namespace rapidlink
                 return false;
             }
 #ifdef _WIN32
-            HANDLE handle = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+            HANDLE handle = ::OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
+            if (handle != NULL)
+            {
+                const DWORD waitResult = ::WaitForSingleObject(handle, 0U);
+                ::CloseHandle(handle);
+                return waitResult == WAIT_TIMEOUT;
+            }
+            if (::GetLastError() != ERROR_ACCESS_DENIED)
+            {
+                return false;
+            }
+            // 跨 UAC 边界无法申请 SYNCHRONIZE 时退回查询退出码，仍拒绝访问则保守视为存活。
+            handle = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
             if (handle != NULL)
             {
                 DWORD exitCode = 0;

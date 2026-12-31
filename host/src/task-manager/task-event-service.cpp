@@ -208,7 +208,7 @@ namespace rapidlink
 
         envelope = {};
         envelope.type = ENVELOPE_MESSAGE_EVENT;
-        envelope.ctrl = expectReply ? ENVELOPE_CTRL_EXPECT_REPLY : ENVELOPE_CTRL_NONE;
+        envelope.ctrl = static_cast<envelope_ctrl_t>(expectReply ? ENVELOPE_CTRL_EXPECT_REPLY : ENVELOPE_CTRL_NONE);
         envelope.seq = this->m_taskManager->nextId();
         envelope.id = target->envelope.id;
         envelope.flag = target->envelope.flag;

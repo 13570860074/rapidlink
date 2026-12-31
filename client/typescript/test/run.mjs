@@ -28,9 +28,24 @@ function suite(cwd) {
             loadNativeRuntimeBinding();
         `);
     }
-    for (const [mode, resolution] of [["NodeNext", "NodeNext"], ["ESNext", "Bundler"]]) {
-        run(cwd, tsc, "--strict", "--noEmit", "--target", "ES2022", "--module", mode,
-            "--moduleResolution", resolution, "test/sdk-types.mts");
+    const typecheckConfig = join(cwd, ".tsconfig.sdk-types.json");
+    try {
+        for (const [mode, resolution] of [["NodeNext", "NodeNext"], ["ESNext", "Bundler"]]) {
+            writeFileSync(typecheckConfig, JSON.stringify({
+                compilerOptions: {
+                    strict: true,
+                    noEmit: true,
+                    target: "ES2022",
+                    module: mode,
+                    moduleResolution: resolution,
+                    types: [],
+                },
+                files: ["test/sdk-types.mts"],
+            }));
+            run(cwd, tsc, "--project", typecheckConfig);
+        }
+    } finally {
+        rmSync(typecheckConfig, { force: true });
     }
     const tests = readdirSync(join(cwd, "test")).filter(name => name.endsWith(".test.mjs"));
     run(cwd, "--test", "--test-concurrency=1", ...tests.map(name => join("test", name)));

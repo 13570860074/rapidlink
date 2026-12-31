@@ -2,6 +2,7 @@
 
 #ifdef _WIN32
 #include <cassert>
+#include <chrono>
 #include <utility>
 
 namespace rapidlink
@@ -29,7 +30,7 @@ namespace rapidlink
 	}
 
 	FWinThreadDispatch::FWinThreadDispatch()
-		: m_hMsgWnd(NULL), m_module(NULL), m_wakeupPending(false)
+		: m_hMsgWnd(NULL), m_module(NULL), m_ownerThreadId(0U), m_retryPending(false), m_stopping(false), m_wakeupPending(false)
 	{
 	}
 
@@ -40,9 +41,12 @@ namespace rapidlink
 
 	bool FWinThreadDispatch::start(std::function<void()> handler)
 	{
-		if (this->m_hMsgWnd != NULL)
 		{
-			return true;
+			std::lock_guard<std::mutex> lock(this->m_mtx);
+			if (this->m_hMsgWnd != NULL)
+			{
+				return this->m_ownerThreadId == ::GetCurrentThreadId();
+			}
 		}
 		if (!handler)
 		{
@@ -59,44 +63,123 @@ namespace rapidlink
 		{
 			return false;
 		}
-		this->m_module = wc.hInstance;
-		this->m_hMsgWnd = ::CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, wc.hInstance, NULL);
-		if (this->m_hMsgWnd == NULL)
+		HWND wnd = ::CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, wc.hInstance, NULL);
+		if (wnd == NULL)
 		{
-			this->stop();
+			::UnregisterClassW(FWinThreadDispatch_CLASS, wc.hInstance);
 			return false;
 		}
 
 		::SetLastError(ERROR_SUCCESS);
-		if (::SetWindowLongPtrW(this->m_hMsgWnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this)) == 0 &&
+		if (::SetWindowLongPtrW(wnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this)) == 0 &&
 			::GetLastError() != ERROR_SUCCESS)
 		{
-			this->stop();
+			::DestroyWindow(wnd);
+			::UnregisterClassW(FWinThreadDispatch_CLASS, wc.hInstance);
 			return false;
 		}
+
 		this->m_handler = std::move(handler);
+		this->m_wakeupPending.store(false);
+		{
+			std::lock_guard<std::mutex> lock(this->m_mtx);
+			this->m_module = wc.hInstance;
+			this->m_hMsgWnd = wnd;
+			this->m_ownerThreadId = ::GetCurrentThreadId();
+			this->m_retryPending = false;
+			this->m_stopping = false;
+		}
 		return true;
 	}
 
 	void FWinThreadDispatch::stop()
 	{
 		HWND wnd = NULL;
+		HINSTANCE module = NULL;
+		std::thread retryThread;
 		{
 			std::lock_guard<std::mutex> lock(this->m_mtx);
+			if (this->m_hMsgWnd == NULL && this->m_module == NULL && !this->m_retryThread.joinable())
+			{
+				this->m_wakeupPending.store(false);
+				return;
+			}
+			// Release 防御：禁止跨线程销毁消息窗口并保留原线程所有权。
+			if (this->m_hMsgWnd != NULL && this->m_ownerThreadId != ::GetCurrentThreadId())
+			{
+				assert(false && "FWinThreadDispatch::stop must run on owner thread");
+				return;
+			}
+			this->m_stopping = true;
+			this->m_retryPending = false;
 			wnd = this->m_hMsgWnd;
 			this->m_hMsgWnd = NULL;
+			module = this->m_module;
+			this->m_module = NULL;
+			this->m_ownerThreadId = 0U;
+			retryThread = std::move(this->m_retryThread);
+		}
+		// 释放 m_mtx 后再唤醒并等待补唤醒线程退出，确保无锁反转且可安全卸载 DLL。
+		this->m_retryCv.notify_all();
+		if (retryThread.joinable())
+		{
+			retryThread.join();
 		}
 		this->m_wakeupPending.store(false);
 		this->m_handler = nullptr;
 		if (wnd != NULL)
 		{
-			assert(::GetWindowThreadProcessId(wnd, NULL) == ::GetCurrentThreadId());
 			::SetWindowLongPtrW(wnd, GWLP_USERDATA, 0);
 			::DestroyWindow(wnd);
 		}
-		if (this->m_module != NULL && ::UnregisterClassW(FWinThreadDispatch_CLASS, this->m_module))
+		if (module != NULL)
 		{
-			this->m_module = NULL;
+			::UnregisterClassW(FWinThreadDispatch_CLASS, module);
+		}
+	}
+
+	void FWinThreadDispatch::retryLoop()
+	{
+		std::unique_lock<std::mutex> lock(this->m_mtx);
+		unsigned int delayMs = 1U;
+		while (!this->m_stopping)
+		{
+			this->m_retryCv.wait(lock, [this]()
+								 { return this->m_stopping || this->m_retryPending; });
+			if (this->m_stopping)
+			{
+				break;
+			}
+			if (this->m_retryCv.wait_for(lock, std::chrono::milliseconds(delayMs), [this]()
+										 { return this->m_stopping; }))
+			{
+				break;
+			}
+			if (this->m_hMsgWnd == NULL)
+			{
+				this->m_retryPending = false;
+				this->m_wakeupPending.store(false);
+				delayMs = 1U;
+				continue;
+			}
+			::SetLastError(ERROR_SUCCESS);
+			if (::PostMessageW(this->m_hMsgWnd, WM_FWinThreadDispatch_INVOKE, 0, 0))
+			{
+				this->m_retryPending = false;
+				delayMs = 1U;
+				continue;
+			}
+			if (::GetLastError() != ERROR_NOT_ENOUGH_QUOTA)
+			{
+				this->m_retryPending = false;
+				this->m_wakeupPending.store(false);
+				delayMs = 1U;
+				continue;
+			}
+			if (delayMs < 16U)
+			{
+				delayMs *= 2U;
+			}
 		}
 	}
 
@@ -108,9 +191,38 @@ namespace rapidlink
 			return;
 		}
 		std::lock_guard<std::mutex> lock(this->m_mtx);
-		if (this->m_hMsgWnd == NULL || !::PostMessageW(this->m_hMsgWnd, WM_FWinThreadDispatch_INVOKE, 0, 0))
+		if (this->m_hMsgWnd == NULL || this->m_stopping)
 		{
 			this->m_wakeupPending.store(false);
+			return;
+		}
+		::SetLastError(ERROR_SUCCESS);
+		if (::PostMessageW(this->m_hMsgWnd, WM_FWinThreadDispatch_INVOKE, 0, 0))
+		{
+			return;
+		}
+		if (::GetLastError() != ERROR_NOT_ENOUGH_QUOTA)
+		{
+			this->m_wakeupPending.store(false);
+			return;
+		}
+		// 队列配额耗尽时保留 m_wakeupPending 合并后续唤醒，按需启动后台补唤醒线程。
+		this->m_retryPending = true;
+		if (!this->m_retryThread.joinable())
+		{
+			try
+			{
+				this->m_retryThread = std::thread(&FWinThreadDispatch::retryLoop, this);
+			}
+			catch (...)
+			{
+				this->m_retryPending = false;
+				this->m_wakeupPending.store(false);
+			}
+		}
+		else
+		{
+			this->m_retryCv.notify_one();
 		}
 	}
 

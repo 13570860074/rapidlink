@@ -8,6 +8,9 @@
 #include "protocol/core/query-host-info-reply.h"
 #include "../src/task-manager/task-call-stack.h"
 #include "../src/task-manager/task-replies.h"
+#ifdef _WIN32
+#include "host-manager/host-registry-writer.h"
+#endif
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -138,7 +141,8 @@ static void checkHostRecordJson()
           R"("envelopeProtoVersion":1,"metadata":"AP8B","metadataEncoding":"base64"}]})");
     CHECK(rapidlink::serializeHostListJson({}) == R"({"magic":"RAPIDLINK_V1","hosts":[]})");
 
-    CHECK(parseHostRecordJson(R"({"hostPort":12501,"processId":2,"hostType":"CAD\"\\\ud83d\ude80","metadata":"\u4e2d\n"})", record));
+    const char *escapedRecord = R"({"hostPort":12501,"processId":2,"hostType":"CAD\"\\\ud83d\ude80","metadata":"\u4e2d\n"})";
+    CHECK(parseHostRecordJson(escapedRecord, record));
     CHECK(record.hostType == "CAD\"\\\xF0\x9F\x9A\x80");
     CHECK(std::string(record.metadata.begin(), record.metadata.end()) == "\xE4\xB8\xAD\n");
     const std::string text = serializeHostRecordJson(record);
@@ -406,6 +410,63 @@ static void checkOoHostLive()
     CHECK(!rt.eventAsync(badEvent, [](void *, uint32_t, const runtime_envelope_t *) {}));
 }
 
+#ifdef _WIN32
+/** 验证 Windows 宿主注册表的路径校验、长路径/UNC 边界以及退出码 259 判活逻辑。 */
+static void checkWindowsHostRegistry()
+{
+    wchar_t tempBase[MAX_PATH] = {};
+    const DWORD tempLen = ::GetTempPathW(MAX_PATH, tempBase);
+    CHECK(tempLen > 0U && tempLen < MAX_PATH);
+
+    const std::wstring rootW = std::wstring(tempBase) + L"rapidlink-reg-test-" + std::to_wstring(::GetCurrentProcessId());
+    ::CreateDirectoryW(rootW.c_str(), NULL);
+    const std::wstring fileW = rootW + L"\\plain-file";
+    HANDLE hFile = ::CreateFileW(fileW.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    CHECK(hFile != INVALID_HANDLE_VALUE);
+    if (hFile != INVALID_HANDLE_VALUE)
+    {
+        ::CloseHandle(hFile);
+    }
+
+    const std::string fileUtf8 = rapidlink::detail::wideToUtf8(fileW);
+    const std::string underFileUtf8 = rapidlink::detail::wideToUtf8(fileW + L"\\child");
+    CHECK(!rapidlink::detail::ensureDirectoryTree(fileUtf8));
+    CHECK(!rapidlink::detail::ensureDirectoryTree(underFileUtf8));
+
+    const std::wstring extNestedW = L"\\\\?\\" + rootW + L"\\ext-a\\ext-b";
+    const std::string extNestedUtf8 = rapidlink::detail::wideToUtf8(extNestedW);
+    CHECK(rapidlink::detail::ensureDirectoryTree(extNestedUtf8));
+    const DWORD attrs = ::GetFileAttributesW(extNestedW.c_str());
+    CHECK(attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0U);
+
+    CHECK(!rapidlink::detail::ensureDirectoryTree("\\\\server"));
+    CHECK(!rapidlink::detail::ensureDirectoryTree("\\\\?\\UNC\\server"));
+
+    ::RemoveDirectoryW((rootW + L"\\ext-a\\ext-b").c_str());
+    ::RemoveDirectoryW((rootW + L"\\ext-a").c_str());
+    ::DeleteFileW(fileW.c_str());
+    ::RemoveDirectoryW(rootW.c_str());
+
+    // 退出码 259 == STILL_ACTIVE；句柄仍被持有时不得误判已退出进程存活。
+    CHECK(rapidlink::detail::isProcessAlive(::GetCurrentProcessId()));
+    wchar_t cmdLine[] = L"cmd.exe /c exit 259";
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {};
+    const BOOL started = ::CreateProcessW(NULL, cmdLine, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+    CHECK(started != FALSE);
+    if (started)
+    {
+        CHECK(::WaitForSingleObject(pi.hProcess, 5000U) == WAIT_OBJECT_0);
+        DWORD exitCode = 0U;
+        CHECK(::GetExitCodeProcess(pi.hProcess, &exitCode) != FALSE && exitCode == STILL_ACTIVE);
+        CHECK(!rapidlink::detail::isProcessAlive(static_cast<uint32_t>(pi.dwProcessId)));
+        ::CloseHandle(pi.hThread);
+        ::CloseHandle(pi.hProcess);
+    }
+}
+#endif
+
 int main(int argc, char **argv)
 {
     checkWire();
@@ -413,6 +474,9 @@ int main(int argc, char **argv)
     checkHostInfoProtocol();
     checkCallStack();
     checkAsyncReplies();
+#ifdef _WIN32
+    checkWindowsHostRegistry();
+#endif
     if (argc == 1)
     {
         return failures == 0 ? 0 : 1;

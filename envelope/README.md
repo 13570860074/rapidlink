@@ -23,14 +23,11 @@ SDK 在独立调用时生成非零 `causalityId`，直接嵌套的同步调用�
 作为子项目使用：
 
 ```cmake
-set(ENVELOPE_BUILD_SHARED OFF)
-set(ENVELOPE_BUILD_STATIC ON)
 add_subdirectory(envelope)
 target_link_libraries(app PRIVATE RapidLink::EnvelopeStatic)
 ```
 
-默认构建静态库 `RapidLink::EnvelopeStatic`。需要单独动态库时可打开
-`ENVELOPE_BUILD_SHARED`，对应 target 为 `RapidLink::Envelope`。
+本模块构建静态库 `RapidLink::EnvelopeStatic`。
 
 `host` 与 `client` 模块直接包含本目录的 `include/envelope.h`，既可随顶层 `CMakeLists.txt` 一起编译，也可单独构建：
 

@@ -4,7 +4,11 @@
 #ifdef __APPLE__
 #include "host/src/system-manager/thread-dispatch/mac-thread-dispatch.h"
 #include <CoreFoundation/CoreFoundation.h>
+#elif defined(_WIN32)
+#include "host/src/system-manager/thread-dispatch/windows-thread-dispatch.h"
+#include <windows.h>
 #endif
+#include <chrono>
 #include <cstdio>
 #include <stdexcept>
 #include <thread>
@@ -38,6 +42,96 @@ namespace
         worker.join();
         CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
         check(stale == 0 && current == 1, "cancel and coalesce pending wakeups");
+    }
+#endif
+
+#ifdef _WIN32
+    void pumpThreadMessages()
+    {
+        MSG msg = {};
+        while (::PeekMessageW(&msg, NULL, 0U, 0U, PM_REMOVE))
+        {
+            ::TranslateMessage(&msg);
+            ::DispatchMessageW(&msg);
+        }
+    }
+
+    void checkPendingWakeup()
+    {
+        int stale = 0;
+        {
+            rapidlink::FWinThreadDispatch dispatch;
+            check(dispatch.start([&]() { ++stale; }), "start win dispatch");
+            dispatch.wakeup();
+            dispatch.stop();
+        }
+        pumpThreadMessages();
+
+        // 顺序重建时固定窗口类名应可复用，并发唤醒需合并为一次投递。
+        int current = 0;
+        rapidlink::FWinThreadDispatch next;
+        check(next.start([&]() { ++current; }), "restart win dispatch");
+        std::thread worker([&]() { next.wakeup(); next.wakeup(); });
+        worker.join();
+        const auto coalesceDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+        while (current == 0 && std::chrono::steady_clock::now() < coalesceDeadline)
+        {
+            pumpThreadMessages();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        pumpThreadMessages();
+        check(stale == 0 && current == 1, "win cancel and coalesce pending wakeups");
+
+#ifdef NDEBUG
+        // Release 防御：跨线程 stop 不应破坏创建线程上的窗口所有权与唤醒投递。
+        std::thread wrongStop([&]() { next.stop(); });
+        wrongStop.join();
+        next.wakeup();
+        const auto defenseDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+        while (current < 2 && std::chrono::steady_clock::now() < defenseDeadline)
+        {
+            pumpThreadMessages();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        check(current == 2, "win cross-thread stop defense");
+#endif
+
+        // 模拟 UI 线程消息队列达到 USERPostMessageLimit，验证 ERROR_NOT_ENOUGH_QUOTA 后可自动补唤醒。
+        const int beforeQuota = current;
+        HWND dummy = ::CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
+        check(dummy != NULL, "create quota dummy window");
+        bool hitQuota = false;
+        for (int i = 0; i < 20000; ++i)
+        {
+            ::SetLastError(ERROR_SUCCESS);
+            if (!::PostMessageW(dummy, WM_USER + 0x200, 0, 0))
+            {
+                hitQuota = (::GetLastError() == ERROR_NOT_ENOUGH_QUOTA);
+                break;
+            }
+        }
+        check(hitQuota, "saturate thread posted message queue");
+
+        std::thread quotaWorker([&]() { next.wakeup(); next.wakeup(); });
+        quotaWorker.join();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+
+        // 排空占位消息，确认补唤醒线程成功投递且多次唤醒仍合并为一次回调。
+        MSG msg = {};
+        while (::PeekMessageW(&msg, dummy, WM_USER + 0x200, WM_USER + 0x200, PM_REMOVE))
+        {
+        }
+        const auto retryDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+        while (current == beforeQuota && std::chrono::steady_clock::now() < retryDeadline)
+        {
+            pumpThreadMessages();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        pumpThreadMessages();
+        ::DestroyWindow(dummy);
+        next.stop();
+        check(current == beforeQuota + 1, "win quota retry wakeup delivery");
     }
 #endif
 
@@ -127,6 +221,51 @@ namespace
         check(!channel.host.isOpen() && channel.ids.size() == 3U, "host must stop on unknown version");
     }
 
+#ifdef _WIN32
+    void checkSharedMemoryCollision()
+    {
+        rapidlink::FSharedMemoryTransport firstHost{rapidlink::FSharedMemoryServer::createNative()};
+        SharedMemoryTransport firstClient;
+        std::vector<uint64_t> firstIds;
+        check(firstHost.listen(1U) && firstClient.open(firstHost.mappingName()), "open first shm");
+        firstHost.setRecvCallback([](void *ctx, const uint8_t *data, uint32_t size) {
+            envelope_t msg = {};
+            check(envelope_decode(data, size, &msg), "decode first shm");
+            static_cast<std::vector<uint64_t> *>(ctx)->push_back(msg.id);
+        }, &firstIds);
+
+        // 在后缀 .1 的请求事件名上预置一个已置位的手动复位事件，验证服务端能整体轮换到 .2。
+        const std::string collidedEventName = firstHost.mappingName() + ".1.r";
+        HANDLE preExistingEvent = ::CreateEventA(NULL, TRUE, TRUE, collidedEventName.c_str());
+        check(preExistingEvent != NULL, "create colliding manual-reset event");
+
+        rapidlink::FSharedMemoryTransport secondHost{rapidlink::FSharedMemoryServer::createNative()};
+        SharedMemoryTransport secondClient;
+        std::vector<uint64_t> secondIds;
+        check(secondHost.listen(1U), "second shm listen with collision rotation");
+        check(secondHost.mappingName() == firstHost.mappingName() + ".2", "rotate past mapping and event collisions");
+        check(secondClient.open(secondHost.mappingName()), "open second shm");
+        secondHost.setRecvCallback([](void *ctx, const uint8_t *data, uint32_t size) {
+            envelope_t msg = {};
+            check(envelope_decode(data, size, &msg), "decode second shm");
+            static_cast<std::vector<uint64_t> *>(ctx)->push_back(msg.id);
+        }, &secondIds);
+
+        const auto p1 = packet(11U);
+        const auto p2 = packet(22U);
+        check(firstClient.send(p1.data(), static_cast<uint32_t>(p1.size())), "send first shm");
+        check(secondClient.send(p2.data(), static_cast<uint32_t>(p2.size())), "send second shm");
+        check(firstHost.poll() && firstIds.size() == 1U && firstIds[0] == 11ULL, "first shm unaffected");
+        check(secondHost.poll() && secondIds.size() == 1U && secondIds[0] == 22ULL, "second shm independent");
+
+        secondClient.close();
+        secondHost.close();
+        firstClient.close();
+        firstHost.close();
+        ::CloseHandle(preExistingEvent);
+    }
+#endif
+
     void checkBackpressure()
     {
         Channel channel;
@@ -160,8 +299,11 @@ int main()
 {
     try
     {
-#ifdef __APPLE__
+#if defined(_WIN32) || defined(__APPLE__)
         checkPendingWakeup();
+#endif
+#ifdef _WIN32
+        checkSharedMemoryCollision();
 #endif
         checkWebSocketOrder();
         checkReentryAndFaults();

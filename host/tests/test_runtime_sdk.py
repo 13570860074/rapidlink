@@ -35,6 +35,11 @@ WIRE_SYNC = 0x0008
 WIRE_HEADER = struct.Struct("<IHHQQQQII")
 
 faulthandler.enable()
+_TEST_DLL_COOKIE = None
+if os.name == "nt" and hasattr(os, "add_dll_directory"):
+    _dll_dir = os.environ.get("RAPIDLINK_TEST_DLL_DIR")
+    if _dll_dir and os.path.isdir(_dll_dir):
+        _TEST_DLL_COOKIE = os.add_dll_directory(_dll_dir)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 
 from runtime_sdk import (  # noqa: E402

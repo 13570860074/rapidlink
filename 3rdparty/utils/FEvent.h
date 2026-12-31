@@ -1,6 +1,7 @@
 #ifndef FEVENT_H
 #define FEVENT_H
 
+#include <cstddef>
 #include <unordered_map>
 #include <vector>
 
@@ -19,7 +20,7 @@ class FEventItemGroup : public std::vector<FEventItem *>
 public:
 	~FEventItemGroup()
 	{
-		for (size_t i = 0; i < this->size(); ++i)
+		for (std::size_t i = 0; i < this->size(); ++i)
 			delete (*this)[i];
 	}
 };
@@ -85,7 +86,7 @@ public:
 		}
 		/** 多监听器时拷贝一份指针列表，防止回调内 remove 导致迭代器失效 */
 		std::vector<FEventItem *> items(*it->second);
-		for (size_t i = 0; i < items.size(); ++i)
+		for (std::size_t i = 0; i < items.size(); ++i)
 		{
 			FEventItem *e = items[i];
 			if (e->function)

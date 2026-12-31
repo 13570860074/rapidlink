@@ -24,6 +24,10 @@ namespace shm
     constexpr size_t kCacheLineBytes = 128U;
     constexpr uint32_t kReplyNotifyOnRelease = 2U;
 
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4324)
+#endif
     struct alignas(kCacheLineBytes) ChunkSlot
     {
         /** 0 可写，1 已发布，2 已发布且释放时通知宿主（仅 reply）。原子操作由平台实现。 */
@@ -40,6 +44,9 @@ namespace shm
         alignas(kCacheLineBytes) volatile Sequence requestWaiting;
         alignas(kCacheLineBytes) volatile Sequence replyWaiting;
     };
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
     // 固定已发布的映射 ABI，避免两端同时重编译掩盖与旧版本的布局差异。
     static_assert(sizeof(Sequence) == 4U, "Unexpected sequence width");

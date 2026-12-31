@@ -131,57 +131,115 @@ namespace rapidlink
 		this->m_dataBuffer.clear();
 
 		/** 映射名仅含 ASCII，内核对象和握手回复共用同一个名称。 */
-		this->m_mappingName = "Local\\RapidLink.Runtime.SharedMemory." +
-							  std::to_string(::GetCurrentProcessId()) + "." + std::to_string(client);
-		const std::wstring name(this->m_mappingName.begin(), this->m_mappingName.end());
-		const std::wstring requestEvent = name + shm::kRequestSuffix;
-		const std::wstring replyEvent = name + shm::kReplySuffix;
+		const std::string baseName = "Local\\RapidLink.Runtime.SharedMemory." +
+									 std::to_string(::GetCurrentProcessId()) + "." + std::to_string(client);
 
 		FSharedMemorySecurityAttributes security;
 		LPSECURITY_ATTRIBUTES sa = security.get();
 
-		this->m_mapping = ::CreateFileMappingW(INVALID_HANDLE_VALUE, sa, PAGE_READWRITE, 0,
+		const auto isCollision = [](HANDLE handle, DWORD err) -> bool
+		{
+			if (handle != NULL)
+			{
+				return err == ERROR_ALREADY_EXISTS;
+			}
+			return err == ERROR_ALREADY_EXISTS || err == ERROR_ACCESS_DENIED || err == ERROR_INVALID_HANDLE;
+		};
+
+		// PID 复用或 DLL 重载时可能遇到尚未释放的同名对象。全部新建成功前不修改旧对象状态。
+		for (unsigned attempt = 0U; attempt < 16U; ++attempt)
+		{
+			const std::string candidateName = (attempt == 0U)
+												  ? baseName
+												  : (baseName + "." + std::to_string(attempt));
+			const std::wstring name(candidateName.begin(), candidateName.end());
+			const std::wstring requestEventName = name + shm::kRequestSuffix;
+			const std::wstring replyEventName = name + shm::kReplySuffix;
+
+			LPSECURITY_ATTRIBUTES attemptSa = sa;
+			::SetLastError(ERROR_SUCCESS);
+			HANDLE mapping = ::CreateFileMappingW(INVALID_HANDLE_VALUE, attemptSa, PAGE_READWRITE, 0,
+												  sizeof(FSharedMemory), name.c_str());
+			DWORD err = ::GetLastError();
+			if (mapping == NULL && attemptSa != NULL && !isCollision(NULL, err))
+			{
+				/** 极端环境（如 Low IL 沙箱无法标记 Medium IL）回退默认安全属性 */
+				attemptSa = NULL;
+				::SetLastError(ERROR_SUCCESS);
+				mapping = ::CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0,
 											   sizeof(FSharedMemory), name.c_str());
-		if (this->m_mapping == NULL && sa != NULL)
-		{
-			/** 极端环境（如 Low IL 沙箱无法标记 Medium IL）回退默认安全属性 */
-			sa = NULL;
-			this->m_mapping = ::CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0,
-												   sizeof(FSharedMemory), name.c_str());
-		}
-		if (this->m_mapping == NULL)
-		{
-			return false;
-		}
-		FSharedMemory *memory = static_cast<FSharedMemory *>(
-			::MapViewOfFile(this->m_mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(FSharedMemory)));
-		if (memory == nullptr)
-		{
-			this->close();
-			return false;
-		}
+				err = ::GetLastError();
+			}
+			if (mapping == NULL)
+			{
+				if (isCollision(NULL, err))
+				{
+					continue;
+				}
+				return false;
+			}
+			if (isCollision(mapping, err))
+			{
+				::CloseHandle(mapping);
+				continue;
+			}
 
-		/** 创建自动复位请求与回复唤醒事件（初始无信号，沿用同一安全属性） */
-		this->m_reqEvent = ::CreateEventW(sa, FALSE, FALSE, requestEvent.c_str());
-		if (this->m_reqEvent == NULL)
-		{
-			::UnmapViewOfFile(memory);
-			this->close();
-			return false;
-		}
-		this->m_replyEvent = ::CreateEventW(sa, FALSE, FALSE, replyEvent.c_str());
-		if (this->m_replyEvent == NULL)
-		{
-			::UnmapViewOfFile(memory);
-			this->close();
-			return false;
-		}
+			::SetLastError(ERROR_SUCCESS);
+			HANDLE reqEvent = ::CreateEventW(attemptSa, FALSE, FALSE, requestEventName.c_str());
+			err = ::GetLastError();
+			if (reqEvent == NULL || isCollision(reqEvent, err))
+			{
+				if (reqEvent != NULL)
+				{
+					::CloseHandle(reqEvent);
+				}
+				::CloseHandle(mapping);
+				if (isCollision(reqEvent, err))
+				{
+					continue;
+				}
+				return false;
+			}
 
-		std::memset(memory, 0, sizeof(FSharedMemory));
-		MemoryBarrier();
-		this->m_faulted.store(false, std::memory_order_release);
-		this->m_memory.store(memory, std::memory_order_release);
-		return true;
+			::SetLastError(ERROR_SUCCESS);
+			HANDLE replyEvent = ::CreateEventW(attemptSa, FALSE, FALSE, replyEventName.c_str());
+			err = ::GetLastError();
+			if (replyEvent == NULL || isCollision(replyEvent, err))
+			{
+				if (replyEvent != NULL)
+				{
+					::CloseHandle(replyEvent);
+				}
+				::CloseHandle(reqEvent);
+				::CloseHandle(mapping);
+				if (isCollision(replyEvent, err))
+				{
+					continue;
+				}
+				return false;
+			}
+
+			FSharedMemory *memory = static_cast<FSharedMemory *>(
+				::MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(FSharedMemory)));
+			if (memory == nullptr)
+			{
+				::CloseHandle(replyEvent);
+				::CloseHandle(reqEvent);
+				::CloseHandle(mapping);
+				return false;
+			}
+
+			std::memset(memory, 0, sizeof(FSharedMemory));
+			MemoryBarrier();
+			this->m_mappingName = candidateName;
+			this->m_mapping = mapping;
+			this->m_reqEvent = reqEvent;
+			this->m_replyEvent = replyEvent;
+			this->m_faulted.store(false, std::memory_order_release);
+			this->m_memory.store(memory, std::memory_order_release);
+			return true;
+		}
+		return false;
 	}
 
 	bool FWindowsSharedMemoryServer::isOpen() const

@@ -36,8 +36,18 @@ try {
         void [RuntimeEnvelopeCtrl.ExpectReply, buildWasmHostWorkerScript];
     `);
     for (const [mode, resolution] of [["NodeNext", "NodeNext"], ["ESNext", "Bundler"]]) {
-        run([tsc, "--strict", "--noEmit", "--target", "ES2022", "--module", mode,
-            "--moduleResolution", resolution, "main.mts"]);
+        writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({
+            compilerOptions: {
+                strict: true,
+                noEmit: true,
+                target: "ES2022",
+                module: mode,
+                moduleResolution: resolution,
+                types: [],
+            },
+            files: ["main.mts"],
+        }));
+        run([tsc, "--project", "tsconfig.json"]);
     }
     copyFileSync("test/runtime-host.test.mjs", join(dir, "runtime-host.test.mjs"));
     run(["--test", "runtime-host.test.mjs"]);

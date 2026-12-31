@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -209,7 +210,9 @@ test(
         } finally {
             client.destroy();
             if (childHost.exitCode === null && childHost.signalCode === null) {
+                const exited = once(childHost, "exit");
                 childHost.kill("SIGKILL");
+                await exited;
             }
         }
     },

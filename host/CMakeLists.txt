@@ -161,8 +161,6 @@ if(NOT TARGET RapidLink::Common)
 endif()
 
 if(NOT TARGET RapidLink::EnvelopeStatic)
-    set(ENVELOPE_BUILD_SHARED OFF)
-    set(ENVELOPE_BUILD_STATIC ON)
     add_subdirectory(
         "${RAPIDLINK_ENVELOPE_DIR}"
         "${CMAKE_CURRENT_BINARY_DIR}/envelope"
@@ -202,6 +200,9 @@ if(RUNTIME_BUILD_SHARED)
     if(WIN32 OR APPLE)
         add_executable(runtime-debug-host examples/debug-host/main.cpp)
         target_link_libraries(runtime-debug-host PRIVATE RapidLink::Host)
+        if(MSVC)
+            target_compile_options(runtime-debug-host PRIVATE /utf-8)
+        endif()
         if(APPLE)
             target_link_libraries(runtime-debug-host PRIVATE "-framework CoreFoundation")
             set_target_properties(runtime-debug-host PROPERTIES INSTALL_RPATH "@executable_path/../lib")
@@ -211,10 +212,10 @@ if(RUNTIME_BUILD_SHARED)
         install(TARGETS runtime-debug-host RUNTIME DESTINATION bin)
     endif()
 
-    set_target_properties(runtime PROPERTIES OUTPUT_NAME "runtime_${RAPIDLINK_RUNTIME_PLATFORM}_${RUNTIME_ARCH}_${RAPIDLINK_RUNTIME_VERSION}")
-    if(APPLE OR UNIX)
-        set_target_properties(runtime PROPERTIES PREFIX "")
-    endif()
+    set_target_properties(runtime PROPERTIES
+        OUTPUT_NAME "runtime_${RAPIDLINK_RUNTIME_PLATFORM}_${RUNTIME_ARCH}_${RAPIDLINK_RUNTIME_VERSION}"
+        PREFIX ""
+    )
 
     if(NOT "${RAPIDLINK_HOST_BIN_DIR}" STREQUAL "")
         add_custom_command(TARGET runtime POST_BUILD
@@ -351,9 +352,16 @@ if(RUNTIME_BUILD_NODE)
         OUTPUT_NAME "runtime_node_${RAPIDLINK_RUNTIME_PLATFORM}_${RUNTIME_ARCH}_${RAPIDLINK_RUNTIME_VERSION}"
     )
     add_custom_command(TARGET runtime_node POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${ENGINE_RUNTIME_PREBUILDS_DIR}"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:runtime_node>" "${ENGINE_RUNTIME_PREBUILDS_DIR}/$<TARGET_FILE_NAME:runtime_node>"
-        COMMENT "Copying runtime_node artifact to ${ENGINE_RUNTIME_PREBUILDS_DIR}"
+        COMMAND ${CMAKE_COMMAND} -E
+            "$<IF:$<CONFIG:Debug>,true,make_directory>"
+            "$<$<NOT:$<CONFIG:Debug>>:${ENGINE_RUNTIME_PREBUILDS_DIR}>"
+        COMMAND ${CMAKE_COMMAND} -E
+            "$<IF:$<CONFIG:Debug>,true,copy_if_different>"
+            "$<$<NOT:$<CONFIG:Debug>>:$<TARGET_FILE:runtime_node>>"
+            "$<$<NOT:$<CONFIG:Debug>>:${ENGINE_RUNTIME_PREBUILDS_DIR}/$<TARGET_FILE_NAME:runtime_node>>"
+        COMMAND_EXPAND_LISTS
+        VERBATIM
+        COMMENT "Syncing non-Debug runtime_node artifact to ${ENGINE_RUNTIME_PREBUILDS_DIR}"
     )
     if(MSVC)
         target_compile_options(runtime_node PRIVATE /EHsc)
@@ -366,6 +374,11 @@ if(RUNTIME_BUILD_NODE)
         endif()
         if(NOT EXISTS "${NODE_HEADER_ROOT}/${NODE_LIBRARY_ARCH}/node.lib")
             message(FATAL_ERROR "Missing ${NODE_HEADER_ROOT}/${NODE_LIBRARY_ARCH}/node.lib. Set NODE_HEADER_ROOT to the matching node-gyp cache.")
+        endif()
+        if(MSVC)
+            target_sources(runtime_node PRIVATE src/node-binding/win-delay-load-hook.cpp)
+            target_link_libraries(runtime_node PRIVATE delayimp)
+            target_link_options(runtime_node PRIVATE "/DELAYLOAD:node.exe")
         endif()
         target_link_libraries(runtime_node PRIVATE "${NODE_HEADER_ROOT}/${NODE_LIBRARY_ARCH}/node.lib" ws2_32 mswsock user32 bcrypt advapi32)
     elseif(APPLE)
@@ -413,7 +426,7 @@ if(BUILD_TESTING AND NOT EMSCRIPTEN AND TARGET runtime)
     )
     target_link_libraries(runtime-sdk-test PRIVATE RapidLink::EnvelopeStatic RapidLink::Common ${CMAKE_DL_LIBS})
     if(MSVC)
-        target_compile_options(runtime-sdk-test PRIVATE /utf-8)
+        target_compile_options(runtime-sdk-test PRIVATE /utf-8 /Zc:preprocessor)
     elseif(NOT WIN32)
         find_package(Threads REQUIRED)
         target_link_libraries(runtime-sdk-test PRIVATE Threads::Threads)
@@ -476,6 +489,11 @@ if(BUILD_TESTING AND NOT EMSCRIPTEN AND TARGET runtime)
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_sdk.py"
                 "$<TARGET_FILE:runtime>")
             set_tests_properties(runtime.python PROPERTIES TIMEOUT 40)
+            if(MINGW)
+                get_filename_component(_RUNTIME_MINGW_BIN_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
+                set_tests_properties(runtime.python PROPERTIES
+                    ENVIRONMENT "RAPIDLINK_TEST_DLL_DIR=${_RUNTIME_MINGW_BIN_DIR}")
+            endif()
         else()
             message(STATUS "Skipping runtime.python: no matching ${RUNTIME_ARCH} Python interpreter")
         endif()

@@ -66,8 +66,6 @@ if(NOT TARGET RapidLink::Common)
 endif()
 
 if(NOT TARGET RapidLink::EnvelopeStatic)
-  set(ENVELOPE_BUILD_SHARED OFF)
-  set(ENVELOPE_BUILD_STATIC ON)
   add_subdirectory(
     "${RAPID_RUNTIME_ENVELOPE_DIR}"
     "${CMAKE_CURRENT_BINARY_DIR}/envelope"
@@ -195,6 +193,9 @@ target_compile_definitions(node_native PRIVATE
   _WEBSOCKETPP_CPP11_TYPE_TRAITS_
   _WEBSOCKETPP_CPP11_ALIGNED_STORAGE_
 )
+if(WIN32)
+  target_compile_definitions(node_native PRIVATE WIN32_LEAN_AND_MEAN)
+endif()
 
 if(MSVC)
   target_compile_options(node_native PRIVATE /utf-8 /EHsc /W4 /wd4267)
@@ -211,9 +212,16 @@ set_target_properties(node_native PROPERTIES
 )
 
 add_custom_command(TARGET node_native POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E make_directory "${ENGINE_NATIVE_PREBUILDS_DIR}"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:node_native>" "${ENGINE_NATIVE_PREBUILDS_DIR}/$<TARGET_FILE_NAME:node_native>"
-  COMMENT "Copying node_native artifact to ${ENGINE_NATIVE_PREBUILDS_DIR}"
+  COMMAND ${CMAKE_COMMAND} -E
+    "$<IF:$<CONFIG:Debug>,true,make_directory>"
+    "$<$<NOT:$<CONFIG:Debug>>:${ENGINE_NATIVE_PREBUILDS_DIR}>"
+  COMMAND ${CMAKE_COMMAND} -E
+    "$<IF:$<CONFIG:Debug>,true,copy_if_different>"
+    "$<$<NOT:$<CONFIG:Debug>>:$<TARGET_FILE:node_native>>"
+    "$<$<NOT:$<CONFIG:Debug>>:${ENGINE_NATIVE_PREBUILDS_DIR}/$<TARGET_FILE_NAME:node_native>>"
+  COMMAND_EXPAND_LISTS
+  VERBATIM
+  COMMENT "Syncing non-Debug node_native artifact to ${ENGINE_NATIVE_PREBUILDS_DIR}"
 )
 
 if(WIN32)

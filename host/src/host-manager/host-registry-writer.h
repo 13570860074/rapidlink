@@ -14,6 +14,32 @@ namespace rapidlink
                 return false;
             }
 #ifdef _WIN32
+            auto isExistingDirectory = [](const std::wstring &path) -> bool
+            {
+                const DWORD attrs = ::GetFileAttributesW(path.c_str());
+                return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0U;
+            };
+            auto equalsIgnoreCase = [](const std::wstring &path, size_t offset, const wchar_t *token) -> bool
+            {
+                for (size_t i = 0U; token[i] != L'\0'; ++i)
+                {
+                    if (offset + i >= path.size())
+                    {
+                        return false;
+                    }
+                    wchar_t ch = path[offset + i];
+                    if (ch >= L'a' && ch <= L'z')
+                    {
+                        ch = static_cast<wchar_t>(ch - (L'a' - L'A'));
+                    }
+                    if (ch != token[i])
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            };
+
             std::wstring wpath = utf8ToWide(dirPath);
             for (size_t i = 0U; i < wpath.size(); ++i)
             {
@@ -22,19 +48,88 @@ namespace rapidlink
                     wpath[i] = L'\\';
                 }
             }
-            for (size_t i = 1U; i <= wpath.size(); ++i)
+
+            size_t prefixLen = 0U;
+            if (wpath.size() >= 4U && wpath[0] == L'\\' && wpath[1] == L'\\' &&
+                (wpath[2] == L'?' || wpath[2] == L'.') && wpath[3] == L'\\')
+            {
+                if (wpath.size() >= 8U && equalsIgnoreCase(wpath, 4U, L"UNC\\"))
+                {
+                    const size_t serverEnd = wpath.find(L'\\', 8U);
+                    if (serverEnd == std::wstring::npos || serverEnd == 8U)
+                    {
+                        return false;
+                    }
+                    const size_t shareEnd = wpath.find(L'\\', serverEnd + 1U);
+                    if (shareEnd == serverEnd + 1U)
+                    {
+                        return false;
+                    }
+                    prefixLen = (shareEnd == std::wstring::npos) ? wpath.size() : (shareEnd + 1U);
+                }
+                else if (wpath.size() >= 6U && wpath[5] == L':')
+                {
+                    prefixLen = (wpath.size() >= 7U && wpath[6] == L'\\') ? 7U : 6U;
+                }
+                else
+                {
+                    return false;
+                }
+            }
+            else if (wpath.size() >= 2U && wpath[0] == L'\\' && wpath[1] == L'\\')
+            {
+                const size_t serverEnd = wpath.find(L'\\', 2U);
+                if (serverEnd == std::wstring::npos || serverEnd == 2U)
+                {
+                    return false;
+                }
+                const size_t shareEnd = wpath.find(L'\\', serverEnd + 1U);
+                if (shareEnd == serverEnd + 1U)
+                {
+                    return false;
+                }
+                prefixLen = (shareEnd == std::wstring::npos) ? wpath.size() : (shareEnd + 1U);
+            }
+            else if (wpath.size() >= 2U && wpath[1] == L':')
+            {
+                prefixLen = (wpath.size() >= 3U && wpath[2] == L'\\') ? 3U : 2U;
+            }
+            else if (wpath[0] == L'\\')
+            {
+                prefixLen = 1U;
+            }
+
+            while (wpath.size() > prefixLen && wpath.back() == L'\\')
+            {
+                wpath.pop_back();
+            }
+            if (isExistingDirectory(wpath))
+            {
+                return true;
+            }
+            if (wpath.size() <= prefixLen)
+            {
+                return false;
+            }
+
+            for (size_t i = prefixLen + 1U; i <= wpath.size(); ++i)
             {
                 if (i == wpath.size() || wpath[i] == L'\\')
                 {
-                    if (i == 2U && wpath[1] == L':')
+                    const std::wstring sub = wpath.substr(0U, i);
+                    const DWORD attrs = ::GetFileAttributesW(sub.c_str());
+                    if (attrs != INVALID_FILE_ATTRIBUTES)
                     {
+                        if ((attrs & FILE_ATTRIBUTE_DIRECTORY) == 0U)
+                        {
+                            return false;
+                        }
                         continue;
                     }
-                    const std::wstring sub = wpath.substr(0U, i);
                     if (!::CreateDirectoryW(sub.c_str(), NULL))
                     {
                         const DWORD err = ::GetLastError();
-                        if (err != ERROR_ALREADY_EXISTS)
+                        if (err != ERROR_ALREADY_EXISTS || !isExistingDirectory(sub))
                         {
                             return false;
                         }
