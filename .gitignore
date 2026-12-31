@@ -6,8 +6,8 @@ node_modules/
 *.pyc
 
 # 由各平台 CMake 构建写入，npm 打包时显式包含。
-/host/typescript/prebuilds/*.node
-/client/typescript/prebuilds/*.node
+#/host/typescript/prebuilds/*.node
+#/client/typescript/prebuilds/*.node
 
 # 从仓库根目录复制到 npm 包根目录的授权文件。
 /host/typescript/LICENSE
