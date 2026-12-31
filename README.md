@@ -160,13 +160,32 @@ rapidlink/
 | `npm run build` | 构建当前架构的 Release 原生 SDK、两端 Node 扩展和三个 TypeScript 包 |
 | `npm run build:macos` | 在 macOS 构建 arm64 和 x64 两套原生产物，再构建 TypeScript 包 |
 | `npm run build:windows` | 在 Windows 使用 VS 2022 构建 x64 和 x86，需要 `x64/node.lib` 和 `ia32/node.lib`，随后构建 TypeScript 包 |
-| `npm run build:linux` | 在 Linux x64 构建原生 SDK、两端 Node 扩展和 TypeScript 包 |
+| `npm run build:windows:arm64` | 在 Windows 上单独构建 ARM64 SDK、两端扩展和 TypeScript 包 |
+| `npm run build:linux` | 在 macOS、Windows 或 Linux 上构建 Linux x64、ARM64 的 SDK 和两端扩展，最后构建一次 TypeScript 包 |
+| `npm run native:linux:x64`、`npm run native:linux:arm64` | 只为一种 Linux 架构构建原生产物。32 位 x86 可单独运行 `npm run native:linux:x86` |
 | `npm run build:native`、`npm run build:native:debug` | 只编译当前架构的原生库和扩展，分别使用 Release 和 Debug |
 | `npm run build:typescript` | 只编译 TypeScript，也可单独运行 `build:envelope`、`build:host` 或 `build:client` |
 | `npm test` | 构建并运行本机 CTest、三个 TypeScript 包的测试及本地与 npm 版 Envelope 的互操作测试 |
 | `npm run test:pack` | 构建完成后，在临时目录安装并测试 Host 和 Client 的 npm 包 |
 
 原生 SDK 安装到 `dist/<系统>-<架构>/`，Debug 目录另加 `-debug` 后缀。Release 扩展同步到 Host 和 Client 各自的 `typescript/prebuilds/`，TypeScript 产物位于各包的 `typescript/dist/`。原生编译默认并行 4 个任务，可通过 `CMAKE_BUILD_PARALLEL_LEVEL` 调整。
+
+#### 交叉编译 Linux
+
+Linux 同架构构建沿用本机编译器。跨系统或跨架构时使用 [Zig](https://ziglang.org/download/)（已验证 0.16.0），将 `zig` 加入 `PATH` 或将 `ZIG` 环境变量设为可执行文件的完整路径。macOS 和 Linux 使用 Make，Windows 需要 [Ninja](https://ninja-build.org/) 在 `PATH` 中。Node 头文件取自构建机，Windows 上编译 Linux 目标无需链接 `node.lib`。
+
+交叉编译目标为 glibc Linux，扩展引用的 glibc 版本以 2.17 为上限。Node 本身仍有独立的系统要求。Alpine 等 musl 环境需要单独构建。Linux x86 需要 32 位 Node，未纳入默认组合。只构建单个扩展时，在 `host/typescript` 或 `client/typescript` 中运行相同的 `native:linux:*` 脚本。
+
+#### Windows ARM64
+
+在 Windows x64 或 ARM64 上安装 VS 2022 的 C++ ARM64 构建工具和 Windows SDK，然后在仓库根目录运行
+
+```powershell
+npm run setup:headers -- --arch=arm64
+npm run build:windows:arm64
+```
+
+使用自定义 `NODE_HEADER_ROOT` 时，目录下应包含 `include/node/node_api.h` 和 `arm64/node.lib`。只构建原生部分可运行 `npm run native:windows:arm64`。ARM64 为单独入口，原有 `build:windows` 仍构建 x64 和 x86。扩展跟随 Node 或 Electron **进程**的架构，Windows ARM 设备上以 x64 模式运行的进程会加载 x64 扩展。
 
 ### 1. 原生库与 C / C++ / Python 测试
 
@@ -191,7 +210,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DRAPIDLINK_BUILD_HOST_NODE=ON -D
 cmake --build build --parallel
 ```
 
-`prebuilds/*.node` 是 npm 打包所需的本机编译产物，Git 不跟踪它们。首次检出后请先编译当前平台的两个扩展。发布多平台包时，按目标系统和架构收集同一份源码构建的扩展，再运行各包的 `npm run test:pack`。旧的本地产物不会随 Git 分支切换自动更新。
+两个 npm 包分别收录 `prebuilds/node_host_*.node` 和 `prebuilds/node_client_*.node`。发布多平台包时，按目标系统和架构收集同一份源码构建的扩展，并在对应的运行环境执行 `npm run test:pack`。本机测试只加载与当前 Node 进程匹配的文件。
 
 顶层 CTest 的 `rapidlink.transport` 使用真实的本机共享内存，覆盖 WebSocket 批处理顺序、同槽多帧重入、版本错误和停读后连续 4,096 帧的有序交付。Windows 等多配置生成器请为构建命令追加 `--config Release`，为 CTest 追加 `-C Release`。
 

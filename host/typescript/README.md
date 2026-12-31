@@ -73,6 +73,8 @@ npm test
 npm run test:pack
 ```
 
-请按平台选择对应的 `native:*` 脚本。Windows x64 使用 `npm run native:win:x64`，需要与 Node 版本匹配的头文件及 `x64/node.lib`。运行时首次加载会校验 ABI 1 和 Envelope 1，版本不符时需要重新构建对应的原生扩展。
+在源码仓库中按目标平台选择 `native:*` 脚本。Windows x64 和 ARM64 分别使用 `native:win:x64` 和 `native:win:arm64`，需准备匹配的 Node 头文件和对应架构的 `node.lib`。在 macOS 或 Windows 上可通过 Zig 运行 `native:linux:x64`、`native:linux:arm64` 或 `native:linux:x86`，Windows 还需要 Ninja。
+
+加载器按进程架构选择 `prebuilds/node_host_<platform>_<arch>_v1.0.0.node`。运行时首次加载会校验 ABI 1 和 Envelope 1，版本不符时需要重新构建对应的原生扩展。
 
 `test:pack` 会生成 npm 压缩包，在仓库外离线安装，分别运行 NodeNext 和 Bundler 类型检查，并使用已安装的包执行通信测试。发布前会自动执行这项检查。测试只加载当前进程架构的扩展，发布多平台包时应在各目标平台分别验证。

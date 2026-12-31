@@ -1,0 +1,26 @@
+# Linux 交叉编译。Zig 自带目标平台的 glibc 头文件、链接器和 C++ 运行库。
+set(CMAKE_SYSTEM_NAME Linux)
+list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES RAPIDLINK_LINUX_CPU RAPIDLINK_ZIG)
+if(NOT RAPIDLINK_LINUX_CPU MATCHES "^(x86|x86_64|aarch64)$")
+    message(FATAL_ERROR "RAPIDLINK_LINUX_CPU must be x86, x86_64 or aarch64")
+endif()
+set(CMAKE_SYSTEM_PROCESSOR "${RAPIDLINK_LINUX_CPU}")
+find_program(RAPIDLINK_ZIG NAMES zig PATHS "$ENV{HOME}/.local/zig/0.16.0")
+if(NOT RAPIDLINK_ZIG OR NOT EXISTS "${RAPIDLINK_ZIG}")
+    message(FATAL_ERROR "Install Zig on PATH or set ZIG to the zig executable.")
+endif()
+
+set(_linux_target "${CMAKE_SYSTEM_PROCESSOR}-linux-gnu.2.17")
+set(CMAKE_C_COMPILER "${RAPIDLINK_ZIG}" cc -target "${_linux_target}")
+set(CMAKE_CXX_COMPILER "${RAPIDLINK_ZIG}" c++ -target "${_linux_target}")
+
+# 静态库也必须使用目标工具链，避免调用 macOS 的 ar 或 Windows 的 lib.exe。
+set(CMAKE_AR "${RAPIDLINK_ZIG}")
+set(CMAKE_RANLIB "${RAPIDLINK_ZIG}")
+foreach(lang C CXX)
+    set(CMAKE_${lang}_ARCHIVE_CREATE "<CMAKE_AR> ar qc <TARGET> <LINK_FLAGS> <OBJECTS>")
+    set(CMAKE_${lang}_ARCHIVE_APPEND "<CMAKE_AR> ar q <TARGET> <LINK_FLAGS> <OBJECTS>")
+    set(CMAKE_${lang}_ARCHIVE_FINISH "<CMAKE_RANLIB> ranlib <TARGET>")
+endforeach()
+set(CMAKE_SHARED_LINKER_FLAGS_RELEASE_INIT "-s")
+set(CMAKE_MODULE_LINKER_FLAGS_RELEASE_INIT "-s")

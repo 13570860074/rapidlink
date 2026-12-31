@@ -6,7 +6,7 @@
 
 ## 双入口条件导出
 
-- **Node.js / Electron 入口（`"import"` -> `./dist/index.js`）**：自动按平台架构加载 `prebuilds/node_native_<platform>_<arch>_v1.0.0.node`（直接通过本地 OS 文件锁宿主表零网络探测发现本机在线宿主、自动升级每连接独占 Fast Track 共享内存通道、支持原生 `sendSync` / `sendRequestSync` 同步 RPC）。只有缺少本平台预构建文件时，运行时才会回退到 HTTP 发现和 WebSocket。
+- **Node.js / Electron 入口（`"import"` -> `./dist/index.js`）**：自动按平台架构加载 `prebuilds/node_client_<platform>_<arch>_v1.0.0.node`（直接通过本地 OS 文件锁宿主表零网络探测发现本机在线宿主、自动升级每连接独占 Fast Track 共享内存通道、支持原生 `sendSync` / `sendRequestSync` 同步 RPC）。只有缺少本平台预构建文件时，运行时才会回退到 HTTP 发现和 WebSocket。
 - **浏览器入口（`"browser"` -> `./dist/browser.js`）**不引用 `node:*` 模块。浏览器通过 `12500..12529` 中的在线宿主请求 `GET /.rapidlink/v1/hosts`，返回的列表可包含更高端口。若这些入口全部不可用，已知端口时仍可调用 `client.registerAdapterAsync(port, adapter)` 直连。通过 `WasmSabHub` / `WasmSabChannel`（`SharedArrayBuffer` + `Atomics.wait`）支持同页 Worker 内 WASM 宿主（虚拟端口 `100001+`，实时同步 `hostType` 与 `metadata`）的同步/异步零拷贝通信。
 
 ### 原生扩展兼容性
@@ -174,6 +174,8 @@ SAB 头部索引 8 用于协调多个 Worker 的连接编号。槽位索引 6 �
 ## 构建与测试
 
 在 `client/typescript` 目录运行 `npm ci`。开发和打包测试均从 npm 安装 `@rapidlink/envelope`，当前锁定 1.1.0。跨进程测试还需要双方的原生扩展和 Host 的 TypeScript 包。
+
+在源码仓库中可运行 `npm run native:win:arm64` 构建 Windows ARM64 扩展，需要 VS 2022 的 ARM64 工具和 `arm64/node.lib`。在 macOS 或 Windows 上可通过 Zig 运行 `native:linux:x64`、`native:linux:arm64` 或 `native:linux:x86` 构建 glibc Linux 扩展，Windows 还需要 Ninja。
 
 | 命令 | 检查内容 |
 | --- | --- |

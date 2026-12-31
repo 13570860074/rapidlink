@@ -26,7 +26,7 @@
   },
   "files": [
     "dist",
-    "prebuilds",
+    "prebuilds/node_client_*.node",
     "README.md"
   ],
   "engines": {
@@ -37,9 +37,12 @@
     "build": "tsc --noEmit && node build.mjs",
     "native:win:x86": "cmake -S .. --preset release-node-x86 && cmake --build ../build/msvc-release-x86 --config Release --target node_native",
     "native:win:x64": "cmake -S .. --preset release-node-x64 && cmake --build ../build/msvc-release-x64 --config Release --target node_native",
+    "native:win:arm64": "node ../../scripts/build-native.mjs windows arm64 --addon client",
     "native:macos:arm64": "cmake -S .. --preset release-node-macos-arm64 && cmake --build ../build/macos-release-arm64 --target node_native --parallel",
     "native:macos:x64": "cmake -S .. --preset release-node-macos-x86_64 && cmake --build ../build/macos-release-x86_64 --target node_native --parallel",
-    "native:linux:x64": "cmake -S .. --preset release-node-linux && cmake --build ../build/linux-release-x64 --target node_native --parallel",
+    "native:linux:x86": "node ../../scripts/build-native.mjs linux x86 --addon client",
+    "native:linux:x64": "node ../../scripts/build-native.mjs linux x64 --addon client",
+    "native:linux:arm64": "node ../../scripts/build-native.mjs linux arm64 --addon client",
     "test": "npm run build && node test/run.mjs",
     "test:integration": "npm run build && node test/run.mjs --strict",
     "test:pack": "node test/run.mjs --pack",

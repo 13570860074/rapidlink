@@ -24,7 +24,8 @@ else()
 endif()
 
 if(CMAKE_SIZEOF_VOID_P EQUAL 8)
-  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+  if(CMAKE_VS_PLATFORM_NAME STREQUAL "ARM64" OR
+     (NOT CMAKE_VS_PLATFORM_NAME AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$"))
     set(NODE_NATIVE_ARCH "arm64")
   else()
     set(NODE_NATIVE_ARCH "x64")
@@ -87,9 +88,9 @@ if(NOT DEFINED NODE_HEADER_ROOT OR "${NODE_HEADER_ROOT}" STREQUAL "")
     string(REGEX REPLACE "^v" "" NODE_RUNTIME_VERSION "${NODE_RUNTIME_VERSION}")
   endif()
   set(_NODE_HEADER_CANDIDATES "")
-  if(WIN32)
+  if(CMAKE_HOST_WIN32)
     list(APPEND _NODE_HEADER_CANDIDATES "$ENV{LOCALAPPDATA}/node-gyp/Cache/${NODE_RUNTIME_VERSION}")
-  elseif(APPLE)
+  elseif(CMAKE_HOST_APPLE)
     list(APPEND _NODE_HEADER_CANDIDATES
       "$ENV{HOME}/Library/Caches/node-gyp/${NODE_RUNTIME_VERSION}"
       "$ENV{HOME}/.cache/node-gyp/${NODE_RUNTIME_VERSION}"
@@ -97,7 +98,7 @@ if(NOT DEFINED NODE_HEADER_ROOT OR "${NODE_HEADER_ROOT}" STREQUAL "")
   else()
     list(APPEND _NODE_HEADER_CANDIDATES "$ENV{HOME}/.cache/node-gyp/${NODE_RUNTIME_VERSION}")
   endif()
-  if(NOT WIN32)
+  if(NOT CMAKE_HOST_WIN32)
     execute_process(
       COMMAND node -p "const fs=require('fs'),p=require('path');p.resolve(fs.realpathSync(process.execPath),'..','..')"
       OUTPUT_VARIABLE _NODE_INSTALL_PREFIX
@@ -195,7 +196,8 @@ target_compile_definitions(node_native PRIVATE
   _WEBSOCKETPP_CPP11_ALIGNED_STORAGE_
 )
 if(WIN32)
-  target_compile_definitions(node_native PRIVATE WIN32_LEAN_AND_MEAN)
+  # 与 Host 保持一致，避免 Asio 线程支持取决于 Windows 头文件的包含顺序。
+  target_compile_definitions(node_native PRIVATE WIN32_LEAN_AND_MEAN ASIO_HAS_THREADS=1)
 endif()
 
 if(MSVC)
@@ -209,7 +211,7 @@ set_target_properties(node_native PROPERTIES
   VISIBILITY_INLINES_HIDDEN YES
   PREFIX ""
   SUFFIX ".node"
-  OUTPUT_NAME "node_native_${NODE_NATIVE_PLATFORM}_${NODE_NATIVE_ARCH}_${RAPIDLINK_NODE_NATIVE_VERSION}"
+  OUTPUT_NAME "node_client_${NODE_NATIVE_PLATFORM}_${NODE_NATIVE_ARCH}_${RAPIDLINK_NODE_NATIVE_VERSION}"
 )
 
 add_custom_command(TARGET node_native POST_BUILD

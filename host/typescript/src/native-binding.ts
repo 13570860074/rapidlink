@@ -49,7 +49,7 @@ export function loadNativeRuntimeBinding(): INativeRuntimeBinding {
         return g_binding;
     }
 
-    const fileName = `runtime_node_${platformTag()}_${archTag()}_${RUNTIME_VERSION}.node`;
+    const fileName = `node_host_${platformTag()}_${archTag()}_${RUNTIME_VERSION}.node`;
     const addonUrl = resolvePrebuildUrl(fileName);
     if (addonUrl === null) {
         const expected = new URL(`../prebuilds/${fileName}`, import.meta.url);

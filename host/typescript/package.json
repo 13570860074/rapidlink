@@ -32,7 +32,7 @@
   },
   "files": [
     "dist",
-    "prebuilds",
+    "prebuilds/node_host_*.node",
     "README.md"
   ],
   "engines": {
@@ -48,9 +48,12 @@
     "test:pack": "node test/packed-host.mjs",
     "native:win:x86": "cmake -S .. --preset release-dll-x86 -DRUNTIME_BUILD_NODE=ON && cmake --build ../build/msvc-release-x86 --config Release --target runtime_node",
     "native:win:x64": "cmake -S .. --preset release-dll-x64 -DRUNTIME_BUILD_NODE=ON && cmake --build ../build/msvc-release-x64 --config Release --target runtime_node",
+    "native:win:arm64": "node ../../scripts/build-native.mjs windows arm64 --addon host",
     "native:macos:arm64": "cmake -S .. --preset release-dylib-macos-arm64 -DRUNTIME_BUILD_NODE=ON && cmake --build ../build/macos-release-arm64 --target runtime_node --parallel",
     "native:macos:x64": "cmake -S .. --preset release-dylib-macos-x86_64 -DRUNTIME_BUILD_NODE=ON && cmake --build ../build/macos-release-x86_64 --target runtime_node --parallel",
-    "native:linux:x64": "cmake -S .. --preset release-so-linux -DRUNTIME_BUILD_NODE=ON && cmake --build ../build/linux-release-x64 --target runtime_node --parallel",
+    "native:linux:x86": "node ../../scripts/build-native.mjs linux x86 --addon host",
+    "native:linux:x64": "node ../../scripts/build-native.mjs linux x64 --addon host",
+    "native:linux:arm64": "node ../../scripts/build-native.mjs linux arm64 --addon host",
     "pack:check": "npm pack --dry-run"
   },
   "devDependencies": {

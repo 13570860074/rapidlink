@@ -25,7 +25,8 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "${RAPIDLINK_MSVC_RUNTIME_LIBRARY}")
 if(EMSCRIPTEN)
     set(RUNTIME_ARCH "wasm32")
 elseif(CMAKE_SIZEOF_VOID_P EQUAL 8)
-    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+    if(CMAKE_VS_PLATFORM_NAME STREQUAL "ARM64" OR
+       (NOT CMAKE_VS_PLATFORM_NAME AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$"))
         set(RUNTIME_ARCH "arm64")
     else()
         set(RUNTIME_ARCH "x64")
@@ -94,7 +95,8 @@ set(RUNTIME_COMMON_DEFINITIONS
 )
 if(WIN32)
     # windows.h 可能先于 Asio 引入，避免旧 WinSock 与 WinSock2 冲突。
-    list(APPEND RUNTIME_COMMON_DEFINITIONS WIN32_LEAN_AND_MEAN)
+    # MinGW 的 _MT 可能由系统头定义。统一启用线程，避免不同源文件生成不同的 Asio TLS 布局。
+    list(APPEND RUNTIME_COMMON_DEFINITIONS WIN32_LEAN_AND_MEAN ASIO_HAS_THREADS=1)
 endif()
 if(NOT EMSCRIPTEN)
     list(APPEND RUNTIME_COMMON_DEFINITIONS
@@ -282,9 +284,9 @@ if(RUNTIME_BUILD_NODE)
             string(REGEX REPLACE "^v" "" NODE_RUNTIME_VERSION "${NODE_RUNTIME_VERSION}")
         endif()
         set(_NODE_HEADER_CANDIDATES "")
-        if(WIN32)
+        if(CMAKE_HOST_WIN32)
             list(APPEND _NODE_HEADER_CANDIDATES "$ENV{LOCALAPPDATA}/node-gyp/Cache/${NODE_RUNTIME_VERSION}")
-        elseif(APPLE)
+        elseif(CMAKE_HOST_APPLE)
             list(APPEND _NODE_HEADER_CANDIDATES
                 "$ENV{HOME}/Library/Caches/node-gyp/${NODE_RUNTIME_VERSION}"
                 "$ENV{HOME}/.cache/node-gyp/${NODE_RUNTIME_VERSION}"
@@ -292,7 +294,7 @@ if(RUNTIME_BUILD_NODE)
         else()
             list(APPEND _NODE_HEADER_CANDIDATES "$ENV{HOME}/.cache/node-gyp/${NODE_RUNTIME_VERSION}")
         endif()
-        if(NOT WIN32)
+        if(NOT CMAKE_HOST_WIN32)
             execute_process(
                 COMMAND node -p "const fs=require('fs'),p=require('path');p.resolve(fs.realpathSync(process.execPath),'..','..')"
                 OUTPUT_VARIABLE _NODE_INSTALL_PREFIX
@@ -349,7 +351,7 @@ if(RUNTIME_BUILD_NODE)
     set_target_properties(runtime_node PROPERTIES
         PREFIX ""
         SUFFIX ".node"
-        OUTPUT_NAME "runtime_node_${RAPIDLINK_RUNTIME_PLATFORM}_${RUNTIME_ARCH}_${RAPIDLINK_RUNTIME_VERSION}"
+        OUTPUT_NAME "node_host_${RAPIDLINK_RUNTIME_PLATFORM}_${RUNTIME_ARCH}_${RAPIDLINK_RUNTIME_VERSION}"
     )
     add_custom_command(TARGET runtime_node POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E
@@ -367,9 +369,8 @@ if(RUNTIME_BUILD_NODE)
         target_compile_options(runtime_node PRIVATE /EHsc)
     endif()
     if(WIN32)
-        if(CMAKE_SIZEOF_VOID_P EQUAL 8)
-            set(NODE_LIBRARY_ARCH x64)
-        else()
+        set(NODE_LIBRARY_ARCH "${RUNTIME_ARCH}")
+        if(RUNTIME_ARCH STREQUAL "x86")
             set(NODE_LIBRARY_ARCH ia32)
         endif()
         if(NOT EXISTS "${NODE_HEADER_ROOT}/${NODE_LIBRARY_ARCH}/node.lib")
@@ -480,11 +481,19 @@ if(BUILD_TESTING AND NOT EMSCRIPTEN AND TARGET runtime)
             if(APPLE AND CMAKE_OSX_ARCHITECTURES MATCHES "^(arm64|x86_64)$")
                 list(PREPEND _RUNTIME_PYTHON /usr/bin/arch "-${CMAKE_OSX_ARCHITECTURES}")
             endif()
-            execute_process(COMMAND ${_RUNTIME_PYTHON} -c "import struct; print(struct.calcsize('P'))"
-                OUTPUT_VARIABLE _RUNTIME_PYTHON_POINTER_SIZE
-                OUTPUT_STRIP_TRAILING_WHITESPACE)
+            if(WIN32)
+                # Windows ARM64 上也能运行 x64 Python，需检查解释器自身的目标架构。
+                execute_process(COMMAND ${_RUNTIME_PYTHON} -c
+                    "import sysconfig; print({'win32':'x86','win-amd64':'x64','win-arm64':'arm64'}.get(sysconfig.get_platform(), 'unknown'))"
+                    OUTPUT_VARIABLE _RUNTIME_PYTHON_ARCH OUTPUT_STRIP_TRAILING_WHITESPACE)
+                set(_RUNTIME_PYTHON_EXPECTED "${RUNTIME_ARCH}")
+            else()
+                execute_process(COMMAND ${_RUNTIME_PYTHON} -c "import struct; print(struct.calcsize('P'))"
+                    OUTPUT_VARIABLE _RUNTIME_PYTHON_ARCH OUTPUT_STRIP_TRAILING_WHITESPACE)
+                set(_RUNTIME_PYTHON_EXPECTED "${CMAKE_SIZEOF_VOID_P}")
+            endif()
         endif()
-        if(Python3_Interpreter_FOUND AND _RUNTIME_PYTHON_POINTER_SIZE STREQUAL "${CMAKE_SIZEOF_VOID_P}")
+        if(Python3_Interpreter_FOUND AND _RUNTIME_PYTHON_ARCH STREQUAL _RUNTIME_PYTHON_EXPECTED)
             add_test(NAME runtime.python COMMAND ${_RUNTIME_PYTHON}
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_sdk.py"
                 "$<TARGET_FILE:runtime>")
@@ -506,10 +515,10 @@ if(BUILD_TESTING AND NOT EMSCRIPTEN AND TARGET runtime)
         if(WIN32)
             find_program(RAPIDLINK_CSC csc PATHS "C:/Windows/Microsoft.NET/Framework64/v4.0.30319")
             if(RAPIDLINK_CSC)
-                if(CMAKE_SIZEOF_VOID_P EQUAL 8)
-                    set(_RUNTIME_CSHARP_PLATFORM x64)
-                else()
-                    set(_RUNTIME_CSHARP_PLATFORM x86)
+                set(_RUNTIME_CSHARP_PLATFORM "${RUNTIME_ARCH}")
+                if(RUNTIME_ARCH STREQUAL "arm64")
+                    # Framework 自带的旧 csc 不接受 /platform:arm64，由本机 CLR 选择架构。
+                    set(_RUNTIME_CSHARP_PLATFORM anycpu)
                 endif()
                 set(_RUNTIME_CSHARP_TEST "${CMAKE_CURRENT_BINARY_DIR}/runtime-sdk-csharp-test.exe")
                 get_filename_component(_RUNTIME_CSHARP_LOADER "${CMAKE_CURRENT_SOURCE_DIR}/csharp/RuntimeSdk.cs" ABSOLUTE)

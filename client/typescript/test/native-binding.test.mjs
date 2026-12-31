@@ -97,7 +97,7 @@ test("loads the ConnectManager-aligned native connection binding from the addon"
         });
         assert.deepEqual(result, { clientId: 0, app: null });
     } catch (error) {
-        assert.match(String(error), /Native module not found: .*node_native_/);
+        assert.match(String(error), /Native module not found: .*node_client_/);
         return skipMissing(t, "Native module not built");
     }
 });
@@ -107,7 +107,7 @@ test("并发握手时对端断开或未响应，每次绑定只收到一次失�
     try {
         binding = loadNativeConnectionBinding();
     } catch (error) {
-        assert.match(String(error), /Native module not found: .*node_native_/);
+        assert.match(String(error), /Native module not found: .*node_client_/);
         return skipMissing(t, "Native module not built");
     }
     const sockets = [];

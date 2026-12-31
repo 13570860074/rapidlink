@@ -70,4 +70,4 @@ npm --prefix client/typescript run test:pack
 
 Windows 使用 VS 2022 和匹配目标架构的 Node 头文件、导入库。可通过 `NODE_HEADER_ROOT` 指定包含 `include/node/node_api.h` 与 `x64/node.lib` 或 `ia32/node.lib` 的 node-gyp 缓存目录。MSVC 默认与 Envelope 共用 `/MT` 或 `/MTd`，并通过 `delayimp` 从当前宿主加载 Node 导出，支持改名后的 Electron 可执行文件。
 
-在 Windows 上构建时，按目标架构选择 `npm --prefix client/typescript run native:win:x64` 或 `native:win:x86`。测试进程、Host 和 Client 扩展的架构必须一致。发布前还应在实际 Electron 应用中验证原生加载、连接、同步回调和关闭。
+在 Windows 上构建时，按目标架构选择 `npm --prefix client/typescript run native:win:x64`、`native:win:x86` 或 `native:win:arm64`。测试进程加载的扩展必须与其架构一致。发布前还应在实际 Electron 应用中验证原生加载、连接、同步回调和关闭。

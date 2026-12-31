@@ -30,7 +30,7 @@ function archTag(): string {
     return process.arch;
 }
 
-const addonUrl = new URL(`../prebuilds/node_native_${platformTag()}_${archTag()}_${NATIVE_VERSION}.node`, import.meta.url);
+const addonUrl = new URL(`../prebuilds/node_client_${platformTag()}_${archTag()}_${NATIVE_VERSION}.node`, import.meta.url);
 
 /** 只有当前平台缺少预构建文件时才回退，加载或版本错误必须报告给调用者。 */
 export function tryLoadNativeConnectionBinding(): INativeConnectionBinding | null {

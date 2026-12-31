@@ -11,7 +11,8 @@
     "build": "npm run build:native && npm run build:typescript",
     "build:macos": "npm run native:macos:arm64 && npm run native:macos:x64 && npm run build:typescript",
     "build:windows": "npm run native:windows:x64 && npm run native:windows:x86 && npm run build:typescript",
-    "build:linux": "npm run native:linux:x64 && npm run build:typescript",
+    "build:windows:arm64": "npm run native:windows:arm64 && npm run build:typescript",
+    "build:linux": "npm run native:linux:x64 && npm run native:linux:arm64 && npm run build:typescript",
 
     "build:native": "node scripts/build-native.mjs",
     "build:native:debug": "node scripts/build-native.mjs --debug",
@@ -19,7 +20,10 @@
     "native:macos:x64": "node scripts/build-native.mjs macos x64",
     "native:windows:x64": "node scripts/build-native.mjs windows x64",
     "native:windows:x86": "node scripts/build-native.mjs windows x86",
+    "native:windows:arm64": "node scripts/build-native.mjs windows arm64",
+    "native:linux:x86": "node scripts/build-native.mjs linux x86",
     "native:linux:x64": "node scripts/build-native.mjs linux x64",
+    "native:linux:arm64": "node scripts/build-native.mjs linux arm64",
 
     "build:typescript": "npm run build:envelope && npm run build:host && npm run build:client",
     "build:envelope": "npm --prefix envelope/typescript run build",
