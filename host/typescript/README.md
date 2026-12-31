@@ -89,9 +89,9 @@ npm test
 npm run test:pack
 ```
 
-在源码仓库中按目标平台选择 `native:*` 脚本。Windows x64 和 ARM64 分别使用 `native:win:x64` 和 `native:win:arm64`，需准备匹配的 Node 头文件和对应架构的 `node.lib`。在 macOS 或 Windows 上可通过 Zig 运行 `native:linux:x64`、`native:linux:arm64` 或 `native:linux:x86`，Windows 还需要 Ninja。
+在源码仓库中按目标平台选择 `native:*` 脚本。Windows x64 和 x86 分别使用 `native:win:x64` 和 `native:win:x86`，需准备匹配的 Node 头文件和对应架构的 `node.lib`。Windows ARM64 可通过 `native:win:arm64` 单独构建。在 macOS 或 Windows 上可通过 Zig 运行 `native:linux:x64`、`native:linux:arm64` 或 `native:linux:x86`，Windows 还需要 Ninja。
 
-发布前用 `RAPIDLINK_PACKAGE_TARGETS` 声明支持的平台和架构，例如 `macos-arm64,win-x64`。安装包检查会核对文件名和实际二进制架构。
+首版 npm 包提供 macOS 和 Linux 的 x64、ARM64 扩展，以及 Windows 的 x64、x86 扩展。发布前设置 `RAPIDLINK_PACKAGE_TARGETS`，检查会核对文件名、实际二进制架构和完整平台清单，拒绝缺失或多余的扩展。
 
 加载器按进程架构选择 `prebuilds/node_host_<platform>_<arch>_v1.0.0.node`。运行时首次加载会校验 ABI 1 和 Envelope 1，版本不符时需要重新构建对应的原生扩展。
 

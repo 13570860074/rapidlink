@@ -11,35 +11,45 @@ jobs:
       fail-fast: false
       matrix: &platforms
         include:
-          - { runner: macos-15, arch: arm64, target: macos-arm64 }
-          - { runner: macos-15-intel, arch: x64, target: macos-x64 }
-          - { runner: ubuntu-24.04, arch: x64, target: linux-x64 }
-          - { runner: ubuntu-24.04-arm, arch: arm64, target: linux-arm64 }
-          - { runner: windows-2022, arch: x64, target: win-x64 }
-          - { runner: windows-11-arm, arch: arm64, target: win-arm64 }
+          - { runner: macos-15, platform: macos, arch: arm64, node: 24 }
+          - { runner: macos-15-intel, platform: macos, arch: x64, node: 24 }
+          - { runner: ubuntu-24.04, platform: linux, arch: x64, node: 24 }
+          - { runner: ubuntu-24.04-arm, platform: linux, arch: arm64, node: 24 }
+          - { runner: windows-2022, platform: win, arch: x64, node: 24 }
+          # 使用 32 位 Node 22 构建并加载 Win32 扩展。
+          - { runner: windows-2022, platform: win, arch: x86, node: 22 }
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+        # 构建和汇总都从源码开始，避免仓库中的预编译文件掩盖漏编或覆盖新产物。
+        with: &source
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/host/typescript/prebuilds/*.node
+            !/client/typescript/prebuilds/*.node
       - uses: actions/setup-node@v4
-        with:
-          node-version: 24
+        with: &runtime
+          node-version: ${{ matrix.node }}
           architecture: ${{ matrix.arch }}
       - run: npx --yes node-gyp@11 install --ensure
-      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DRAPIDLINK_BUILD_HOST_NODE=ON -DRAPIDLINK_BUILD_CLIENT_NODE=ON
-      - run: cmake --build build --config Release --parallel 3 --target node_native runtime_node
+      - run: npm run build:native
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: 3
       - uses: actions/upload-artifact@v4
         with:
-          name: native-${{ matrix.target }}
+          name: native-${{ matrix.platform }}-${{ matrix.arch }}
           if-no-files-found: error
           path: |
-            host/typescript/prebuilds/*.node
-            client/typescript/prebuilds/*.node
+            host/typescript/prebuilds/node_host_${{ matrix.platform }}_${{ matrix.arch }}_v*.node
+            client/typescript/prebuilds/node_client_${{ matrix.platform }}_${{ matrix.arch }}_v*.node
 
   pack:
     needs: native
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with: *source
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -49,7 +59,7 @@ jobs:
           merge-multiple: true
       - name: Build a single set of archives
         env:
-          RAPIDLINK_PACKAGE_TARGETS: macos-arm64,macos-x64,linux-x64,linux-arm64,win-x64,win-arm64
+          RAPIDLINK_PACKAGE_TARGETS: macos-arm64,macos-x64,linux-x64,linux-arm64,win-x64,win-x86
         run: |
           npm --prefix envelope/typescript ci
           npm --prefix host/typescript ci
@@ -70,10 +80,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+        with: *source
       - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          architecture: ${{ matrix.arch }}
+        with: *runtime
       - uses: actions/download-artifact@v4
         with:
           name: npm-candidates

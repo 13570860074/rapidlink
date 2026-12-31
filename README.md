@@ -185,7 +185,7 @@ rapidlink/
 
 ### 在仓库根目录使用 npm
 
-使用 CMake 3.21 或更高版本和本机 C/C++ 工具链。项目 CI 使用 Node.js 24。首次构建时运行 `npm run setup`，按各自的锁文件安装 Envelope、Host 和 Client 的 TypeScript 依赖。缺少 Node 头文件或 Windows 导入库时，可先运行 `npm run setup:headers`，也可通过环境变量 `NODE_HEADER_ROOT` 指向已有的 node-gyp 缓存目录。
+使用 CMake 3.21 或更高版本和本机 C/C++ 工具链。常规 CI 使用 Node.js 24，Windows x86 候选包使用 32 位 Node.js 22 构建和验收。首次构建时运行 `npm run setup`，按各自的锁文件安装 Envelope、Host 和 Client 的 TypeScript 依赖。缺少 Node 头文件或 Windows 导入库时，可先运行 `npm run setup:headers`，也可通过环境变量 `NODE_HEADER_ROOT` 指向已有的 node-gyp 缓存目录。
 
 | 命令 | 用途 |
 | --- | --- |
@@ -209,7 +209,9 @@ Linux 同架构构建沿用本机编译器。跨系统或跨架构时使用 [Zig
 
 交叉编译目标为 glibc Linux，扩展引用的 glibc 版本以 2.17 为上限。Node 本身仍有独立的系统要求。Alpine 等 musl 环境需要单独构建。Linux x86 需要 32 位 Node，未纳入默认组合。只构建单个扩展时，在 `host/typescript` 或 `client/typescript` 中运行相同的 `native:linux:*` 脚本。
 
-#### Windows ARM64
+#### Windows ARM64（可选构建）
+
+首版 npm 包不含 Windows ARM64 原生扩展。需要原生 ARM64 支持时可单独构建。
 
 在 Windows x64 或 ARM64 上安装 VS 2022 的 C++ ARM64 构建工具和 Windows SDK，然后在仓库根目录运行
 
@@ -245,22 +247,18 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DRAPIDLINK_BUILD_HOST_NODE=ON -D
 cmake --build build --parallel
 ```
 
-两个 npm 包分别收录 `prebuilds/node_host_*.node` 和 `prebuilds/node_client_*.node`。发布多平台包时，按目标系统和架构收集同一份源码构建的扩展，并在对应的运行环境执行 `npm run test:pack`。本机测试只加载与当前 Node 进程匹配的文件。
+首版 Host 和 Client 的 npm 包各包含六个原生扩展。macOS 和 Linux 提供 x64、ARM64，Windows 提供 x64、x86。加载器按 Node.js 或 Electron 进程的架构选择文件。
 
-`npm run pack:check` 默认核对本机平台。多平台分发时，设置 `RAPIDLINK_PACKAGE_TARGETS` 让检查覆盖目标清单。下例检查 macOS、Linux 和 Windows 的常用 64 位构建。若计划分发 32 位版本，按需加入 `win-x86` 或 `linux-x86`。
+仓库保留两端 `typescript/prebuilds/` 中的预编译文件供本地使用。[npm 候选包工作流](.github/workflows/npm-candidates.yml) 由手动触发，检出源码时会排除这些文件。每个任务只上传为当前架构新编译的 Host 和 Client 扩展。CI 将汇总后生成的同一套归档分发给六个目标环境安装验收，不会发布到 npm。
 
-```sh
-RAPIDLINK_PACKAGE_TARGETS=macos-arm64,macos-x64,linux-x64,linux-arm64,win-x64,win-arm64 npm run pack:check
-```
+本地运行 `npm run pack:check` 默认检查当前平台是否可用。显式设置 `RAPIDLINK_PACKAGE_TARGETS` 后，两个包的实际平台必须与清单完全一致，缺失或多余的架构都会报错。检查还会核对加载器版本、文件名和二进制架构。
 
-清单同时核对文件名、加载器版本和二进制头部的系统及架构。编译出的 `.node` 文件由 Git 忽略，npm 通过各包的 `files` 清单收录。
-
-手动运行 [npm 候选包工作流](.github/workflows/npm-candidates.yml) 可从同一提交构建六种原生扩展组合。生成的三个归档会分发到相应架构的运行器，使用真实安装后的 Host、Client 与 Envelope 进行互通测试。该工作流只生成和验证候选包。
-
-本机构建候选包时，将 `RAPIDLINK_PACKAGE_TARGETS` 设为要覆盖的目标。Host 和 Client 的 `prepublishOnly` 也要求显式声明这个变量。以下以 macOS ARM64 为例，第二条命令中的路径需换成第一条命令输出的绝对目录。
+`npm run pack:release` 和 Host、Client 的 `prepublishOnly` 都要求显式提供清单。以下命令适用于仓库中的六平台组合。测试归档时请使用打包命令输出的绝对目录。
 
 ```sh
-RAPIDLINK_PACKAGE_TARGETS=macos-arm64 npm run pack:release
+export RAPIDLINK_PACKAGE_TARGETS=macos-arm64,macos-x64,linux-x64,linux-arm64,win-x64,win-x86
+npm run pack:check
+npm run pack:release
 RAPIDLINK_TEST_PACKAGES=/path/to/build/npm-candidate-xxxxxx npm run test:pack
 ```
 

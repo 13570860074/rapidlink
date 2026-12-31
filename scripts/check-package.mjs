@@ -44,12 +44,17 @@ function checkNativeFiles(role, files) {
         targets.add(target);
     }
 
-    // 默认检查本机包。多平台分发时由构建任务指定承诺支持的目标清单。
+    // 开发时只要求本机可用。显式声明发布清单时，也要拦截遗留的其他平台扩展。
     const platform = { darwin: "macos", win32: "win" }[process.platform] ?? process.platform;
     const arch = process.arch === "ia32" ? "x86" : process.arch;
-    const requested = process.env.RAPIDLINK_PACKAGE_TARGETS || platform + "-" + arch;
-    const missing = requested.split(",").map(item => item.trim()).filter(item => !targets.has(item));
+    const requested = process.env.RAPIDLINK_PACKAGE_TARGETS;
+    const expected = new Set(requested ? requested.split(",").map(item => item.trim()) : [platform + "-" + arch]);
+    const missing = [...expected].filter(item => !targets.has(item));
     assert.equal(missing.length, 0, role + " missing native targets: " + missing.join(", "));
+    if (requested) {
+        const extra = [...targets].filter(item => !expected.has(item));
+        assert.equal(extra.length, 0, role + " unexpected native targets: " + extra.join(", "));
+    }
     console.log(role + " native targets: " + [...targets].sort().join(", "));
 }
 

@@ -208,4 +208,4 @@ SAB 头部索引 8 用于协调多个 Worker 的连接编号。槽位索引 6 �
 | `node test/sync-async.stress.mjs wakeup 10000` | Host 退出同步等待后，由 Client 的下一条延期请求唤醒，不发额外的探测消息。 |
 | `node test/sync-async.stress.mjs reply-wakeup 10000` | Client 退出同步等待后，由 Host 的下一条延期请求唤醒，检查反向通道。 |
 
-`npm pack` 会重建 TypeScript 产物。要分发的各平台原生文件需提前放入 `prebuilds/`。`npm publish` 前需设置 `RAPIDLINK_PACKAGE_TARGETS`。清单覆盖所有声明的平台，安装测试执行当前机器架构的原生代码。
+`npm pack` 会重建 TypeScript 产物。要分发的各平台原生文件需提前放入 `prebuilds/`。`npm publish` 前需设置 `RAPIDLINK_PACKAGE_TARGETS`。清单须与包内平台完全一致，首版包含 macOS 和 Linux 的 x64、ARM64 扩展，以及 Windows 的 x64、x86 扩展。安装测试加载当前 Node.js 进程架构的原生代码。
