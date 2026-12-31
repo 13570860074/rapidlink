@@ -1,3 +1,4 @@
+import type { AdapterBinding, RuntimeAdapter } from "@/runtime-adapter";
 import { MAX_WIRE_FRAME_BYTES } from "@/wire-limits";
 import { TaskReplies, type AsyncWait, type InboundReply, type ReplyCallback } from "./task-replies";
 import { Manager } from "../application/manager";
@@ -21,7 +22,7 @@ import type { IWireEnvelope } from "@rapidlink/envelope";
 import { EEventState } from "@/event/event.manager";
 
 /** 任务管理器内部派发事件类型 */
-enum ETaskEventType {
+export enum ETaskEventType {
     kOpen,
     kClose,
     kTask,
@@ -29,6 +30,8 @@ enum ETaskEventType {
     kEvent,
     kCancel,
     kReply,
+    kAdapterOpen,
+    kAdapterClose,
 }
 
 /** 同一 JS 线程中的所有 Runtime 共用阻塞深度，Worker 各自独立。 */
@@ -201,7 +204,7 @@ export class TaskManager extends Manager {
             if (wait.callback) this.notifyCancelled([wait.callback]);
             else this.complete(destroying => {
                 if (destroying) return;
-                this.m_event.emit(ETaskEventType.kCancel, clientId, {
+                this.emitMessage(replies, ETaskEventType.kCancel, clientId, {
                     type: EnvelopeType.Cancel, ctrl: 0, id: wait.id, seq,
                     flag: 0, payload: TaskManager.kEmptyPayload,
                 });
@@ -250,6 +253,8 @@ export class TaskManager extends Manager {
         const replies = this.m_clients.get(clientId);
         if (!replies) return;
         this.m_clients.delete(clientId);
+        const binding = replies.binding;
+        binding?.detach();
         // 只撤销这条连接的收发帧。已匹配的完成通知保留在原位。
         for (const work of this.m_work) {
             if (typeof work !== "function" && work.replies === replies) this.m_work.delete(work);
@@ -259,14 +264,21 @@ export class TaskManager extends Manager {
         for (const callback of replies.close()) {
             this.m_work.add(() => invokeListener(callback, [null]));
         }
-        if (exposed) this.m_work.add(() => this.m_event.emit(ETaskEventType.kClose, clientId));
+        if (exposed) this.m_work.add(() => {
+            if (binding) {
+                binding.events.emit(ETaskEventType.kClose);
+                binding.events.removeAllListeners();
+                this.m_event.emit(ETaskEventType.kAdapterClose, binding.adapter);
+            }
+            this.m_event.emit(ETaskEventType.kClose, clientId);
+        });
         if (defer) this.scheduleDrain();
         else this.drain();
     }
 
     /** 先准备收发状态，允许 onBeforeExpose 发起初始化请求。 */
-    prepareClient(clientId: number, envelopeVersion?: number, syncFlag = false): void {
-        this.m_clients.set(clientId, new TaskReplies(envelopeVersion ?? envelopeProtoVersion(), syncFlag));
+    prepareClient(clientId: number, envelopeVersion?: number, syncFlag = false, binding?: AdapterBinding): void {
+        this.m_clients.set(clientId, new TaskReplies(envelopeVersion ?? envelopeProtoVersion(), syncFlag, binding));
     }
 
     /** 注册底层连接桥接事件（连接打开、断开、收到二进制帧） */
@@ -274,7 +286,14 @@ export class TaskManager extends Manager {
         const eventManager = this.m_application.eventManager();
 
         eventManager.on(EEventState.kScriptHostBridge_Open, (clientId: number) => {
-            this.m_event.emit(ETaskEventType.kOpen, clientId);
+            const replies = this.m_clients.get(clientId);
+            const binding = replies?.binding;
+            if (binding) {
+                this.m_event.emit(ETaskEventType.kAdapterOpen, binding.adapter);
+                if (this.m_clients.get(clientId) !== replies) return;
+                binding.events.emit(ETaskEventType.kOpen);
+            }
+            if (this.m_clients.get(clientId) === replies) this.m_event.emit(ETaskEventType.kOpen, clientId);
         });
 
         eventManager.on(EEventState.kScriptHostBridge_Close, (clientId: number, exposed = true) => {
@@ -314,7 +333,7 @@ export class TaskManager extends Manager {
                         // 正常关闭仍交付已匹配的 ExpectReply，不向复用同一 ID 的新连接投递。
                         const current = this.m_clients.get(clientId);
                         if (current === replies || (!current && waiting)) {
-                            this.m_event.emit(ETaskEventType.kReply, clientId, reply);
+                            this.emitMessage(replies, ETaskEventType.kReply, clientId, reply);
                         }
                     });
                     break;
@@ -330,7 +349,7 @@ export class TaskManager extends Manager {
                     const { matched, callbacks } = replies.cancel(envelope.id, seq);
                     this.notifyCancelled(callbacks);
                     if (!matched) {
-                        this.m_event.emit(ETaskEventType.kCancel, clientId, businessEnvelope(envelope));
+                        this.emitMessage(replies, ETaskEventType.kCancel, clientId, businessEnvelope(envelope));
                     }
                     break;
                 }
@@ -621,24 +640,36 @@ export class TaskManager extends Manager {
         }
     }
 
+    /** 一个消息只派发一次。适配器未监听该类别时，使用 ChannelClient 的全局处理器。 */
+    private emitMessage(replies: TaskReplies, type: ETaskEventType, clientId: number, message: IRuntimeEnvelope): void {
+        const local = replies.binding?.events;
+        if (local?.listenerCount(type)) local.emit(type, message);
+        else this.m_event.emit(type, clientId, message);
+    }
+
     /** 对需要回复的帧先登记再调用业务代码，使监听器能在回调内立即回复或取消。 */
     private dispatchInbound(eventType: ETaskEventType, clientId: number, envelope: Required<IWireEnvelope>): void {
-        const expectReply = (envelope.ctrl & EnvelopeCtrl.ExpectReply) !== 0 && envelope.id !== 0;
-        if (!expectReply) {
-            this.m_event.emit(eventType, clientId, businessEnvelope(envelope));
-            return;
-        }
         const replies = this.m_clients.get(clientId);
         if (!replies) return;
+        const expectReply = (envelope.ctrl & EnvelopeCtrl.ExpectReply) !== 0 && envelope.id !== 0;
+        if (!expectReply) {
+            this.emitMessage(replies, eventType, clientId, businessEnvelope(envelope));
+            return;
+        }
         const reply = replies.beginInbound(envelope);
         if (!reply) {
             return;
         }
-        if (this.m_event.listenerCount(eventType) === 0) {
+        const local = replies.binding?.events;
+        const events = local?.listenerCount(eventType) ? local : this.m_event;
+        if (events.listenerCount(eventType) === 0) {
             this.sendErrorReply(clientId, reply, new Error("No handler registered"));
             return;
         }
-        const result = this.m_event.emitCapturingError(eventType, clientId, businessEnvelope(envelope));
+        const message = businessEnvelope(envelope);
+        const result = events === this.m_event
+            ? events.emitCapturingError(eventType, clientId, message)
+            : events.emitCapturingError(eventType, message);
         if (result.hasError) {
             this.sendErrorReply(clientId, reply, result.error);
         } else if (this.isWaitingSync() && replies.owns(reply)) {
@@ -690,6 +721,28 @@ export class TaskManager extends Manager {
     }
 
     /* ============================== 分类派发监听（对齐 runtime） ============================== */
+
+    /** 只列出已公开的适配器，过滤握手中的记录和按 ID 操作的裸通道。 */
+    adapters(): RuntimeAdapter[] {
+        const result: RuntimeAdapter[] = [];
+        for (const { binding } of this.m_clients.values()) {
+            if (binding?.state === "open") result.push(binding.adapter);
+        }
+        return result;
+    }
+
+    findAdapter(clientId: number): RuntimeAdapter | null {
+        const binding = this.m_clients.get(clientId)?.binding;
+        return binding?.state === "open" ? binding.adapter : null;
+    }
+
+    onAdapterOpen(fn: (adapter: RuntimeAdapter) => void): number {
+        return this.m_event.on(ETaskEventType.kAdapterOpen, fn);
+    }
+
+    onAdapterClose(fn: (adapter: RuntimeAdapter) => void): number {
+        return this.m_event.on(ETaskEventType.kAdapterClose, fn);
+    }
 
     /** 监听客户端连接打开 */
     onOpen(func: (clientId: number) => void): number {
@@ -814,17 +867,17 @@ export class TaskManager extends Manager {
 
 /** Promise 和回调共用同一份等待表。回调模式只在提交成功后触发。 */
 export function requestAsync(
-    tasks: TaskManager,
+    tasks: TaskManager | null,
     clientId: number,
     message: IRuntimeWaitOptions | null,
     callback?: RuntimeAsyncCallback,
     onTaskId?: (id: number) => void,
 ): Promise<IRuntimeEnvelope | null> | boolean {
-    if (!message) return callback ? false : Promise.resolve(null);
+    if (!tasks || !message) return callback ? false : Promise.resolve(null);
     if (!callback) {
         return tasks.sendAsync(clientId, message, onTaskId);
     }
-    const id = tasks.send(clientId, message, reply => callback(clientId, reply));
+    const id = tasks.send(clientId, message, callback);
     if (id) onTaskId?.(id);
     return id !== 0;
 }

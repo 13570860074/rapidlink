@@ -43,7 +43,7 @@ static void RUNTIME_SDK_CALL on_task(void *userData, uint32_t clientId,
 
 回调中的消息和载荷只在本次回调内有效。若要延迟处理，请保存回复键并复制需要保留的载荷。当 `runtime_is_in_sync_wait()` 为真时，需在当前回调内回复或取消。`runtime_sync_*` 返回的消息和载荷用一次 `runtime_free` 释放。协议版本由 `runtime_envelope_version()` 或连接信息查询。
 
-**升级注意**　Host 和调用方必须使用同一批头文件及绑定。ABI 仍为 V1，但业务消息和事件订阅快照已与传输帧分离。请替换旧动态库并重编 C/C++ 调用方，同步更新 Python、C# 绑定及 Node 原生扩展。
+Host C ABI 为 v1。`runtime_envelope_t` 和 `runtime_event_item_t` 分别表示进程内的业务消息和事件订阅快照。运行时负责读写 [Envelope v1](../envelope/README.md) 的 48 字节包头。
 
 ## 公开 C API 接口（29 个函数）
 

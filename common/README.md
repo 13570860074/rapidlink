@@ -12,6 +12,6 @@
 
 ## 兼容性验证
 
-- [原生布局](shared-memory/native-layout.h)通过 `static_assert` 检查已发布的尺寸、对齐和偏移。单个槽可传输 1 MiB 数据，完整映射为 2,097,664 字节。完整信封最大为 64 MiB，超出槽容量时分片传输。
+- [原生布局](shared-memory/native-layout.h)通过 `static_assert` 检查尺寸、对齐和偏移。完整映射为 2,097,664 字节。[单槽容量和单帧上限](protocol/wire-limits.h)分别为 1 MiB 和 64 MiB，均包含 Envelope v1 的 48 字节包头。单帧载荷超过 1,048,528 字节时需要分片，最多可传输 67,108,816 字节载荷。
 - [宿主测试](../host/tests/runtime-sdk-test.cpp)覆盖两端发现列表的 JSON 字段顺序、握手能力缺省值、二进制元数据和大小限制。注册记录要求有效的端口和进程 ID，握手对可选字段保留原有兼容规则。
-- 修改通信格式后，运行[原生及 SDK 测试](../README.md#独立编译与测试)和[客户端集成测试](../client/README.md)，并交叉验证新旧两端能完成连接、同步调用和双向唤醒。
+- 修改通信格式后，运行[原生及 SDK 测试](../README.md#独立编译与测试)和[客户端集成测试](../client/README.md)，验证 Host 和 Client 能完成连接、同步调用和双向唤醒。

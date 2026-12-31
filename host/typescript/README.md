@@ -2,7 +2,7 @@
 
 `@rapidlink/host`（v1.0.0）将 RapidLink C++ `host/` 封装为 Node-API 原生扩展（`runtime_node`）与严格类型化的 TypeScript 接口，并通过 `@rapidlink/host/wasm` 子路径提供零 Node 依赖的 WebAssembly Host Worker `SharedArrayBuffer` 引导器。
 
-**升级提示**　请同步更新 Host、Client、原生扩展和 `@rapidlink/envelope`。V1 统一使用 48 字节包头。
+宿主仅支持 Envelope v1。运行时负责读写 48 字节定长包头，业务回调通过 `IRuntimeEnvelope` 接收消息。
 
 ## 业务消息
 

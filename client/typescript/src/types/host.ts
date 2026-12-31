@@ -1,6 +1,6 @@
 /** 运行中的宿主应用信息 */
 export interface IRunHostApp {
-    /** 传给 connectChannel 的宿主端口，也可能是同进程 WASM 宿主的虚拟端口。 */
+    /** 注册适配器或直接建连时使用的宿主端口，也可能是同进程 WASM 宿主的虚拟端口。 */
     hostPort: number;
     /** 业务约定的宿主类型。同类型可以同时运行多个实例。 */
     hostType: string;

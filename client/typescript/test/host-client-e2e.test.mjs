@@ -6,7 +6,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { browserUrl, hostUrl, readHostInfo, skipMissing, startWorkerClient } from "./support.mjs";
+import { advancedBrowserUrl, hostUrl, readHostInfo, skipMissing, startWorkerClient } from "./support.mjs";
 import { MessageChannel, Worker, receiveMessageOnPort } from "node:worker_threads";
 import { decodeEnvelope, encodeEnvelope, EnvelopeCtrl, EnvelopeType } from "@rapidlink/envelope";
 
@@ -17,11 +17,11 @@ process.env.RAPIDLINK_RUNTIME_DIR = TEST_RUNTIME_DIR;
 const {
     HOST_PORT_END,
     HOST_PORT_START,
-    RuntimeClient,
+    ChannelClient,
     WasmSabHub,
     registerLocalHost,
-} = await import("@rapidlink/client");
-const { loadNativeConnectionBinding } = await import("@rapidlink/client/advanced");
+    loadNativeConnectionBinding,
+} = await import("@rapidlink/client/advanced");
 
 /** 在真实连接上混用同步和异步，先取消单帧，再取消整条流。 */
 async function checkStreamCancellation(client, clientId) {
@@ -85,7 +85,7 @@ test("WASM 本地虚拟宿主注册、metadata 动态同步与注销清理", asy
         hub,
     });
 
-    const client = new RuntimeClient();
+    const client = new ChannelClient();
     try {
         await client.init();
         const found1 = await client.runHostAppsAsync({ scanRemotePorts: false });
@@ -211,7 +211,7 @@ test("端口占用顺延、每条 WebSocket 同端口 HTTP、Host <-> Host 互�
         localBoundPort !== childInfo.port,
     );
 
-    const nativeClient = new RuntimeClient();
+    const nativeClient = new ChannelClient();
     await nativeClient.init();
 
     try {
@@ -255,8 +255,8 @@ test("端口占用顺延、每条 WebSocket 同端口 HTTP、Host <-> Host 互�
             const wsMod = await import("ws");
             globalThis.WebSocket = wsMod.WebSocket ?? wsMod.default;
         }
-        const browserModule = await import(browserUrl);
-        const browserClient = new browserModule.RuntimeClient();
+        const browserModule = await import(advancedBrowserUrl);
+        const browserClient = new browserModule.ChannelClient();
         await browserClient.init();
         try {
             const browserDiscovered = await browserClient.runHostAppsAsync();
@@ -421,24 +421,25 @@ test("双向同步调用期间只执行同步反调，两端提交的独立异�
     assert.ok(runtime.init({ hostType: "sync-dispatch" }));
     // 原生 Client 由一个 Node 环境独占，用独立进程模拟插件。
     const peer = spawn(process.execPath, ["--input-type=module", "-e", `
-        const { RuntimeClient } = await import(${JSON.stringify(import.meta.resolve("@rapidlink/client"))});
+        const { RuntimeClient, RuntimeAdapter } = await import(${JSON.stringify(import.meta.resolve("@rapidlink/client"))});
         const client = new RuntimeClient();
+        const adapter = new RuntimeAdapter();
         await client.init();
-        client.onTask((cid, env) => {
-            const reply = payload => client.reply({ clientId: cid, taskId: env.id, seq: env.seq, payload });
+        adapter.onTask((env) => {
+            const reply = payload => adapter.reply({ taskId: env.id, seq: env.seq, payload });
             if (env.flag !== 1) {
-                return reply(Uint8Array.of(Number(client.isWaitingSync()), env.payload[0] ?? 0));
+                return reply(Uint8Array.of(Number(adapter.isWaitingSync()), env.payload[0] ?? 0));
             }
             // 接到命令时插件还没有调用 sendSync，本端的等待深度为零。
-            client.taskSync({ clientId: cid, flag: 10 });
+            adapter.taskSync({ flag: 10 });
             const payload = Uint8Array.of(3);
-            client.taskAsync({ clientId: cid, flag: 12, payload })
+            adapter.taskAsync({ flag: 12, payload })
                 .then(result => process.send(!!result));
             payload[0] = 88;
-            const color = client.sendRequestSync(cid, 11, new Uint8Array());
+            const color = adapter.taskSync({ flag: 11 })?.payload;
             reply(color);
         });
-        await client.connectChannelAsync(${runtime.hostInfo().hostPort});
+        await client.registerAdapterAsync(${runtime.hostInfo().hostPort}, adapter);
         process.send("ready");
     `], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
     try {
@@ -467,14 +468,14 @@ test("快通道恢复延期帧时同步重入，后到帧不能越过已接收�
     const opened = Promise.withResolvers();
     runtime.onOpen(opened.resolve);
     assert.equal(runtime.init({ hostType: "fast-channel-fifo" }), true);
-    const client = new RuntimeClient();
+    const client = new ChannelClient();
     // 独立的插件负责同步应答，快通道发送端与 Host 共用主线程，精确控制三帧的发送时机。
     const port = runtime.hostInfo().hostPort;
     const peer = new Worker(`
         const { parentPort, workerData } = require("node:worker_threads");
         (async () => {
-            const { RuntimeClient } = await import(workerData.url);
-            const client = new RuntimeClient();
+            const { ChannelClient } = await import(workerData.url);
+            const client = new ChannelClient();
             await client.init();
             client.onTask((cid, env) => client.send(cid, {
                 type: ${EnvelopeType.Response}, id: env.id, seq: env.seq, flag: env.flag,
@@ -482,7 +483,7 @@ test("快通道恢复延期帧时同步重入，后到帧不能越过已接收�
             await client.connectChannelAsync(workerData.port);
             parentPort.postMessage("ready");
         })();
-    `, { eval: true, workerData: { url: browserUrl.href, port } });
+    `, { eval: true, workerData: { url: advancedBrowserUrl.href, port } });
     try {
         await once(peer, "message");
         const peerId = await opened.promise;
@@ -818,8 +819,8 @@ test("浏览器端 HTTP Wheel 同步 RPC：256 字节全二进制保真、异步
 
     const enc = new TextEncoder();
     const dec = new TextDecoder();
-    const browserModule = await import(browserUrl);
-    const browserClient = new browserModule.RuntimeClient();
+    const browserModule = await import(advancedBrowserUrl);
+    const browserClient = new browserModule.ChannelClient();
     await browserClient.init();
 
     try {

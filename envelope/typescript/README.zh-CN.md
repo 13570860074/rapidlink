@@ -9,7 +9,7 @@
 ## 特性
 
 - **零运行时依赖**：完全基于 `Uint8Array` 位运算读写，不依赖 `DataView`、`Buffer` 或任何 Node 专属模块。
-- **固定 4 字节版本前缀的可演进设计**：所有协议版本固定前 4 字节 `[0..4)` 为小端 `uint32` 版本号，后续字节布局按具体协议版本独立解析与校验（当前为 `EEnvelopeProtoVersion.v1_0_0 = 1`）。
+- **仅支持 Envelope v1**。包头前 4 字节为小端 `uint32` 版本号，值固定为 `1`（`EEnvelopeProtoVersion.v1_0_0`）。
 - **与原生 C ABI 字节级对齐**：`v1_0_0` 采用 48 字节、8 字节对齐小端定长信封头（依次为 `version`、`type`、`ctrl`、`id`、`seq`、`causalityId`、`reserved`、`flag`、`payloadLen`）。
 - **零对象分配热路径**：`writeEnvelopeHeader` 支持原地直写预分配缓冲区，`readEnvelopePayload` 一步完成头部校验并返回零拷贝负载视图，`encodeEnvelope` 支持传入 `reuseBuffer` 复用发送缓冲。
 
@@ -64,12 +64,9 @@ if (writeEnvelopeHeader(sharedBuf, EnvelopeType.Response, EnvelopeCtrl.None, 7, 
 // 3. 流式分块传输时的帧长探测
 function peekFrameSize(chunk: Uint8Array): number {
     if (chunk.byteLength < 4) return 0; // 不足 4 字节版本前缀，继续等待数据
-    const version = envelopePayloadVersion(chunk);
-    if (version === 0) return -1;
-    const hdrSize = envelopeHeaderSize(version);
-    if (hdrSize === 0) return -1; // 不支持的协议版本
-    if (chunk.byteLength < hdrSize) return 0; // 对应版本头部尚未收齐
-    return hdrSize + envelopePayloadLen(chunk);
+    if (envelopePayloadVersion(chunk) !== EEnvelopeProtoVersion.v1_0_0) return -1;
+    if (chunk.byteLength < headerSize) return 0; // 包头尚未收齐
+    return headerSize + envelopePayloadLen(chunk);
 }
 ```
 
@@ -77,7 +74,7 @@ function peekFrameSize(chunk: Uint8Array): number {
 
 ### 版本前缀与 `v1_0_0` 信封头（48 字节小端序）
 
-所有版本统一固定 `[0..4)` 为 `uint32` 协议版本号。在 `EEnvelopeProtoVersion.v1_0_0`（`1`）中，48 字节头部结构如下：
+`envelopeHeaderSize()` 返回 `48`，其中已包含 4 字节版本号。载荷从偏移 `48` 开始，完整帧长为 `48 + payloadLen` 字节。
 
 | 偏移 | 字节数 | 字段 | 类型 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -102,7 +99,7 @@ function peekFrameSize(chunk: Uint8Array): number {
 - **`EnvelopeType.Stream`（`3`）与 `EnvelopeType.Event`（`4`）**：`id` 必须非 `0`，同一帧禁止同时置位 `Open | End`（`ExpectReply` 可与 `Open`、`None`、`End` 正交组合）。
 - **`EnvelopeType.Cancel`（`5`）**：`id` 必须非 `0`，且 `ctrl` 必须为 `EnvelopeCtrl.None`。
 
-`IWireEnvelope` 在 `IEnvelope` 基础上增加两个可选的 `bigint` 字段。`decodeEnvelope` 完整保留 64 位精度，`encodeEnvelope` 和 `writeEnvelopeHeader` 在省略这两个字段时写入 `0n`。Host 和 Client 自动管理这些字段。请同时更新两端和编解码库。
+`IWireEnvelope` 在 `IEnvelope` 基础上增加两个可选的 `bigint` 字段 `causalityId` 和 `reserved`。`decodeEnvelope` 完整保留 64 位精度，`encodeEnvelope` 和 `writeEnvelopeHeader` 在省略这两个字段时写入 `0n`。Host 和 Client 自动管理这些字段。
 
 ### 数值边界与缓冲区生命周期
 

@@ -69,12 +69,10 @@ export type IRuntimeSendOptions = IRuntimeWaitOptions | (
 );
 
 /** 异步业务调用的单次完成回调。已提交的请求取消、断连或发送失败时 reply 为 null。 */
-export type RuntimeAsyncCallback = (clientId: number, reply: IRuntimeEnvelope | null) => void;
+export type RuntimeAsyncCallback = (reply: IRuntimeEnvelope | null) => void;
 
-/** 面向指定宿主连接的业务操作共用参数。 */
+/** 业务调用的目标连接由适配器固定。 */
 interface IClientMessage {
-    /** 由当前 RuntimeClient 建连时返回的连接 ID，用于区分多个宿主实例。 */
-    clientId: number;
     /** 交给对端的业务字节，省略或填写 null 时发送空载荷。 */
     payload?: Uint8Array | null;
 }
@@ -121,7 +119,7 @@ export interface IRuntimeReplyOptions extends IClientMessage {
     seq?: number;
 }
 
-/** 按任务 ID 或指定帧取消，作用范围限于 clientId 对应的连接。 */
+/** 按任务 ID 或指定帧取消，作用范围限于当前适配器。 */
 export interface IRuntimeCancelOptions extends IClientMessage {
     /** 需要取消的任务、流或事件 ID。 */
     taskId: number;

@@ -19,7 +19,7 @@ function run(cwd, ...args) {
     });
 }
 
-function suite(cwd) {
+function suite(cwd, extraTypeTests = []) {
     if (strict) {
         run(cwd, "--input-type=module", "-e", `
             import { loadNativeConnectionBinding } from "@rapidlink/client/advanced";
@@ -40,7 +40,7 @@ function suite(cwd) {
                     moduleResolution: resolution,
                     types: [],
                 },
-                files: ["test/sdk-types.mts"],
+                files: ["test/sdk-types.mts", ...extraTypeTests],
             }));
             run(cwd, tsc, "--project", typecheckConfig);
         }
@@ -66,15 +66,26 @@ async function testPackage() {
             stdin: { contents: 'export * from "@rapidlink/client"; export * from "@rapidlink/client/advanced";', resolveDir: dir },
         });
         cpSync("test", join(dir, "test"), { recursive: true });
-        suite(dir);
+        // 模拟业务包把 SDK 声明打进自身产物。两个副本的 protected 方法来自不同声明。
+        cpSync(join(installed, "dist"), join(dir, "bundled-sdk"), { recursive: true });
+        writeFileSync(join(dir, "bundled-adapter.mts"), `
+            import { RuntimeClient } from "@rapidlink/client";
+            import { RuntimeAdapter } from "./bundled-sdk/index.js";
+            class ArxAdapter extends RuntimeAdapter {
+                query() { return this.sendRequestSync(1, new Uint8Array()); }
+            }
+            const client = new RuntimeClient();
+            client.registerAdapter(12500, new ArxAdapter(), () => {});
+            await client.registerAdapterAsync(12501, new ArxAdapter());
+        `);
+        suite(dir, ["bundled-adapter.mts"]);
         run(dir, "test/invalid-binding.mjs");
         renameSync(join(installed, "prebuilds"), join(dir, "disabled-prebuilds"));
         run(dir, "--input-type=module", "-e", `
             import assert from "node:assert/strict";
-            import { RuntimeClient } from "@rapidlink/client";
-            import { loadNativeConnectionBinding } from "@rapidlink/client/advanced";
+            import { ChannelClient, loadNativeConnectionBinding } from "@rapidlink/client/advanced";
             assert.throws(loadNativeConnectionBinding, /Native module not found/);
-            const client = new RuntimeClient();
+            const client = new ChannelClient();
             await client.init();
             assert.equal(client.connectManager().readHostRegistryJson(), null);
             client.destroy();

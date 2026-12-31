@@ -28,8 +28,8 @@ function payload(reply) {
 }
 
 async function plugin() {
-    const { RuntimeClient } = await import("@rapidlink/client");
-    const client = new RuntimeClient();
+    const { ChannelClient } = await import("@rapidlink/client/advanced");
+    const client = new ChannelClient();
     await client.init();
     const request = flag => ({ type: EnvelopeType.Request, flag });
     const sync = flag => payload(client.sendSync(id, request(flag)));

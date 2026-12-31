@@ -9,7 +9,7 @@
 `RapidLink` 的定位是**方便宿主随时集成的轻量级通信底座 SDK**，而不是捆绑业务规则、进程守护或文档事务的重型插件平台。在桌面 CAx / 工业软件场景中，它采用类 **AutoCAD ObjectARX** 的心智模型——**在保留跨语言接入与外部插件防崩溃隔离的前提下，尽量模拟同进程插件的直接调用体验**：
 
 ### 1. 底座职责边界
-- **底座负责（纯通信与隔离）**：本机宿主发现、48 字节二进制信封编解码、同步/异步/流/事件调度、共享内存加速与平滑降级、未捕获异常自动错误回传、对端崩溃/主动断连时的内部资源清理与 `onClose` 事件通知。
+- **底座负责**本机宿主发现、Envelope v1 编解码、同步/异步/流/事件调度、共享内存加速与平滑降级、未捕获异常自动错误回传、对端崩溃/主动断连时的内部资源清理与 `onClose` 事件通知。
 - **上层接入方负责（业务与治理）**：业务载荷序列化格式、插件进程拉起与守护/重启策略、权限与会话治理、几何/文档句柄生命周期、撤销/重做（Undo/Redo）以及文档事务边界。
 
 ### 2. 类 ObjectARX 的“模拟同进程”执行语义
@@ -20,24 +20,24 @@
 
 ### 3. 防崩溃隔离、单次完成与异常穿透
 - **断连通知与调用返回**。插件断连时，宿主立即停止发送并解除该连接的同步等待。同步栈退出后，宿主先交付已匹配的异步回复，再通知仍在等待的请求失败，清理订阅并触发 `onClose(clientId)`。期间 `clientInfo(clientId)` 仍可查询身份，`onClose` 返回后移除记录。同步调用按嵌套顺序逐层返回失败。例如在 A → B → A 中，A 断连后，内层 A 先返回失败，B 完成后外层 A 才返回失败。宿主也可从监控或 UI 线程调用 `runtime_close_client(clientId)` 主动断开单个客户端，唤醒正在同步等待的主线程。
-- **客户端关闭与销毁**。正常断连或 `closeChannel()` 时，已匹配的回复和未完成请求的失败回调先于 `onClose` 派发。显式 `destroy()` 会在返回前将尚未交付的专属回调和 `sendAsync` 请求以 `null` 结算一次。Promise 的 `then` 和 `await` 续体仍由 JS 微任务调度。
+- **客户端关闭与销毁**。正常断连或调用 `adapter.close()` 时，已匹配的回复和未完成请求的失败回调先于 `onClose` 派发。显式 `destroy()` 会在返回前将尚未交付的专属回调和异步请求以 `null` 结算一次。Promise 的 `then` 和 `await` 续体仍由 JS 微任务调度。
 - **单次回复与错误显式穿透**：入站期望回执的请求/流/事件按 `(clientId, id, seq)` 严格保证单次完成，防止重复回包串乱上层状态；业务监听器未捕获的同步异常与 JS Promise 异步拒绝会自动转为 `RESPONSE | ERROR`（`0x04`）回传调用方，避免对端在无超时语义下永久互等。
-- **单帧上限**为 64 MiB，包含信封头。共享内存、WebSocket 和浏览器同步 XHR 均使用此限制。同步 XHR 按完整帧分批上传，每批最多 64 MiB。
+- **单帧上限**为 64 MiB，扣除 48 字节包头后，载荷最多为 67,108,816 字节。共享内存、WebSocket 和浏览器同步 XHR 均使用此限制。同步 XHR 按完整帧分批上传，每批最多 64 MiB。
 
 ---
 
 ## 核心特色（Why RapidLink）
 
-### 1. 零业务 Schema 耦合的纯 48 字节定长信封
+### 1. Envelope v1 定长包头与不透明载荷
 - **完全不透明载荷**：零 `rapidbuf` / FlatBuffers / Protobuf 绑定，业务 `payload` 视为纯二进制字节流，可自由承载任意序列化格式或原始几何/点云/图像缓冲区。
-- **可演进版本前缀 + $O(1)$ 定长头**：所有帧固定前 4 字节为小端 `uint32` 协议版本号；`v1` 采用 **48 字节、8 字节对齐**小端信封头，支持 $O(1)$ 字段直读、零 `DataView` 纯位运算编解码及零对象分配热路径（`envelope_encode_header` / `writeEnvelopeHeader` / `readEnvelopePayload`）。
+- **固定 48 字节包头**。RapidLink 仅支持 Envelope v1。包头采用小端序，按 8 字节对齐，前 4 字节为 `uint32` 版本号，值固定为 `1`。字段可按偏移直接读取，`envelope_encode_header` 和 `writeEnvelopeHeader` 可将包头写入预分配的缓冲区。
 - **消息和控制位**。五类消息（`REQUEST`、`RESPONSE`、`STREAM`、`CANCEL`、`EVENT`）配合 `OPEN`、`END`、`EXPECT_REPLY`、`ERROR` 和 `SYNC` 控制位。客户端使用奇数 ID，宿主使用偶数 ID。
 - **业务 `flag` 零占用**：`0xFFFF0000..0xFFFFFFFF` 保留给内部控制任务（按“一个任务一个类”声明于 `protocol/core/` 与 `task/core/`，统一使用标准 UTF-8 JSON），`0x00000000..0xFFFEFFFF` 完整归还业务层。
 
 ### 2. 跨进程 / Web / WASM 三栖自适应透明加速
-- **原生 Fast Track 共享内存**。原生客户端完成 WebSocket 握手后，自动尝试升级到独占的共享内存通道。[原生共享内存布局](common/shared-memory/native-layout.h)为请求和回复各分配一个 1 MiB 槽，按 128 字节缓存行对齐。单帧在 1 MiB 内可直接写入，超过后分片传输，最大 64 MiB。宿主空闲时等待事件，回复积压时由客户端归还槽位触发续发。共享内存不可用时继续使用 WebSocket。
-- **WASM 多槽通信**。虚拟端口从 `100001` 起分配。`SharedArrayBuffer` 支持 1 到 32 个客户端，Worker 可同步等待。无法使用共享内存时，宿主引导脚本可配置 `isSab: false`，应用需在调用 `registerLocalHost` 时传入 `createChannel` 工厂，提供配套的 `postMessage` 通道。
-- **双入口条件导出**：`@rapidlink/client` 通过 `"import"`（Node.js / Electron 原生加载器优先）与 `"browser"`（**零 `node:*` 引用**，同端口 HTTP 发现 + WebSocket + WASM SAB）暴露一致的 `RuntimeClient` API。
+- **原生 Fast Track 共享内存**。原生客户端完成 WebSocket 握手后，自动尝试升级到独占的共享内存通道。[原生共享内存布局](common/shared-memory/native-layout.h)为请求和回复各分配一个 1 MiB 槽，按 128 字节缓存行对齐。单帧载荷不超过 1,048,528 字节时，包头和载荷可一次写入单槽，超过后分片传输。宿主空闲时等待事件，回复积压时由客户端归还槽位触发续发。共享内存不可用时继续使用 WebSocket。
+- **WASM 多槽通信**。虚拟端口从 `100001` 起分配。`SharedArrayBuffer` 支持 1 到 32 个客户端，Worker 可同步等待。无法使用共享内存时，宿主引导脚本可配置 `isSab: false`，应用需在调用高级入口的 `registerLocalHost` 时传入 `createChannel` 工厂，提供配套的 `postMessage` 通道。
+- **双入口条件导出**：`@rapidlink/client` 通过 `"import"`（Node.js / Electron 原生加载器优先）与 `"browser"`（**零 `node:*` 引用**，同端口 HTTP 发现 + WebSocket + WASM SAB）暴露一致的客户端 API。`RuntimeClient` 负责发现宿主和注册实例，插件通过每条连接的 [RuntimeAdapter](client/typescript/README.md#按连接使用-runtimeadapter) 收发业务消息。按连接 ID 操作的 `ChannelClient` 位于 `@rapidlink/client/advanced`。
 
 ### 3. 主线程上的同步嵌套与异步回复
 
@@ -64,10 +64,9 @@
 - **宿主与客户端元数据**。宿主使用 `hostType` 声明产品类型，宿主分配的 `clientId` 标识一次客户端连接。双方都可以附带最多 256 KiB 的 `metadata`。版本、插件标识和业务能力由上层 SDK 约定，RapidLink 按字节传递。
 - **接口与传输**。C 结构体用 `metadataSize` 表示字节数。握手与宿主发现 JSON 使用 `metadata` 和 `metadataEncoding`（`utf8` 或 `base64`）。
 
-### 5. C ABI V1 与语言绑定
-- 宿主 ABI、客户端 ABI 和 Envelope 协议均为 V1。插件通过 `task`、`taskSync`、`taskAsync` 等入口决定是否等待回复。SDK 自动管理版本、同步标志和调用链。
+### 5. C ABI v1 与语言绑定
+- 宿主 ABI、客户端 ABI 和 Envelope 协议均为 v1。插件通过 `task`、`taskSync`、`taskAsync` 等入口决定是否等待回复。SDK 自动管理版本、同步标志和调用链。
 - `runtime_envelope_t` 是独立的业务消息，只提供 `type`、`ctrl`、`id`、`seq`、`flag`、`payloadLen` 和 `payload`。下方 48 字节布局仅适用于传输协议。详见 [Host 业务消息](host/README.md#业务消息) 和 [Client 调用示例](client/typescript/README.md#业务调用)。
-- **升级时请同时重编 Host 和使用 C ABI 的调用方**。`runtime_envelope_t` 和 `runtime_event_item_t` 的内存布局已改变。版本号仍为 1，版本检查无法识别旧布局。
 - 宿主公开头提供 29 个 C 函数。动态库另导出加载器专用的 `runtime_try_destroy`，用于判断能否立即销毁并卸载。
 - 提供 `host/loader/c` 与 `host/loader/cpp` 动态加载器，头文件严格兼容 **C99 与 C++98/03**（支持 VS2010+ 等老旧工业宿主按需加载）；
 - C 提供函数接口，C++、TypeScript/Node.js、Python 和 C# 提供 `RuntimeHost` 封装。C# 当前使用 Windows 的 DLL 加载接口。
@@ -93,9 +92,7 @@
 | `40` | `4` | `flag` | `uint32` | 业务标识（`0..0xFFFEFFFF` 归属业务层；`0xFFFF0000+` 内部保留） |
 | `44` | `4` | `payloadLen` | `uint32` | 紧随包头的不透明业务载荷字节数 |
 
-**请同时更新 Host、Client、原生扩展和 `@rapidlink/envelope`，并重新编译使用 C 头文件的程序。** V1 仅支持 48 字节包头。包头后紧跟载荷，进程内 `envelope_t` 的 `payload` 指针不在线上传输。
-
-建立连接时双方使用 Envelope V1 编解码初始化包。握手、任务、回复和共享内存传输使用同一包头。
+握手、任务和回复均使用同一套 Envelope v1 包头。载荷从偏移 `48` 开始，完整帧长为 `48 + payloadLen` 字节。`envelope_t` 中的 `payload` 指针仅在进程内使用。
 
 `InitHost` 和 `InitClient` 在握手 JSON 中声明 `"syncFlag": true`。双方都声明支持时，同步请求、流帧和事件使用 `ExpectReply | Sync`，异步回执请求只用 `ExpectReply`。回复和取消不带 `Sync`。双方使用相同的消息编号和控制位时，任一端未声明 `syncFlag` 都会保留原有的重入行为。
 
@@ -114,7 +111,7 @@
 
 ## 性能实测概览
 
-2026-12-30 在 Apple M4（10 核、16 GiB）、macOS 26.6.2 arm64 上，用独立 C++ Release Host 和 Node.js v24.22.1 Client 通过共享内存跨进程测试。以下为 64 B 载荷。Windows 和真实 CAD 仍需单独验证。
+以下是 2026-12-30 开发阶段的历史采样，使用 64 B 载荷，未按当前 48 字节包头复测。测试在 Apple M4（10 核、16 GiB）、macOS 26.6.2 arm64 上进行，独立 C++ Release Host 和 Node.js v24.22.1 Client 通过共享内存跨进程通信。Windows 和真实 CAD 仍需单独验证。
 
 一次嵌套调用按 `Client → Host → Client → Host` 发起三次同步请求，逐层返回后计一次。P50 从最外层发起计到最终返回。**CPU 100% 表示占用一个逻辑核**，每列统计该进程的全部线程。
 
@@ -145,7 +142,7 @@ rapidlink/
 ├── LICENSE                          # Apache-2.0 许可证
 ├── 3rdparty/                        # 仓库内置头文件依赖（asio, websocketpp, rapidjson, nanotime, utils）
 ├── common/                          # Host 与原生 Client 共用的内部 C++ 头文件（布局、宿主发现、协议字段）
-├── envelope/                        # 48 字节定长二进制信封编解码库（C ABI + TypeScript，见 envelope/README.md）
+├── envelope/                        # Envelope v1 编解码库，包头固定为 48 字节（C ABI + TypeScript，见 envelope/README.md）
 ├── host/                            # 宿主服务端运行时（C ABI v1 / C++ / C# / Python / Node N-API / WASM Worker，见 host/README.md）
 └── client/                          # 客户端运行时（Node N-API C++17 原生加速内核 + TypeScript Node / Browser / WASM SDK，见 client/README.md）
 ```
@@ -153,6 +150,23 @@ rapidlink/
 ---
 
 ## 独立编译与测试
+
+### 在仓库根目录使用 npm
+
+使用 CMake 3.21 或更高版本和本机 C/C++ 工具链。项目 CI 使用 Node.js 24。首次构建时运行 `npm run setup`，按各自的锁文件安装 Envelope、Host 和 Client 的 TypeScript 依赖。缺少 Node 头文件或 Windows 导入库时，可先运行 `npm run setup:headers`，也可通过环境变量 `NODE_HEADER_ROOT` 指向已有的 node-gyp 缓存目录。
+
+| 命令 | 用途 |
+| --- | --- |
+| `npm run build` | 构建当前架构的 Release 原生 SDK、两端 Node 扩展和三个 TypeScript 包 |
+| `npm run build:macos` | 在 macOS 构建 arm64 和 x64 两套原生产物，再构建 TypeScript 包 |
+| `npm run build:windows` | 在 Windows 使用 VS 2022 构建 x64 和 x86，需要 `x64/node.lib` 和 `ia32/node.lib`，随后构建 TypeScript 包 |
+| `npm run build:linux` | 在 Linux x64 构建原生 SDK、两端 Node 扩展和 TypeScript 包 |
+| `npm run build:native`、`npm run build:native:debug` | 只编译当前架构的原生库和扩展，分别使用 Release 和 Debug |
+| `npm run build:typescript` | 只编译 TypeScript，也可单独运行 `build:envelope`、`build:host` 或 `build:client` |
+| `npm test` | 构建并运行本机 CTest、三个 TypeScript 包的测试及本地与 npm 版 Envelope 的互操作测试 |
+| `npm run test:pack` | 构建完成后，在临时目录安装并测试 Host 和 Client 的 npm 包 |
+
+原生 SDK 安装到 `dist/<系统>-<架构>/`，Debug 目录另加 `-debug` 后缀。Release 扩展同步到 Host 和 Client 各自的 `typescript/prebuilds/`，TypeScript 产物位于各包的 `typescript/dist/`。原生编译默认并行 4 个任务，可通过 `CMAKE_BUILD_PARALLEL_LEVEL` 调整。
 
 ### 1. 原生库与 C / C++ / Python 测试
 

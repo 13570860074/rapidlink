@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { decodeEnvelope, encodeEnvelope, EnvelopeCtrl, EnvelopeType } from "@rapidlink/envelope";
-import { browserUrl } from "./support.mjs";
+import { advancedBrowserUrl } from "./support.mjs";
 const {
     HOST_PORT_START, HOST_PORT_COUNT, MAX_CONTROL_METADATA_BYTES,
-    RuntimeClient, WasmSabChannel, WasmSabHub,
+    ChannelClient, WasmSabChannel, WasmSabHub,
     WASM_SAB_PROTOCOL: P, listLocalHosts, registerLocalHost,
-} = await import(browserUrl);
-const { InitClientTask, InitHostTask, Task, decodeJsonHostRecord, parseHostsDiscoveryJson } = await import(new URL("advanced.browser.js", browserUrl));
+    InitClientTask, InitHostTask, Task, decodeJsonHostRecord, parseHostsDiscoveryJson,
+} = await import(advancedBrowserUrl);
 
 test("发现记录使用 hosts 数组，客户端握手要求当前协议标识和版本", () => {
     const host = { hostPort: 12500, hostType: "cad" };
@@ -257,7 +257,7 @@ function hostHello(hostPort, clientId, syncFlag = false) {
 }
 
 test("WASM 主动首发，忽略更高版本首包，收到同版本补发后不再重复握手", async t => {
-    const client = new RuntimeClient();
+    const client = new ChannelClient();
     const sent = [];
     const opened = [];
     let receive;
@@ -294,7 +294,7 @@ test("WASM 主动首发，忽略更高版本首包，收到同版本补发后不
 test("SAB 整流取消同时结束同步调用和两个异步调用，不影响其他流", async t => {
     const hub = WasmSabHub.create({ maxClients: 1, chunkCapacity: 4096 });
     const reg = registerLocalHost({ hub, hostType: "cad" });
-    const client = new RuntimeClient();
+    const client = new ChannelClient();
     t.after(() => {
         client.destroy();
         reg.dispose();
@@ -331,7 +331,7 @@ test("SAB 整流取消同时结束同步调用和两个异步调用，不影响�
 test("同一宿主的两个 Runtime 绑定不同槽位，SAB 加速和自动同步策略独立", async t => {
     const hub = WasmSabHub.create({ maxClients: 2, chunkCapacity: 4096 });
     const reg = registerLocalHost({ hub, hostType: "cad" });
-    const clients = [new RuntimeClient(), new RuntimeClient()];
+    const clients = [new ChannelClient(), new ChannelClient()];
     t.after(() => {
         for (const client of clients) client.destroy();
         reg.dispose();
@@ -385,7 +385,7 @@ test("槽位复用后，旧通道不能读写或关闭新连接", t => {
 });
 
 test("浏览器跳过空宿主表，保留探测范围外的宿主，首端口命中时只发一次请求", async t => {
-    const client = new RuntimeClient();
+    const client = new ChannelClient();
     await client.init();
     t.after(() => client.destroy());
     const requested = [];
@@ -462,7 +462,7 @@ test("仅支持异步的自定义通道即使启用 allowSyncAuto 也能收发�
             };
         },
     });
-    const runtime = new RuntimeClient();
+    const runtime = new ChannelClient();
     t.after(() => { runtime.destroy(); reg.dispose(); });
     await runtime.init();
     const { clientId } = await runtime.connectChannelAsync(reg.hostPort);
@@ -474,7 +474,7 @@ test("仅支持异步的自定义通道即使启用 allowSyncAuto 也能收发�
 });
 
 test("按实际调用入口和握手结果选择 Sync，不改动调用者信封或暴露协商字段", async t => {
-    const client = new RuntimeClient();
+    const client = new ChannelClient();
     t.after(() => client.destroy());
     await client.init();
     const { ExpectReply, Sync, Open } = EnvelopeCtrl;
@@ -527,7 +527,7 @@ test("按实际调用入口和握手结果选择 Sync，不改动调用者信封
 });
 
 test("CID 只沿直接反调传递，独立同步请求在业务前被拒绝，延迟回复仍回传原 CID", async t => {
-    const client = new RuntimeClient();
+    const client = new ChannelClient();
     const { ExpectReply, Sync, Error: ErrorCtrl } = EnvelopeCtrl;
     let receive;
     const requests = [], responses = [], handled = [];
@@ -595,7 +595,7 @@ test("CID 只沿直接反调传递，独立同步请求在业务前被拒绝，�
 });
 
 test("同步等待暂存独立请求和流帧，保留载荷，处理取消、同流步进和断连", async t => {
-    const client = new RuntimeClient();
+    const client = new ChannelClient();
     const { ExpectReply, Sync, Open, End } = EnvelopeCtrl;
     const trace = [], responses = [];
     let receive;
@@ -666,7 +666,7 @@ test("同步等待暂存独立请求和流帧，保留载荷，处理取消、�
 
 test("同步泵先匹配异步回复，退出业务栈后按序派发快照，回调不可递归", async t => {
     let receive;
-    const client = new RuntimeClient();
+    const client = new ChannelClient();
     const reg = registerLocalHost({
         hostType: "cad",
         createChannel(cid, port) {
@@ -706,7 +706,7 @@ test("同步泵先匹配异步回复，退出业务栈后按序派发快照，�
 });
 
 test("延期发送支持取消后复用同一 ID，未发送的请求拒绝提前回复，通道失败只结算一次", async t => {
-    const client = new RuntimeClient();
+    const client = new ChannelClient();
     const sent = [], trace = [];
     let receive;
     const reg = registerLocalHost({
@@ -755,7 +755,7 @@ test("延期发送支持取消后复用同一 ID，未发送的请求拒绝提�
 });
 
 test("只有有效的同流后续帧才能带出延期帧，通道重入不会覆盖后续帧", async t => {
-    const client = new RuntimeClient();
+    const client = new ChannelClient();
     const sent = [];
     let receive, opened;
     const reg = registerLocalHost({
@@ -799,7 +799,7 @@ test("只有有效的同流后续帧才能带出延期帧，通道重入不会�
 });
 
 test("无 callback 的 ExpectReply 与同步、异步等待互斥，取消和失败后可以复用", async t => {
-    const client = new RuntimeClient();
+    const client = new ChannelClient();
     const sent = [], fallback = [];
     let receive, failNext = false, nestedResult;
     const request = { type: Request, id: 3, flag: 42, ctrl: EnvelopeCtrl.ExpectReply };

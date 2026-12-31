@@ -5,6 +5,7 @@ import { Worker } from "node:worker_threads";
 export const hostUrl = process.env.RAPIDLINK_TEST_HOST_URL
     ? new URL(process.env.RAPIDLINK_TEST_HOST_URL)
     : new URL("../../../host/typescript/dist/index.js", import.meta.url);
+export const advancedBrowserUrl = new URL("advanced.browser.js", import.meta.resolve("@rapidlink/client/advanced"));
 export const browserUrl = new URL("browser.js", import.meta.resolve("@rapidlink/client"));
 
 /** 本地按需跳过未构建的依赖，集成与安装包测试必须真正执行。 */
@@ -30,8 +31,8 @@ export function createClientWorker(hold = false) {
     return new Worker(`
         const { parentPort, workerData } = require("node:worker_threads");
         (async () => {
-            const { RuntimeClient } = await import(workerData.url);
-            const runtime = new RuntimeClient();
+            const { ChannelClient } = await import(workerData.url);
+            const runtime = new ChannelClient();
             try {
                 await runtime.init();
                 parentPort.postMessage(runtime.connectManager().readHostRegistryJson() === null ? "fallback" : "native");
@@ -42,7 +43,7 @@ export function createClientWorker(hold = false) {
                 else runtime.destroy();
             }
         })();
-    `, { eval: true, workerData: { url: import.meta.resolve("@rapidlink/client"), hold } });
+    `, { eval: true, workerData: { url: import.meta.resolve("@rapidlink/client/advanced"), hold } });
 }
 
 /** 等到 Worker 退出，确保原生环境清理钩子已执行。 */

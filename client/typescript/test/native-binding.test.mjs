@@ -4,8 +4,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import test from "node:test";
-import { RuntimeClient } from "@rapidlink/client";
-import { loadNativeConnectionBinding } from "@rapidlink/client/advanced";
+import { ChannelClient, loadNativeConnectionBinding } from "@rapidlink/client/advanced";
 
 test("首个 Worker 退出后，新的环境可以接管原生模块", async t => {
     const first = await startWorkerClient();
@@ -28,8 +27,8 @@ test("并发 Worker 只有一个能占用原生模块，强制终止后能重新
 });
 
 test("多个 Runtime 共用原生模块时，销毁单个实例会归还它的同步缓冲槽", async t => {
-    const first = new RuntimeClient();
-    const second = new RuntimeClient();
+    const first = new ChannelClient();
+    const second = new ChannelClient();
     t.after(() => { first.destroy(); second.destroy(); });
     await Promise.all([first.init(), second.init()]);
     if (first.connectManager().readHostRegistryJson() === null) return skipMissing(t, "Native module not built");

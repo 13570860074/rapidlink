@@ -115,32 +115,35 @@ async function hostProcess(index) {
 }
 
 async function clientProcess() {
-    const { RuntimeClient } = await import("@rapidlink/client");
-    const client = new RuntimeClient();
+    const { RuntimeClient, RuntimeAdapter } = await import("@rapidlink/client");
+    const { ChannelClient, RuntimeClientApplication } = await import("@rapidlink/client/advanced");
+    const application = new RuntimeClientApplication();
+    const client = new RuntimeClient(application);
+    // 显式指定重复 ID 和读取借用缓冲区的用例直接走同一容器的通道接口。
+    const channels = new ChannelClient(application);
     await client.init();
-    const ids = [],
-        trace = [];
+    const ids = [], adapters = [], trace = [];
     let pending;
-    client.onClose((id) => trace.push(["close", ids.indexOf(id), client.isWaitingSync()]));
-    client.onTask((id, e) => {
-        const index = ids.indexOf(id);
+    client.onClose(adapter => trace.push(["close", adapters.indexOf(adapter), channels.isWaitingSync()]));
+    const onTask = (adapter, e) => {
+        const index = adapters.indexOf(adapter);
         assert.equal(index, e.payload[0]);
-        const reply = (payload) => client.send(id, { type: EnvelopeType.Response, id: e.id, seq: e.seq, payload });
+        const reply = payload => adapter.reply({ taskId: e.id, seq: e.seq, payload });
         if (e.flag === CROSS_HOST) {
-            const result = client.sendSync(ids[3], request(CROSS_PLUGIN, bytes(e.payload[1])));
+            const result = adapters[3].taskSync({ flag: CROSS_PLUGIN, payload: bytes(e.payload[1]) });
             assert.equal(result?.ctrl, 0);
             assert.ok(reply(result.payload));
             return;
         }
         if (e.flag === BACK_TO_FIRST) {
-            const result = client.sendSync(ids[0], request(ECHO, bytes()));
+            const result = adapters[0].taskSync({ flag: ECHO });
             assert.ok(result);
             assert.ok(reply(bytes(result.ctrl, ...result.payload)));
             return;
         }
         if (e.flag === NEXT) {
             const last = index === 3;
-            const result = client.sendSync(
+            const result = channels.sendSync(
                 ids[last ? 0 : index + 1],
                 request(last ? ECHO : NEST, bytes(), last ? undefined : 90001),
             );
@@ -149,7 +152,7 @@ async function clientProcess() {
             return;
         }
         const kind = { [IMMEDIATE]: "sync", [AWAIT]: "await", [ASYNC]: "async", [NOTICE]: "notice" }[e.flag];
-        trace.push([kind, index, client.isWaitingSync()]);
+        trace.push([kind, index, adapter.isWaitingSync()]);
         if (e.flag === NOTICE) return;
         if (e.flag === AWAIT || e.flag === ASYNC) {
             return Promise.resolve().then(() => {
@@ -157,13 +160,19 @@ async function clientProcess() {
             });
         }
         assert.ok(reply(bytes(index)));
-    });
+    };
     const connect = async ({ type, pid, port }, index) => {
-        const { clientId, app } = await client.connectChannelAsync(port);
+        const adapter = new RuntimeAdapter();
+        adapter.onTask(e => onTask(adapter, e));
+        adapters[index] = adapter;
+        assert.ok(await client.registerAdapterAsync(port, adapter));
+        const clientId = adapter.clientId();
+        const app = adapter.hostInfo();
         assert.ok(clientId && app);
+        assert.equal(client.findAdapter(clientId), adapter);
         assert.deepEqual([app.hostType, app.processId, app.hostPort], [type, pid, port]);
         ids[index] = clientId;
-        return { type, pid, port, clientId, fastAtBind: client.isFastChannel(clientId) };
+        return { type, pid, port, clientId, fastAtBind: adapter.isFastChannel() };
     };
     return {
         async connect(hosts) {
@@ -176,6 +185,7 @@ async function clientProcess() {
             }
             const connections = await Promise.all(hosts.map(connect));
             assert.equal(new Set(ids).size, 4);
+            assert.equal(client.adapters().length, 4);
             assert.ok(connections.every((c) => c.fastAtBind), "Expected four native fast channels at bind");
             return connections;
         },
@@ -190,21 +200,21 @@ async function clientProcess() {
                 retryOk: 0,
             };
             const one = async ({ type, pid, port }, i) => {
-                const { clientId, app } = await client.connectChannelAsync(port);
+                const { clientId, app } = await channels.connectChannelAsync(port);
                 stats.attempts++;
                 if (!clientId) {
                     stats.bindFailed++;
                     return 0;
                 }
-                const fast = client.isFastChannel(clientId);
+                const fast = channels.isFastChannel(clientId);
                 if (!fast) stats.notFastAtBind++;
-                const first = await client.sendAsync(clientId, request(ECHO, bytes(i)));
+                const first = await channels.sendAsync(clientId, request(ECHO, bytes(i)));
                 assert.deepEqual([app.hostType, app.processId, app.hostPort], [type, pid, port]);
                 if (first === null) {
                     stats[fast ? "nullWhenFast" : "nullWhenSlow"]++;
                     // 只重试无副作用的回显，用原连接与同一入口核对结果。
                     await delay(25);
-                    const retry = await client.sendAsync(clientId, request(ECHO, bytes(i)));
+                    const retry = await channels.sendAsync(clientId, request(ECHO, bytes(i)));
                     assert.deepEqual(retry?.payload, bytes(i, i));
                     stats.retryOk++;
                 } else {
@@ -212,7 +222,9 @@ async function clientProcess() {
                 }
                 return clientId;
             };
-            for (const id of ids) client.closeChannel(id);
+            for (const adapter of adapters) adapter.close();
+            adapters.length = 0;
+            assert.equal(client.adapters().length, 0);
             ids.length = 0;
             for (let n = 0; n < rounds; n++) {
                 const row = [];
@@ -221,7 +233,7 @@ async function clientProcess() {
                 } else {
                     row.push(...(await Promise.all(hosts.map(one))));
                 }
-                for (const id of row) if (id) client.closeChannel(id);
+                for (const id of row) if (id) channels.closeChannel(id);
                 await delay(1);
                 trace.length = 0;
             }
@@ -231,7 +243,7 @@ async function clientProcess() {
             // 四个连接同时使用相同的业务 ID，通过返回的宿主编号和流水号核对每一帧。
             for (let k = 0; k < n; k++) {
                 const jobs = ids.map((id, i) =>
-                    client
+                    channels
                         .sendAsync(id, request(ECHO, bytes(k, k >> 8), 2 * k + 1))
                         .then((r) => assert.deepEqual(r?.payload, marker(i, k))),
                 );
@@ -239,30 +251,30 @@ async function clientProcess() {
                     const payload = bytes(k, k >> 8);
                     const r =
                         k % 2
-                            ? client.sendRequestSync(id, ECHO, payload)
-                            : client.sendSync(id, request(ECHO, payload))?.payload;
+                            ? channels.sendRequestSync(id, ECHO, payload)
+                            : channels.sendSync(id, request(ECHO, payload))?.payload;
                     assert.deepEqual(r, marker(i, k));
                 }
                 await Promise.all(jobs);
             }
             for (let k = 0; k < 100; k++) {
-                const r = client.sendSync(ids[0], request(NEST, bytes(), 90001));
+                const r = channels.sendSync(ids[0], request(NEST, bytes(), 90001));
                 assert.deepEqual([...r.payload], [0, 1, 2, 3, 0]);
             }
             return { sync: 4 * n, async: 4 * n, nestedABCDtoA: 100 };
         },
         borrowed() {
             // 两个同版本宿主也共享该实例的快速回复缓冲区。
-            const first = client.sendRequestSync(ids[0], ECHO, bytes(42));
+            const first = channels.sendRequestSync(ids[0], ECHO, bytes(42));
             const copy = first.slice();
-            const second = client.sendRequestSync(ids[1], ECHO, bytes(43));
+            const second = channels.sendRequestSync(ids[1], ECHO, bytes(43));
             assert.deepEqual(copy, bytes(0, 42));
             assert.deepEqual(second, bytes(1, 43));
             return { copy: [...copy], firstAfterSecond: [...first], second: [...second] };
         },
         async hold({ i, ms, asyncWait = false }) {
             const req = request(HOLD, bytes(ms), 91001);
-            const result = asyncWait ? await client.sendAsync(ids[i], req) : client.sendSync(ids[i], req);
+            const result = asyncWait ? await channels.sendAsync(ids[i], req) : channels.sendSync(ids[i], req);
             trace.push(["return", i, result?.payload[0] ?? null]);
         },
         async trace() {
@@ -272,18 +284,20 @@ async function clientProcess() {
         pending() {
             pending = Promise.all(
                 ids.map((id) =>
-                    client.sendAsync(id, request(PENDING, bytes(), 92001)).then((r) => r?.payload[0] ?? null),
+                    channels.sendAsync(id, request(PENDING, bytes(), 92001)).then((r) => r?.payload[0] ?? null),
                 ),
             );
         },
         results: () => pending,
         async reconnect({ index, info }) {
             const old = ids[index];
-            assert.equal(client.sendSync(old, request(ECHO)), null);
+            assert.equal(channels.sendSync(old, request(ECHO)), null);
+            assert.equal(client.findAdapter(old), null);
+            assert.equal(adapters[index].taskSync({ flag: ECHO }), null);
             const next = await connect(info, index);
             assert.notEqual(old, next.clientId);
             assert.ok(next.fastAtBind, "Expected native fast channel at reconnect");
-            for (const [i, id] of ids.entries()) assert.deepEqual(client.sendRequestSync(id, ECHO, bytes()), bytes(i));
+            for (const [i, id] of ids.entries()) assert.deepEqual(channels.sendRequestSync(id, ECHO, bytes()), bytes(i));
             return next;
         },
         stop: () => client.destroy(),

@@ -4,13 +4,13 @@ import { createRequire } from "node:module";
 import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { envelopeProtoVersion } from "@rapidlink/envelope";
-import { RuntimeClient } from "@rapidlink/client";
+import { ChannelClient } from "@rapidlink/client/advanced";
 
 const require = createRequire(import.meta.url);
 const dir = new URL("../prebuilds/", import.meta.resolve("@rapidlink/client"));
 const addons = readdirSync(dir).filter(name => name.endsWith(".node"))
     .map(name => require.resolve(fileURLToPath(new URL(name, dir))));
-const runtime = new RuntimeClient();
+const runtime = new ChannelClient();
 const versions = { abiVersion: () => 1, envelopeVersion: envelopeProtoVersion };
 for (const [connection, expected] of [
     [{}, /Missing native version exports/],

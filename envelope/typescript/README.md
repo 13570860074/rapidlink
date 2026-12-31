@@ -9,7 +9,7 @@ Designed for modern browsers, Web Workers, Electron, Node.js (`>=18`), Deno, and
 ## Features
 
 - **Zero runtime dependencies**: Built directly over `Uint8Array` bitwise operations without `DataView`, `Buffer`, or Node-only APIs.
-- **Version-prefixed extensibility**: Every packet starts with a fixed 4-byte little-endian `uint32` protocol version (`[0..4)`), allowing header layouts after the first 4 bytes to evolve independently per version (`EEnvelopeProtoVersion.v1_0_0 = 1`).
+- **Envelope v1 only**. The first 4 bytes of the header contain the little-endian `uint32` version number `1` (`EEnvelopeProtoVersion.v1_0_0`).
 - **Byte-compatible with native C ABI**: `v1_0_0` uses a 48-byte, 8-byte-aligned little-endian header (`version`, `type`, `ctrl`, `id`, `seq`, `causalityId`, `reserved`, `flag`, `payloadLen`).
 - **Zero-allocation hot paths**: `writeEnvelopeHeader` writes headers directly into preallocated buffers, `readEnvelopePayload` validates headers and returns a borrowed payload view without allocating an `IEnvelope` object, and `encodeEnvelope` supports `reuseBuffer`.
 
@@ -64,12 +64,9 @@ if (writeEnvelopeHeader(sharedBuf, EnvelopeType.Response, EnvelopeCtrl.None, 7, 
 // 3. Stream framing peek from partial chunks
 function peekFrameSize(chunk: Uint8Array): number {
     if (chunk.byteLength < 4) return 0; // Need at least 4-byte version prefix
-    const version = envelopePayloadVersion(chunk);
-    if (version === 0) return -1;
-    const hdrSize = envelopeHeaderSize(version);
-    if (hdrSize === 0) return -1; // Unsupported version
-    if (chunk.byteLength < hdrSize) return 0; // Incomplete header
-    return hdrSize + envelopePayloadLen(chunk);
+    if (envelopePayloadVersion(chunk) !== EEnvelopeProtoVersion.v1_0_0) return -1;
+    if (chunk.byteLength < headerSize) return 0; // Incomplete header
+    return headerSize + envelopePayloadLen(chunk);
 }
 ```
 
@@ -77,7 +74,7 @@ function peekFrameSize(chunk: Uint8Array): number {
 
 ### Version Prefix & `v1_0_0` Header (48 Bytes, Little-Endian)
 
-All versions reserve bytes `[0..4)` for `version` (`uint32`). In `EEnvelopeProtoVersion.v1_0_0` (`1`), the 48-byte header layout is:
+`envelopeHeaderSize()` returns `48`, including the 4-byte version field. The payload starts at offset `48`. The total frame size is `48 + payloadLen` bytes.
 
 | Offset | Size | Field | Type | Description |
 | :--- | :--- | :--- | :--- | :--- |
@@ -102,7 +99,7 @@ Encoding and decoding strictly enforce protocol invariants and return `null` (or
 - **`EnvelopeType.Stream` (`3`) & `EnvelopeType.Event` (`4`)**: `id` must be non-zero; `Open` and `End` cannot be set simultaneously on the same frame (`ExpectReply` may combine with either `Open`, `None`, or `End`).
 - **`EnvelopeType.Cancel` (`5`)**: `id` must be non-zero and `ctrl` must be `EnvelopeCtrl.None`.
 
-`IWireEnvelope` extends `IEnvelope` with two optional `bigint` fields. `decodeEnvelope` preserves all 64 bits. `encodeEnvelope` and `writeEnvelopeHeader` write `0n` for omitted fields. The Host and Client SDKs manage them automatically. Update both endpoints and the codec together.
+`IWireEnvelope` extends `IEnvelope` with two optional `bigint` fields, `causalityId` and `reserved`. `decodeEnvelope` preserves all 64 bits. `encodeEnvelope` and `writeEnvelopeHeader` write `0n` for omitted fields. The Host and Client SDKs manage them automatically.
 
 ### Numeric Bounds & Buffer Lifetimes
 

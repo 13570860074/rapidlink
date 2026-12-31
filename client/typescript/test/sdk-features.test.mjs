@@ -12,8 +12,8 @@ import { EnvelopeCtrl, EnvelopeType, decodeEnvelope, encodeEnvelope } from "@rap
 const TEST_RUNTIME_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "rapidlink-sdk-features-"));
 process.env.RAPIDLINK_RUNTIME_DIR = TEST_RUNTIME_DIR;
 
-const { RuntimeClient, RuntimeStreamType, RuntimeEnvelopeCtrl } = await import("@rapidlink/client");
-const { EEventState } = await import("@rapidlink/client/advanced");
+const { RuntimeClient, RuntimeAdapter, RuntimeStreamType, RuntimeEnvelopeCtrl } = await import("@rapidlink/client");
+const { ChannelClient, RuntimeClientApplication, EEventState } = await import("@rapidlink/client/advanced");
 
 test.after(() => {
     fs.rmSync(TEST_RUNTIME_DIR, { recursive: true, force: true });
@@ -33,24 +33,37 @@ test("安装的 Envelope 与 Host 使用相同的消息编号和控制位", asyn
     }
 });
 
-test("Node 和浏览器入口均导出 RuntimeClient、默认实例和应用容器", async () => {
+test("Node 和浏览器主入口只提供客户端生命周期、发现和适配器管理", async () => {
     for (const sdk of [await import("@rapidlink/client"), await import(browserUrl)]) {
-        const app = new sdk.RuntimeClientApplication();
-        const client = new sdk.RuntimeClient(app);
-        assert.equal(client.application(), app);
-        assert.ok(sdk.runtimeClient.application() instanceof sdk.RuntimeClientApplication);
-        assert.notEqual(sdk.runtimeClient.application(), app);
+        const client = new sdk.RuntimeClient();
+        const methods = [];
+        for (let proto = Object.getPrototypeOf(client); proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
+            methods.push(...Object.getOwnPropertyNames(proto).filter(name => name !== "constructor"));
+        }
+        assert.deepEqual(methods.sort(), [
+            "adapters", "destroy", "findAdapter", "init", "off", "onClose", "onOpen",
+            "registerAdapter", "registerAdapterAsync", "runHostApps", "runHostAppsAsync",
+        ]);
+        const { adapters } = sdk.runtimeClient;
+        assert.deepEqual(adapters(), []);
+        assert.equal(new sdk.RuntimeAdapter().clientId(), 0);
     }
 });
 
 const businessFields = ["ctrl", "flag", "id", "payload", "seq", "type"];
 
 async function setupBusinessClient(t) {
-    const client = new RuntimeClient();
-    await client.init();
-    t.after(() => client.destroy());
+    const application = new RuntimeClientApplication();
+    const runtime = new RuntimeClient(application);
+    const client = new ChannelClient(application);
+    const adapter = new RuntimeAdapter();
+    await runtime.init();
+    t.after(() => runtime.destroy());
     const clientId = 1;
-    client.taskManager().prepareClient(clientId, 1, true);
+    t.mock.method(client.connectManager(), "bindChannel", (hostPort, cb) => cb(clientId, {
+        hostType: "mock", hostPort, envelopeProtoVersion: 1, syncFlag: true,
+    }));
+    assert.ok(await runtime.registerAdapterAsync(12500, adapter));
     const sent = [];
     const receive = frame => client.eventManager().emit(EEventState.kScriptHostBridge_RecvMsg, clientId, encodeEnvelope(frame));
     const response = frame => ({ ...frame, type: EnvelopeType.Response, ctrl: 0, payload: Uint8Array.of(7) });
@@ -65,46 +78,45 @@ async function setupBusinessClient(t) {
         sent.push(frame);
         return encodeEnvelope(response(frame));
     });
-    return { client, clientId, sent, receive };
+    return { adapter, client, clientId, sent, receive };
 }
 
 test("任务入口自动分配 ID 和控制位，同步结果与异步回调只包含业务字段", async t => {
-    const { client, clientId, sent } = await setupBusinessClient(t);
+    const { adapter, sent } = await setupBusinessClient(t);
     const { ExpectReply } = RuntimeEnvelopeCtrl;
     assert.equal("Sync" in RuntimeEnvelopeCtrl, false);
-    const options = { clientId, flag: 10, ctrl: ExpectReply | EnvelopeCtrl.Sync, causalityId: 123n };
-    const id = client.task(options);
+    const options = { flag: 10, ctrl: ExpectReply | EnvelopeCtrl.Sync, causalityId: 123n };
+    const id = adapter.task(options);
     assert.ok(id > 0);
     assert.equal(sent.at(-1).ctrl, 0);
     assert.notEqual(sent.at(-1).causalityId, 123n);
-    const sync = client.taskSync(options);
+    const sync = adapter.taskSync(options);
     assert.deepEqual(Object.keys(sync).sort(), businessFields);
     assert.equal(sent.at(-1).ctrl, ExpectReply | EnvelopeCtrl.Sync);
     const done = Promise.withResolvers();
-    assert.equal(client.taskAsync(options, (cid, result) => done.resolve([cid, result])), true);
-    const [cid, result] = await done.promise;
-    assert.equal(cid, clientId);
+    assert.equal(adapter.taskAsync(options, done.resolve), true);
+    const result = await done.promise;
     assert.deepEqual(Object.keys(result).sort(), businessFields);
     assert.equal(result.payload[0], 7);
-    assert.equal(client.taskAsync({ clientId: 99, flag: 1 }, assert.fail), false);
+    assert.equal(new RuntimeAdapter().taskAsync({ flag: 1 }, assert.fail), false);
 });
 
 test("taskAsync 立即提供任务 ID，取消后 Promise 以 null 完成", async t => {
-    const { client, clientId, sent } = await setupBusinessClient(t);
+    const { adapter, sent } = await setupBusinessClient(t);
     const { ExpectReply } = RuntimeEnvelopeCtrl;
-    const options = { clientId, flag: 10 };
+    const options = { flag: 10 };
     let pendingId;
-    const pending = client.taskAsync({ ...options, onTaskId: value => pendingId = value });
+    const pending = adapter.taskAsync({ ...options, onTaskId: value => pendingId = value });
     assert.equal(pendingId, sent.at(-1).id);
     assert.equal(sent.at(-1).ctrl, ExpectReply);
-    assert.equal(client.cancel({ clientId, taskId: pendingId }), true);
+    assert.equal(adapter.cancel({ taskId: pendingId }), true);
     assert.equal(await pending, null);
     assert.equal(sent.at(-1).type, EnvelopeType.Cancel);
 });
 
 test("等待入口拒绝取消帧，不影响在途请求", async t => {
-    const { client, clientId, sent } = await setupBusinessClient(t);
-    const pending = client.taskAsync({ clientId, flag: 10 });
+    const { adapter, client, clientId, sent } = await setupBusinessClient(t);
+    const pending = adapter.taskAsync({ flag: 10 });
     const id = sent[0].id;
     const cancel = { type: EnvelopeType.Cancel, id };
     assert.equal(client.sendSync(clientId, cancel), null);
@@ -118,8 +130,8 @@ test("等待入口拒绝取消帧，不影响在途请求", async t => {
 });
 
 test("JS 通过等待入口回复时只发送一次，不创建新等待或消耗其他请求", async t => {
-    const { client, clientId, sent, receive } = await setupBusinessClient(t);
-    client.onTask(() => {});
+    const { adapter, client, clientId, sent, receive } = await setupBusinessClient(t);
+    adapter.onTask(() => {});
     const response = { type: EnvelopeType.Response, id: 2 };
     receive({ type: EnvelopeType.Request, id: 2, ctrl: EnvelopeCtrl.ExpectReply, flag: 5, payload: Uint8Array.of(1) });
     assert.equal(client.send(clientId, response, assert.fail), 0);
@@ -130,58 +142,58 @@ test("JS 通过等待入口回复时只发送一次，不创建新等待或消�
     assert.equal(sent.length, 1);
     assert.equal(sent[0].type, EnvelopeType.Response);
     assert.equal(sent[0].ctrl, RuntimeEnvelopeCtrl.None);
-    assert.equal(client.reply({ clientId, taskId: 2 }), false);
+    assert.equal(adapter.reply({ taskId: 2 }), false);
 });
 
 test("流只在 Open 时分配 ID，后续帧沿用该 ID 并分配序号", async t => {
-    const { client, clientId, sent } = await setupBusinessClient(t);
+    const { adapter, client, clientId, sent } = await setupBusinessClient(t);
     const { Open, End, ExpectReply } = RuntimeEnvelopeCtrl;
     assert.equal(client.send(clientId, { type: EnvelopeType.Stream, ctrl: End }), 0);
-    assert.equal(client.stream({ clientId }), 0);
-    const invalid = { clientId, taskId: 3, type: ExpectReply };
+    assert.equal(adapter.stream({}), 0);
+    const invalid = { taskId: 3, type: ExpectReply };
     const count = sent.length;
-    assert.equal(client.stream(invalid), 0);
-    assert.equal(client.streamSync(invalid), null);
-    assert.equal(await client.streamAsync(invalid), null);
-    assert.equal(client.streamAsync(invalid, assert.fail), false);
+    assert.equal(adapter.stream(invalid), 0);
+    assert.equal(adapter.streamSync(invalid), null);
+    assert.equal(await adapter.streamAsync(invalid), null);
+    assert.equal(adapter.streamAsync(invalid, assert.fail), false);
     assert.equal(sent.length, count);
-    const taskId = client.stream({ clientId, type: RuntimeStreamType.Open, flag: 25 });
+    const taskId = adapter.stream({ type: RuntimeStreamType.Open, flag: 25 });
     assert.equal(sent.at(-1).ctrl, Open);
-    const frame = await client.streamAsync({ clientId, taskId });
+    const frame = await adapter.streamAsync({ taskId });
     assert.equal(frame.id, taskId);
     assert.ok(frame.seq > 0);
-    assert.equal(client.streamSync({ clientId, taskId, type: RuntimeStreamType.End }).id, taskId);
+    assert.equal(adapter.streamSync({ taskId, type: RuntimeStreamType.End }).id, taskId);
     assert.equal(sent.at(-1).ctrl, End | ExpectReply | EnvelopeCtrl.Sync);
 });
 
 test("订阅、触发和退订共用事件 ID", async t => {
-    const { client, clientId, sent } = await setupBusinessClient(t);
+    const { adapter, client, clientId, sent } = await setupBusinessClient(t);
     const { Open, End } = RuntimeEnvelopeCtrl;
     assert.equal(client.send(clientId, { type: EnvelopeType.Event }), 0);
-    const eventId = client.subscribe({ clientId, flag: 77 });
+    const eventId = adapter.subscribe({ flag: 77 });
     assert.equal(sent.at(-1).type, EnvelopeType.Event);
     assert.equal(sent.at(-1).ctrl, Open);
-    assert.ok(client.event({ clientId, eventId }));
-    assert.equal((await client.eventAsync({ clientId, eventId })).id, eventId);
-    assert.equal(client.eventSync({ clientId, eventId }).id, eventId);
-    assert.ok(client.unsubscribe({ clientId, eventId }));
+    assert.ok(adapter.event({ eventId }));
+    assert.equal((await adapter.eventAsync({ eventId })).id, eventId);
+    assert.equal(adapter.eventSync({ eventId }).id, eventId);
+    assert.ok(adapter.unsubscribe({ eventId }));
     assert.equal(sent.at(-1).ctrl, End);
 });
 
 test("同步入站帧隐藏协议字段，错误回复按 ID 和 seq 精确匹配并保留调用链", async t => {
-    const { client, clientId, sent, receive } = await setupBusinessClient(t);
+    const { adapter, sent, receive } = await setupBusinessClient(t);
     const { ExpectReply, Error: Err } = RuntimeEnvelopeCtrl;
     const incoming = { id: 2, type: EnvelopeType.Stream, seq: 6, flag: 55, payload: Uint8Array.of(3),
         ctrl: ExpectReply | EnvelopeCtrl.Sync, causalityId: 0xfedcba9876543210n, reserved: 123n };
     let delivery;
-    client.onStream((_, message) => { delivery = message; });
+    adapter.onStream(message => { delivery = message; });
     receive(incoming);
     assert.deepEqual(Object.keys(delivery).sort(), businessFields);
     assert.equal(delivery.ctrl, ExpectReply);
-    const reply = { clientId, taskId: delivery.id, seq: delivery.seq };
-    assert.equal(client.reply({ ...reply, seq: 0 }), false);
-    assert.equal(client.replyError(reply), true);
-    assert.equal(client.reply(reply), false);
+    const reply = { taskId: delivery.id, seq: delivery.seq };
+    assert.equal(adapter.reply({ ...reply, seq: 0 }), false);
+    assert.equal(adapter.replyError(reply), true);
+    assert.equal(adapter.reply(reply), false);
     const error = sent.at(-1);
     assert.equal(error.ctrl, Err);
     assert.equal(error.seq, incoming.seq);
@@ -190,7 +202,7 @@ test("同步入站帧隐藏协议字段，错误回复按 ID 和 seq 精确匹�
 });
 
 test("同步入口共用 64 层上限，拒绝超深请求后仍能回复并再次调用", async t => {
-    const client = new RuntimeClient();
+    const client = new ChannelClient();
     await client.init();
     t.after(() => client.destroy());
     const cid = 1;
@@ -219,7 +231,7 @@ test("同步入口共用 64 层上限，拒绝超深请求后仍能回复并再�
 });
 
 test("同键事件取消后再次派发，旧异步回调的异常不能代替新事件回复", async t => {
-    const client = new RuntimeClient();
+    const client = new ChannelClient();
     await client.init();
     t.after(() => client.destroy());
     const events = client.application().eventManager();
@@ -439,8 +451,8 @@ test(
         }
 
         const childHost = startChildHost();
-        const clientA = new RuntimeClient();
-        const clientB = new RuntimeClient();
+        const clientA = new ChannelClient();
+        const clientB = new ChannelClient();
         const decoder = new TextDecoder("utf-8");
         const encoder = new TextEncoder();
 
@@ -597,7 +609,7 @@ test(
             assert.deepEqual(closedSnapB, openB);
 
             // P0-3: 连接前挂好监听，宿主在 onOpen 内立即发出 6 个 taskAsync 和 1 个 taskSync 均不得丢失
-            const clientC = new RuntimeClient();
+            const clientC = new ChannelClient();
             await clientC.init();
             let dupClientReply = null;
             clientC.onTask((cid, env) => {
@@ -786,7 +798,7 @@ test(
         });
 
         await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-        const client = new RuntimeClient();
+        const client = new ChannelClient();
         try {
             await client.init();
             const conn = await client.connectChannelAsync(server.address().port);
@@ -881,7 +893,7 @@ test(
             env: { ...process.env, RAPIDLINK_RUNTIME_DIR: TEST_RUNTIME_DIR },
             stdio: ["ignore", "pipe", "inherit"],
         });
-        const client = new RuntimeClient();
+        const client = new ChannelClient();
         const enc = new TextEncoder();
         const dec = new TextDecoder("utf-8");
 
@@ -1079,8 +1091,8 @@ test(
             env: { ...process.env, RAPIDLINK_RUNTIME_DIR: TEST_RUNTIME_DIR },
             stdio: ["ignore", "pipe", "inherit"],
         });
-        const client = new RuntimeClient();
-        const clientCloseInOpen = new RuntimeClient();
+        const client = new ChannelClient();
+        const clientCloseInOpen = new ChannelClient();
         const enc = new TextEncoder();
         const dec = new TextDecoder("utf-8");
 
@@ -1203,11 +1215,11 @@ test("主入口只暴露常用 SDK，高级入口与主入口共享各自环境�
         [await import("@rapidlink/client"), await import("@rapidlink/client/advanced")],
         [await import(browserUrl), await import(new URL("advanced.browser.js", browserUrl))],
     ]) {
-        const client = new main.RuntimeClient();
+        const client = new advanced.ChannelClient();
         assert.ok(client.connectManager() instanceof advanced.ConnectManager);
         assert.ok(client.taskManager() instanceof advanced.TaskManager);
         assert.ok(client.eventManager() instanceof advanced.EventManager);
-        for (const name of ["ConnectManager", "EEventState", "InitHostTask", "loadNativeConnectionBinding"]) {
+        for (const name of ["ChannelClient", "RuntimeClientApplication", "registerLocalHost", "ConnectManager", "EEventState", "InitHostTask", "loadNativeConnectionBinding"]) {
             assert.equal(name in main, false);
             assert.ok(name in advanced);
         }

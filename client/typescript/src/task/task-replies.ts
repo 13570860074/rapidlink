@@ -1,9 +1,10 @@
-import type { IRuntimeEnvelope } from "@/types/message";
+import type { RuntimeAsyncCallback } from "@/types/message";
 import { EnvelopeCtrl, type IWireEnvelope } from "@rapidlink/envelope";
 import { NodeKeepAlive } from "@/utils/node-keep-alive";
+import type { AdapterBinding } from "@/runtime-adapter";
 
 /** 单次回复回调。未能交付回复时传入 null，连接由登记等待的调用方确定。 */
-export type ReplyCallback = (reply: IRuntimeEnvelope | null) => void;
+export type ReplyCallback = RuntimeAsyncCallback;
 /** 异步回复仅需入站帧的匹配字段和调用链，避免长期持有完整业务载荷。 */
 export type InboundReply = Pick<Required<IWireEnvelope>, "id" | "seq" | "flag" | "causalityId">;
 
@@ -36,7 +37,8 @@ export class TaskReplies {
     /** 入站待回复表与出站等待表分开维护，允许双方在同一连接上相互调用。 */
     private m_inbound?: Map<Key, InboundReply>;
 
-    constructor(readonly version: number, readonly syncFlag = false) {}
+    /** 监听器随原连接保存，延期通知不通过可能被复用的 clientId 重新查找适配器。 */
+    constructor(readonly version: number, readonly syncFlag = false, readonly binding?: AdapterBinding) {}
 
     /** 普通同步入口和直接写包头的快速入口共用。 */
     get syncCtrl(): number {

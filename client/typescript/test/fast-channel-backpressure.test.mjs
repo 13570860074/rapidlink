@@ -11,8 +11,7 @@ import { decodeEnvelope, EnvelopeCtrl, EnvelopeType, envelopeHeaderSize } from "
 const TEST_RUNTIME_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "rapidlink-backpressure-"));
 process.env.RAPIDLINK_RUNTIME_DIR = TEST_RUNTIME_DIR;
 
-const { RuntimeClient } = await import("@rapidlink/client");
-const { CreateFastChannelTask } = await import("@rapidlink/client/advanced");
+const { ChannelClient, CreateFastChannelTask } = await import("@rapidlink/client/advanced");
 
 test.after(() => {
     fs.rmSync(TEST_RUNTIME_DIR, { recursive: true, force: true });
@@ -90,7 +89,7 @@ test(
             stdio: ["ignore", "pipe", "inherit"],
         });
 
-        const client = new RuntimeClient();
+        const client = new ChannelClient();
         try {
             const childInfo = await readHostInfo(childHost);
             assert.equal(childInfo.ok, true);

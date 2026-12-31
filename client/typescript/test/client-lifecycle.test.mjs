@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { EnvelopeCtrl, EnvelopeType } from "@rapidlink/envelope";
-import { RuntimeClient } from "@rapidlink/client";
+import { ChannelClient } from "@rapidlink/client/advanced";
 import { hostUrl, readHostInfo, skipMissing } from "./support.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "rapidlink-client-lifecycle-"));
@@ -55,8 +55,8 @@ async function startHost(t) {
 }
 
 /** 同步阻塞会占住测试线程，单独启动 Client 并由外层进程看护。 */
-async function runClientCase(t, body) {
-    const client = new RuntimeClient();
+async function runClientCase(t, body, useAdapters = false) {
+    const client = new ChannelClient();
     await client.init();
     const native = client.connectManager().readHostRegistryJson() !== null;
     client.destroy();
@@ -69,16 +69,47 @@ async function runClientCase(t, body) {
     }
     await promisify(execFile)(process.execPath, ["--input-type=module", "-e", `
         import assert from "node:assert/strict";
-        import { RuntimeClient } from "@rapidlink/client";
+        import { RuntimeAdapter, RuntimeClient } from "@rapidlink/client";
+        import { ChannelClient } from "@rapidlink/client/advanced";
         import { EnvelopeCtrl, EnvelopeType } from "@rapidlink/envelope";
         const port = ${port};
-        const client = new RuntimeClient();
+        const client = new ${useAdapters ? "RuntimeClient" : "ChannelClient"}();
         await client.init();
         const request = {type: EnvelopeType.Request, flag: 11};
         ${body}
         client.destroy();
     `], { timeout: 8000, killSignal: "SIGKILL" });
 }
+
+test("两个适配器共用原生客户端，跨连接同步反调和内层查询沿用原调用链", t => runClientCase(t, `
+    class CadAdapter extends RuntimeAdapter {
+        constructor(value) {
+            super();
+            this.value = value;
+        }
+        query() {
+            return this.sendRequestSync(99, Uint8Array.of(this.value))?.[0];
+        }
+    }
+    const a = new CadAdapter(10), b = new CadAdapter(20);
+    const trace = [];
+    for (const adapter of [a, b]) {
+        adapter.onTask(message => {
+            trace.push([adapter.value, adapter.isWaitingSync(), adapter.query()]);
+            adapter.reply({ taskId: message.id, seq: message.seq });
+        });
+        assert.equal(await client.registerAdapterAsync(port, adapter), true);
+        assert.ok(adapter.supportsSync() && adapter.isFastChannel());
+    }
+    assert.equal(a.taskSync({ flag: 11 })?.payload[0], 0);
+    assert.equal(a.taskSync({ flag: 12 })?.payload[0], 0);
+    assert.deepEqual(trace, [[10, true, 10], [20, true, 20]]);
+    assert.equal(a.isWaitingSync(), false);
+    a.close();
+    assert.equal(a.query(), undefined);
+    assert.equal(b.query(), 20);
+    assert.equal((await b.taskAsync({ flag: 99, payload: Uint8Array.of(42) })).payload[0], 42);
+`, true));
 
 test("宿主在同步等待中退出，先返回同步调用，再通知异步失败和关闭", t => runClientCase(t, `
     const {clientId} = await client.connectChannelAsync(port);
@@ -197,7 +228,7 @@ test("首批异步消息保持 FIFO，只有同步反调能在等待中执行", 
 `));
 
 test("同线程 A 同步等待时，B 的延迟回复立即返回错误，退出后可以异步回复", t => runClientCase(t, `
-    const other = new RuntimeClient();
+    const other = new ChannelClient();
     await other.init();
     const {clientId} = await client.connectChannelAsync(port);
     await other.connectChannelAsync(port);
@@ -221,7 +252,7 @@ test("Native 插件在宿主同步反调期间被强杀，另一连接仍能继�
     if (!port) {
         return;
     }
-    const client = new RuntimeClient();
+    const client = new ChannelClient();
     await client.init();
     t.after(() => client.destroy());
     if (client.connectManager().readHostRegistryJson() === null) {
@@ -231,8 +262,8 @@ test("Native 插件在宿主同步反调期间被强杀，另一连接仍能继�
     assert.ok(client.isFastChannel(clientId));
 
     const plugin = spawn(process.execPath, ["--input-type=module", "-e", `
-        import { RuntimeClient } from "@rapidlink/client";
-        const client = new RuntimeClient();
+        import { ChannelClient } from "@rapidlink/client/advanced";
+        const client = new ChannelClient();
         await client.init();
         client.onTask((_id, env) => process.send(env.flag));
         const { clientId } = await client.connectChannelAsync(${port});
@@ -263,7 +294,7 @@ test("主动关闭回收 Native 连接状态，其他实例不能发送、监听
     if (!port) {
         return;
     }
-    const a = new RuntimeClient(), b = new RuntimeClient();
+    const a = new ChannelClient(), b = new ChannelClient();
     await Promise.all([a.init(), b.init()]);
     t.after(() => { a.destroy(); b.destroy(); });
     if (a.connectManager().readHostRegistryJson() === null) {
@@ -297,7 +328,7 @@ test("onBeforeExpose 内关闭、拒绝或销毁均不暴露失效通道", async
     if (!port) {
         return;
     }
-    const client = new RuntimeClient();
+    const client = new ChannelClient();
     await client.init();
     t.after(() => client.destroy());
     const events = [];

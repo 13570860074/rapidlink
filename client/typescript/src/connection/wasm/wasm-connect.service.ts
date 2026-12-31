@@ -142,8 +142,7 @@ export class WasmConnectService extends ConnectService {
 
         this.m_pendingBinds.add(finishBind);
         const handshakeTimer = setTimeout(finishBind, 3000);
-        boundChannel.onClose(finishBind);
-        boundChannel.onMsg((data: Uint8Array) => {
+        const receiveHello = (data: Uint8Array) => {
             const parsed = handshake.receive(data);
             if (parsed === null) {
                 return;
@@ -167,9 +166,16 @@ export class WasmConnectService extends ConnectService {
                 });
             }
             finishBind();
-        });
-        // 先注册接收回调再首发，低版本客户端无需先解码高版本宿主的消息。
-        if (!handshake.start()) {
+        };
+        try {
+            // 自定义通道允许同步回调，已结束的握手不能再覆盖业务监听器。
+            boundChannel.onClose(finishBind);
+            if (!this.m_pendingBinds.has(finishBind)) return;
+            boundChannel.onMsg(receiveHello);
+            if (this.m_pendingBinds.has(finishBind) && !handshake.start()) finishBind();
+        } catch (error) {
+            // 传输抛错也必须撤销待握手记录和计时器。已完成时抛出的是调用方的异常。
+            if (!this.m_pendingBinds.has(finishBind)) throw error;
             finishBind();
         }
     }

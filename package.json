@@ -1,0 +1,35 @@
+{
+  "name": "rapidlink",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Build and test the RapidLink Envelope, Host and Client SDKs.",
+  "license": "Apache-2.0",
+  "scripts": {
+    "setup": "npm --prefix envelope/typescript ci && npm --prefix host/typescript ci && npm --prefix client/typescript ci",
+    "setup:headers": "npx --yes node-gyp@11 install --ensure",
+
+    "build": "npm run build:native && npm run build:typescript",
+    "build:macos": "npm run native:macos:arm64 && npm run native:macos:x64 && npm run build:typescript",
+    "build:windows": "npm run native:windows:x64 && npm run native:windows:x86 && npm run build:typescript",
+    "build:linux": "npm run native:linux:x64 && npm run build:typescript",
+
+    "build:native": "node scripts/build-native.mjs",
+    "build:native:debug": "node scripts/build-native.mjs --debug",
+    "native:macos:arm64": "node scripts/build-native.mjs macos arm64",
+    "native:macos:x64": "node scripts/build-native.mjs macos x64",
+    "native:windows:x64": "node scripts/build-native.mjs windows x64",
+    "native:windows:x86": "node scripts/build-native.mjs windows x86",
+    "native:linux:x64": "node scripts/build-native.mjs linux x64",
+
+    "build:typescript": "npm run build:envelope && npm run build:host && npm run build:client",
+    "build:envelope": "npm --prefix envelope/typescript run build",
+    "build:host": "npm --prefix host/typescript run build",
+    "build:client": "npm --prefix client/typescript run build",
+
+    "test": "npm run test:native && npm run test:typescript",
+    "test:native": "node scripts/build-native.mjs --test",
+    "test:typescript": "npm --prefix envelope/typescript test && npm --prefix host/typescript test && node --test tests/envelope-interop.mjs && npm --prefix client/typescript run test:integration",
+    "test:pack": "npm --prefix host/typescript run test:pack && npm --prefix client/typescript run test:pack",
+    "pack:check": "npm --prefix envelope/typescript run pack:check && npm --prefix host/typescript run pack:check && npm --prefix client/typescript run pack:check"
+  }
+}
