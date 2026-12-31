@@ -16,8 +16,7 @@ namespace rapidlink
     inline void writeHostInfoFields(rapidjson::Writer<rapidjson::StringBuffer> &writer, const HostRecord &host,
                                     uint32_t clientId = 0U, HostFieldOrder order = HostFieldOrder::Host)
     {
-        const auto writeType = [&]()
-        {
+        const auto writeType = [&]() {
             writer.Key("hostType");
             writer.String(host.hostType.c_str(), static_cast<rapidjson::SizeType>(host.hostType.size()));
         };

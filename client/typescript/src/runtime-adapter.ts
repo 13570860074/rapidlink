@@ -1,17 +1,18 @@
 import type { ConnectManager } from "./connection/connect.manager";
 import {
-    cancelMessage, eventMessage, replyMessage, streamMessage, subscriptionMessage, taskMessage,
+    cancelMessage, eventMessage, replyMessage, streamMessage, taskMessage,
 } from "./task/task-messages";
+import { EventSubscriptions } from "./task/event-subscriptions";
 import { ETaskEventType, requestAsync, type TaskManager } from "./task/task.manager";
 import type { IRunHostApp } from "./types/host";
 import type {
-    IRuntimeEnvelope, RuntimeAsyncCallback, IRuntimeTaskOptions,
+    IRuntimeEnvelope, RuntimeAsyncCallback, RuntimeEventHandler, IRuntimeTaskOptions,
     IRuntimeAsyncTaskOptions, IRuntimeStreamOptions, IRuntimeSubscriptionOptions,
     IRuntimeEventOptions, IRuntimeReplyOptions, IRuntimeCancelOptions,
 } from "./types/message";
 import { EngineEvent } from "./utils/event";
 
-
+const emptyPayload = new Uint8Array(0);
 /** 同一 JS 环境中的独立 SDK 副本也能识别实例，绑定不依赖构造函数身份。 */
 const binding = Symbol.for("rapidlink.client.adapter.v1");
 
@@ -27,6 +28,7 @@ export interface RuntimeAdapterInstance extends Omit<RuntimeAdapter, "ref" | "un
 export class AdapterBinding {
     readonly events = new EngineEvent();
     state: "idle" | "pending" | "cancelled" | "open" | "closed" = "idle";
+    subscriptions?: EventSubscriptions;
     tasks: TaskManager | null = null;
     connections: ConnectManager | null = null;
     id = 0;
@@ -36,6 +38,7 @@ export class AdapterBinding {
 
     /** 立即撤销发送能力。已匹配回复和关闭通知仍由原连接的任务队列按序派发。 */
     detach(): void {
+        this.subscriptions = undefined;
         this.tasks = null;
         this.connections = null;
         this.id = 0;
@@ -114,10 +117,18 @@ export class RuntimeAdapter {
         return tasks?.send(id, taskMessage(options)) ?? 0;
     }
 
-    /** 同步等待期间允许同链反调。 */
-    taskSync(options: IRuntimeTaskOptions): IRuntimeEnvelope | null {
+    /** 同步等待期间允许同链反调。可选缓冲区不足时返回独立的完整回复，请求只执行一次。 */
+    taskSync(options: IRuntimeTaskOptions, buffer?: Uint8Array | null): IRuntimeEnvelope | null {
         const { tasks, id } = bindingOf(this);
-        return tasks?.sendSync(id, taskMessage(options)) ?? null;
+        if (!tasks) return null;
+        if (tasks.sendTaskSync) return tasks.sendTaskSync(id, options.flag, options.payload ?? emptyPayload, buffer ?? null);
+        // 业务包内联的任务表可能只有通用入口，仍在同一次回复上完成复用。
+        const reply = tasks.sendSync(id, taskMessage(options));
+        if (reply && buffer && reply.payload.length <= buffer.length) {
+            buffer.set(reply.payload);
+            reply.payload = buffer.subarray(0, reply.payload.length);
+        }
+        return reply;
     }
 
     /** 回调只接收本连接的回复，未能提交时返回 false 且不调用回调。 */
@@ -148,15 +159,29 @@ export class RuntimeAdapter {
         return requestAsync(tasks, id, streamMessage(options), callback);
     }
 
-    /** 远端订阅 ID 和 onEvent 返回的本地监听 ID 相互独立。 */
-    subscribe(options: IRuntimeSubscriptionOptions): number {
-        const { tasks, id } = bindingOf(this);
-        return tasks?.send(id, subscriptionMessage(options)) ?? 0;
+    /** 带回调时返回独立的本地句柄。不带回调时返回可用于触发事件的远端 ID。 */
+    subscribe(options: IRuntimeSubscriptionOptions): number;
+    subscribe(options: IRuntimeTaskOptions, handler: RuntimeEventHandler): number;
+    subscribe(flag: number, handler: RuntimeEventHandler): number;
+    subscribe(flag: number, payload: Uint8Array | null, handler: RuntimeEventHandler): number;
+    subscribe(
+        options: IRuntimeSubscriptionOptions | number, arg?: RuntimeEventHandler | Uint8Array | null,
+        handler?: RuntimeEventHandler,
+    ): number {
+        const slot = bindingOf(this);
+        if (!slot.tasks) return 0;
+        const fn = typeof arg === "function" ? arg : handler;
+        if (typeof options === "number") {
+            if (!fn) return 0;
+            options = { flag: options, payload: typeof arg === "function" ? null : arg };
+        }
+        slot.subscriptions ??= new EventSubscriptions(slot.tasks, slot.id);
+        return slot.subscriptions.subscribe(options, fn);
     }
 
-    unsubscribe(options: IRuntimeEventOptions): boolean {
-        const { tasks, id } = bindingOf(this);
-        return (tasks?.send(id, eventMessage(options, true)) ?? 0) !== 0;
+    /** 句柄只移除一次登记，传回调移除本连接上该函数的全部登记。 */
+    unsubscribe(target: number | RuntimeEventHandler | IRuntimeEventOptions): boolean {
+        return bindingOf(this).subscriptions?.unsubscribe(target) ?? false;
     }
 
     event(options: IRuntimeEventOptions): boolean {

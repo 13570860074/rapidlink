@@ -261,3 +261,23 @@ test("适配器关闭、远端断开和销毁都先结束在途任务，关闭�
         assert.equal(adapter.hostInfo(), null);
     }
 });
+
+test("相同过滤条件按连接隔离，断连时撤销全部句柄", async t => {
+    const { client, channels, app } = await setup(t);
+    const a = new RuntimeAdapter(), b = new RuntimeAdapter();
+    const calls = [];
+    for (const adapter of [a, b]) {
+        const pending = client.registerAdapterAsync(app, adapter);
+        channels.at(-1).hello();
+        assert.ok(await pending);
+    }
+    const first = a.subscribe(1, () => calls.push("a"));
+    const second = b.subscribe(1, () => calls.push("b"));
+    assert.equal(b.unsubscribe(first), false);
+    channels[0].push(Event, channels[0].frames.at(-1).id);
+    a.close();
+    assert.equal(a.unsubscribe(first), false);
+    channels[1].push(Event, channels[1].frames.at(-1).id);
+    assert.ok(b.unsubscribe(second));
+    assert.deepEqual(calls, ["a", "b"]);
+});

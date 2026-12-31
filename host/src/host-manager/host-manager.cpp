@@ -38,7 +38,7 @@ namespace rapidlink
             resp.setHeader("Vary", "Origin");
             resp.setHeader("Cache-Control", "no-store");
         }
-    }
+    } // namespace
 
     FHostManager::FHostManager()
     {
@@ -70,13 +70,9 @@ namespace rapidlink
     void FHostManager::onInit()
     {
         this->m_listeningEventId = pApplication->eventManager()->on(
-            EEventType::kConnect_Listening,
-            reinterpret_cast<void *>(&FHostManager::onListeningEvent),
-            this);
+            EEventType::kConnect_Listening, reinterpret_cast<void *>(&FHostManager::onListeningEvent), this);
         this->m_httpMsgEventId = pApplication->eventManager()->on(
-            EEventType::kConnect_HttpMsg,
-            reinterpret_cast<void *>(&FHostManager::onHttpMsgEvent),
-            this);
+            EEventType::kConnect_HttpMsg, reinterpret_cast<void *>(&FHostManager::onHttpMsgEvent), this);
 #ifdef __EMSCRIPTEN__
         std::lock_guard<std::mutex> lock(this->m_mutex);
         this->publishLocked();
@@ -195,8 +191,7 @@ namespace rapidlink
 
         /** 端口已监听时，即使磁盘注册暂时不可用，也要按端口顺序返回自身。 */
         const auto pos = std::lower_bound(hosts.begin(), hosts.end(), self.hostPort,
-                                          [](const HostRecord &host, int32_t port)
-                                          { return host.hostPort < port; });
+                                          [](const HostRecord &host, int32_t port) { return host.hostPort < port; });
         if (pos == hosts.end() || pos->hostPort != self.hostPort)
         {
             hosts.insert(pos, self);
@@ -247,13 +242,17 @@ namespace rapidlink
         const char *typePtr = this->m_self.hostType.c_str();
         const uint8_t *metadataPtr = this->m_self.metadata.empty() ? NULL : this->m_self.metadata.data();
         const uint32_t metadataSize = static_cast<uint32_t>(this->m_self.metadata.size());
-        EM_ASM({
-            if (typeof globalThis.__rapidlinkOnHostMeta === "function") {
-                const t = UTF8ToString($0);
-                const len = $2 >>> 0;
-                const bytes = len > 0 ? new Uint8Array(HEAPU8.subarray($1, $1 + len)) : new Uint8Array(0);
-                globalThis.__rapidlinkOnHostMeta(t, bytes);
-            } }, typePtr, metadataPtr, metadataSize);
+        EM_ASM(
+            {
+                if (typeof globalThis.__rapidlinkOnHostMeta == = "function")
+                {
+                    const t = UTF8ToString($0);
+                    const len = $2 >>> 0;
+                    const bytes = len > 0 ? new Uint8Array(HEAPU8.subarray($1, $1 + len)) : new Uint8Array(0);
+                    globalThis.__rapidlinkOnHostMeta(t, bytes);
+                }
+            },
+            typePtr, metadataPtr, metadataSize);
 #endif
     }
 } // namespace rapidlink

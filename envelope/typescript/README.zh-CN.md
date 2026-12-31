@@ -107,7 +107,7 @@ function peekFrameSize(chunk: Uint8Array): number {
 - **精确帧长校验**：`decodeEnvelope(bytes)` 要求缓冲区长度严格等于 `envelopeHeaderSize(version) + payloadLen`，截断或尾部多出额外字节均返回 `null`；复用大缓冲区时请使用 `readEnvelopePayload(bytes, byteLength, ...)` 指定实际有效帧长。
 - **零拷贝视图借用**：
   - `decodeEnvelope(bytes).payload` 与 `readEnvelopePayload(...)` 返回直接借用输入缓冲区的 `subarray` 视图，消费期间输入缓冲区应保持不变。
-  - `encodeEnvelope(input, reuseBuffer)` 在 `reuseBuffer` 容量足够时会原地写入并返回其 `subarray` 切片（容量不足时自动分配新 `Uint8Array`）；若编码结果需要跨下一次复用周期长期持有，请自行拷贝。
+  - `encodeEnvelope(input, reuseBuffer)` 在容量刚好时返回原数组，容量更大时返回帧的有效区间视图，仅在未传缓冲区或容量不足时分配新数组。字段非法时返回 `null`，目标不变。需要长期保留的帧应在下次复用前复制。
 
 ## 构建与校验
 

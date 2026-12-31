@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../common/dispatch/RuntimeEndpoint.cs" />
+    <Compile Include="../../host/csharp/RuntimeSdk.cs" />
+    <Compile Include="../csharp/RapidLinkClient.cs" />
+    <Compile Include="ClientBinding.cs" />
+  </ItemGroup>
+</Project>

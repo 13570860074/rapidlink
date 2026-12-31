@@ -185,6 +185,20 @@ function envelopeHeaderFieldsValid(version: number, type: number, ctrl: number, 
     return false;
 }
 
+/** 完整编码与单独写包头共用同一份 V1 字段布局。 */
+function writeHeaderV1(target: Uint8Array, version: number, type: EnvelopeType, ctrl: number, id: number, seq: number,
+    causalityId: bigint, reserved: bigint, flag: number, payloadLen: number): void {
+    writeU32LE(target, 0, version);
+    writeU16LE(target, 4, type);
+    writeU16LE(target, 6, ctrl);
+    writeU64SafeLE(target, 8, id);
+    writeU64SafeLE(target, 16, seq);
+    writeU64LE(target, 24, causalityId);
+    writeU64LE(target, 32, reserved);
+    writeU32LE(target, 40, flag);
+    writeU32LE(target, 44, payloadLen);
+}
+
 /** 当前默认 Envelope 协议版本（与 C++ envelope_proto_version 对齐）。 */
 export function envelopeProtoVersion(): number {
     return EEnvelopeProtoVersion.v1_0_0;
@@ -295,20 +309,6 @@ export function envelopePayloadLen(data: Uint8Array | null | undefined): number 
     return 0;
 }
 
-/** 完整编码与就地编码共用同一份 V1 字段布局。 */
-function writeHeaderV1(target: Uint8Array, version: number, type: EnvelopeType, ctrl: number, id: number, seq: number,
-    causalityId: bigint, reserved: bigint, flag: number, payloadLen: number): void {
-    writeU32LE(target, 0, version);
-    writeU16LE(target, 4, type);
-    writeU16LE(target, 6, ctrl);
-    writeU64SafeLE(target, 8, id);
-    writeU64SafeLE(target, 16, seq);
-    writeU64LE(target, 24, causalityId);
-    writeU64LE(target, 32, reserved);
-    writeU32LE(target, 40, flag);
-    writeU32LE(target, 44, payloadLen);
-}
-
 /**
  * 按指定协议版本将信封头直接写入目标缓冲区起始位置（零对象分配、零 DataView）。
  * 适用于已就地复用发送缓冲区的同步热路径。
@@ -374,36 +374,30 @@ export function readEnvelopePayload(bytes: Uint8Array, byteLength?: number, expe
     return null;
 }
 
-/** 编码完整帧，字段非法时返回 null。复用缓冲区足够大时返回其有效区间，后续写入会覆盖该视图。 */
+/** 编码一帧。优先复用缓冲区，容量不足时分配新数组。字段非法返回 null，目标不变。 */
 export function encodeEnvelope(input: IWireEnvelope, reuseBuffer?: Uint8Array): Uint8Array | null {
-    if (input === null || input === undefined || !(input.payload instanceof Uint8Array)) {
+    if (!input || !(input.payload instanceof Uint8Array)) {
         return null;
     }
-    const version = input.version !== undefined && input.version !== null ? input.version : envelopeProtoVersion();
-
-    /** v1 */
-    if (version === EEnvelopeProtoVersion.v1_0_0) {
-        const ctrl = input.ctrl !== undefined && input.ctrl !== null ? input.ctrl : EnvelopeCtrl.None;
-        const seq = input.seq !== undefined && input.seq !== null ? input.seq : 0;
-        const payloadLen = input.payload.byteLength;
-        const { causalityId = 0n, reserved = 0n } = input;
-        if (!isU64(causalityId) || !isU64(reserved) ||
-            !envelopeHeaderFieldsValid(version, input.type, ctrl, input.id, seq, input.flag, payloadLen)) {
-            return null;
-        }
-        const totalSize = ENVELOPE_HEADER_SIZE_V1 + payloadLen;
-        const bytes = reuseBuffer instanceof Uint8Array && reuseBuffer.byteLength >= totalSize
-            ? reuseBuffer
-            : new Uint8Array(totalSize);
-        // 载荷可能与目标缓冲区共享存储，先移动载荷再覆盖头部。
-        if (payloadLen > 0) {
-            bytes.set(input.payload, ENVELOPE_HEADER_SIZE_V1);
-        }
-
-        writeHeaderV1(bytes, version, input.type, ctrl, input.id, seq, causalityId, reserved, input.flag, payloadLen);
-        return bytes === reuseBuffer ? bytes.subarray(0, totalSize) : bytes;
+    const version = input.version ?? envelopeProtoVersion();
+    const ctrl = input.ctrl ?? EnvelopeCtrl.None;
+    const seq = input.seq ?? 0;
+    const payloadLen = input.payload.byteLength;
+    const { causalityId = 0n, reserved = 0n } = input;
+    if (!isU64(causalityId) || !isU64(reserved) ||
+        !envelopeHeaderFieldsValid(version, input.type, ctrl, input.id, seq, input.flag, payloadLen)) {
+        return null;
     }
-    return null;
+    const totalSize = ENVELOPE_HEADER_SIZE_V1 + payloadLen;
+    const bytes = reuseBuffer instanceof Uint8Array && reuseBuffer.byteLength >= totalSize
+        ? reuseBuffer
+        : new Uint8Array(totalSize);
+    // 载荷可能与目标缓冲区共享存储，先移动载荷再覆盖头部。
+    if (payloadLen > 0) {
+        bytes.set(input.payload, ENVELOPE_HEADER_SIZE_V1);
+    }
+    writeHeaderV1(bytes, version, input.type, ctrl, input.id, seq, causalityId, reserved, input.flag, payloadLen);
+    return bytes.byteLength === totalSize ? bytes : bytes.subarray(0, totalSize);
 }
 
 /** 校验并解码一帧，失败返回 null。payload 直接引用输入数组，复用输入前应复制需要保留的数据。 */

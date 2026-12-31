@@ -21,6 +21,10 @@ function toUint8Array(data: ArrayBuffer | ArrayBufferView): Uint8Array {
     return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
 }
 
+type BrowserSocket = Pick<WebSocket,
+    "readyState" | "binaryType" | "send" | "close" | "onopen" | "onmessage" | "onclose" | "onerror"
+>;
+
 /** 浏览器 WebSocket 客户端 */
 export class WebSocketClient {
     constructor() {
@@ -31,10 +35,10 @@ export class WebSocketClient {
     }
 
     private static m_nextConnectionId: number = 0;
-    public static WebSocketCtor: any = null;
+    public static WebSocketCtor: (new (url: string) => BrowserSocket) | null = null;
 
     private readonly m_id: number;
-    private m_socket: any = null;
+    private m_socket: BrowserSocket | null = null;
     private m_event: EngineEvent = new EngineEvent();
     private m_closeEmitted: boolean = false;
 
@@ -53,10 +57,7 @@ export class WebSocketClient {
 
     /** 连接服务器 */
     connect(url: string): void {
-        let WS = WebSocketClient.WebSocketCtor;
-        if (!WS && typeof globalThis !== "undefined" && (globalThis as any).WebSocket) {
-            WS = (globalThis as any).WebSocket;
-        }
+        const WS = WebSocketClient.WebSocketCtor ?? globalThis.WebSocket;
 
         if (!WS) {
             this.m_event.emit(EWebSocketClientEvent.Error, new Error("WebSocket constructor not found"));
@@ -72,7 +73,7 @@ export class WebSocketClient {
             socket.onopen = () => {
                 this.m_event.emit(EWebSocketClientEvent.Open);
             };
-            socket.onmessage = (event: any) => {
+            socket.onmessage = (event: MessageEvent<unknown>) => {
                 const data = event.data;
                 if (data instanceof ArrayBuffer) {
                     this.m_event.emit(EWebSocketClientEvent.RecvBinaryMsg, toUint8Array(data));
@@ -84,7 +85,7 @@ export class WebSocketClient {
                         }
                     };
                     reader.readAsArrayBuffer(data);
-                } else if (data && data.buffer instanceof ArrayBuffer && typeof data.byteLength === "number") {
+                } else if (ArrayBuffer.isView(data) && data.buffer instanceof ArrayBuffer) {
                     this.m_event.emit(EWebSocketClientEvent.RecvBinaryMsg, toUint8Array(data));
                 }
             };
@@ -98,7 +99,7 @@ export class WebSocketClient {
                     this.m_event.emit(EWebSocketClientEvent.Close);
                 }
             };
-            socket.onerror = (err: any) => {
+            socket.onerror = (err: Event) => {
                 err?.stopPropagation?.();
                 err?.preventDefault?.();
                 this.m_event.emit(EWebSocketClientEvent.Error, err);
@@ -136,7 +137,7 @@ export class WebSocketClient {
     }
 
     /** 错误回调 */
-    onError(func: (error: any) => void): number {
+    onError(func: (error: unknown) => void): number {
         return this.m_event.on(EWebSocketClientEvent.Error, func);
     }
 }

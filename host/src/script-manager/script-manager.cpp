@@ -2,7 +2,7 @@
 #include "application/application.h"
 #include "connect-manager/connect-manager.h"
 #include "host-manager/host-manager.h"
-#include "task-manager/task-manager.h"
+#include "task/task-manager.h"
 #include "protocol/core/close-fast-channel-task.h"
 #include "protocol/core/create-fast-channel-reply.h"
 #include "protocol/core/create-fast-channel-task.h"
@@ -13,9 +13,7 @@
 namespace rapidlink
 {
 
-    void FScriptManager::onInit()
-    {
-    }
+    void FScriptManager::onInit() {}
 
     bool FScriptManager::onRequest(uint32_t clientId, const envelope_t *envelope)
     {

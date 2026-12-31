@@ -116,12 +116,8 @@ endif()
 set(RUNTIME_CORE_SOURCES
     src/application/application.cpp
     src/runtime-api/runtime-api.cpp
+    src/task-manager/host-dispatch.cpp
     src/event-manager/event-manager.cpp
-    src/task-manager/task-manager.cpp
-    src/task-manager/task-async.cpp
-    src/task-manager/task-sync.cpp
-    src/task-manager/task-stream-service.cpp
-    src/task-manager/task-event-service.cpp
     src/system-manager/system-manager.cpp
     src/system-manager/thread-dispatch-service.cpp
     src/host-manager/host-manager.cpp
@@ -195,7 +191,7 @@ if(RUNTIME_BUILD_SHARED)
         PUBLIC ${RUNTIME_PUBLIC_INCLUDE_DIRS}
         PRIVATE ${RUNTIME_PRIVATE_INCLUDE_DIRS}
     )
-    target_link_libraries(runtime PRIVATE RapidLink::EnvelopeStatic RapidLink::Common)
+    target_link_libraries(runtime PRIVATE RapidLink::EnvelopeStatic RapidLink::Tasks)
     target_compile_definitions(runtime PRIVATE ${RUNTIME_COMMON_DEFINITIONS})
     runtime_configure_common_options(runtime)
 
@@ -249,7 +245,7 @@ if(RUNTIME_BUILD_STATIC)
         PUBLIC RUNTIME_SDK_STATIC
         PRIVATE ${RUNTIME_COMMON_DEFINITIONS}
     )
-    target_link_libraries(runtime_static PRIVATE RapidLink::EnvelopeStatic RapidLink::Common)
+    target_link_libraries(runtime_static PRIVATE RapidLink::EnvelopeStatic RapidLink::Tasks)
     set_target_properties(runtime_static PROPERTIES
         OUTPUT_NAME "runtime_static_${RAPIDLINK_RUNTIME_PLATFORM}_${RUNTIME_ARCH}_${RAPIDLINK_RUNTIME_VERSION}"
         POSITION_INDEPENDENT_CODE ON
@@ -334,7 +330,7 @@ if(RUNTIME_BUILD_NODE)
     )
 
     add_library(runtime_node MODULE ${RUNTIME_NODE_SOURCES})
-    target_link_libraries(runtime_node PRIVATE RapidLink::EnvelopeStatic RapidLink::Common)
+    target_link_libraries(runtime_node PRIVATE RapidLink::EnvelopeStatic RapidLink::Tasks)
     target_include_directories(runtime_node PRIVATE
         ${RUNTIME_PRIVATE_INCLUDE_DIRS}
     )
@@ -402,13 +398,15 @@ if(NOT EMSCRIPTEN AND (TARGET runtime OR TARGET runtime_static))
     if(TARGET runtime_static)
         install(TARGETS runtime_static ARCHIVE DESTINATION lib)
     endif()
-    install(FILES include/runtime-sdk.h include/runtime-sdk.hpp DESTINATION include)
+    install(FILES ${RAPIDLINK_ROOT}/common/protocol/runtime-types.h ${RAPIDLINK_ROOT}/common/protocol/runtime-adapter.hpp include/runtime-sdk.h include/runtime-sdk.hpp DESTINATION include)
     install(FILES loader/c/runtime-sdk-c.h DESTINATION loader/c)
     install(FILES loader/cpp/runtime-sdk-cpp.h DESTINATION loader/cpp)
-    install(FILES csharp/RuntimeSdk.cs DESTINATION csharp)
-    install(FILES python/runtime_sdk.py DESTINATION python)
+    install(FILES ${RAPIDLINK_ROOT}/common/dispatch/RuntimeEndpoint.cs csharp/RuntimeSdk.cs DESTINATION csharp)
+    install(FILES ${RAPIDLINK_ROOT}/common/dispatch/_rapidlink_runtime.py python/runtime_sdk.py DESTINATION python)
     install(FILES examples/debug-host/main.cpp DESTINATION examples/debug-host)
-    install(FILES README.md "${RAPIDLINK_ROOT}/LICENSE" DESTINATION .)
+    include("${RAPIDLINK_ROOT}/common/install-readme.cmake")
+    rapidlink_install_readme(README.md)
+    install(FILES "${RAPIDLINK_ROOT}/LICENSE" "${RAPIDLINK_ROOT}/THIRD-PARTY-NOTICES.txt" DESTINATION .)
 endif()
 
 # -------------------------- 单元测试（CTest） --------------------------
@@ -450,25 +448,24 @@ if(BUILD_TESTING AND NOT EMSCRIPTEN AND TARGET runtime)
         target_compile_options(runtime-sdk-cxx03-headers PRIVATE /utf-8)
     endif()
 
-    add_library(runtime-sdk-missing SHARED tests/runtime-sdk-stub.cpp)
-    target_include_directories(runtime-sdk-missing PRIVATE ${RUNTIME_PUBLIC_INCLUDE_DIRS})
-    target_compile_definitions(runtime-sdk-missing PRIVATE RUNTIME_SDK_BUILD RUNTIME_TEST_MISSING_EXPORTS)
-    if(MSVC)
-        target_compile_options(runtime-sdk-missing PRIVATE /utf-8)
-    endif()
-
-    add_library(runtime-sdk-old-abi SHARED tests/runtime-sdk-stub.cpp)
-    target_include_directories(runtime-sdk-old-abi PRIVATE ${RUNTIME_PUBLIC_INCLUDE_DIRS})
-    target_compile_definitions(runtime-sdk-old-abi PRIVATE RUNTIME_SDK_BUILD)
-    if(MSVC)
-        target_compile_options(runtime-sdk-old-abi PRIVATE /utf-8)
-    endif()
+    foreach(stub IN ITEMS missing bad-abi bad-envelope)
+        add_library(runtime-sdk-${stub} SHARED tests/runtime-sdk-stub.cpp)
+        target_include_directories(runtime-sdk-${stub} PRIVATE ${RUNTIME_PUBLIC_INCLUDE_DIRS})
+        target_compile_definitions(runtime-sdk-${stub} PRIVATE RUNTIME_SDK_BUILD)
+        if(MSVC)
+            target_compile_options(runtime-sdk-${stub} PRIVATE /utf-8)
+        endif()
+    endforeach()
+    target_compile_definitions(runtime-sdk-missing PRIVATE RUNTIME_TEST_MISSING_EXPORTS)
+    target_compile_definitions(runtime-sdk-bad-abi PRIVATE RUNTIME_TEST_BAD_ABI)
+    target_compile_definitions(runtime-sdk-bad-envelope PRIVATE RUNTIME_TEST_BAD_ENVELOPE)
 
     add_test(NAME runtime.envelope COMMAND runtime-sdk-test)
     add_test(NAME runtime.native COMMAND runtime-sdk-test
         "$<TARGET_FILE:runtime>"
         "$<TARGET_FILE:runtime-sdk-missing>"
-        "$<TARGET_FILE:runtime-sdk-old-abi>")
+        "$<TARGET_FILE:runtime-sdk-bad-abi>"
+        "$<TARGET_FILE:runtime-sdk-bad-envelope>")
     set_tests_properties(runtime.native PROPERTIES TIMEOUT 30)
 
     option(RUNTIME_BUILD_BINDING_TESTS "Enable Python/C# ABI v1 binding integration tests" ON)
@@ -498,10 +495,22 @@ if(BUILD_TESTING AND NOT EMSCRIPTEN AND TARGET runtime)
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_sdk.py"
                 "$<TARGET_FILE:runtime>")
             set_tests_properties(runtime.python PROPERTIES TIMEOUT 40)
+            if(RAPIDLINK_BUILD_CLIENT AND NOT CMAKE_CROSSCOMPILING)
+                add_test(NAME rapidlink.python-client COMMAND ${_RUNTIME_PYTHON} -B
+                    "${RAPIDLINK_ROOT}/client/tests/test_client.py"
+                    "$<TARGET_FILE:runtime>" "$<TARGET_FILE:rapidlink_client>"
+                    "$<TARGET_FILE:runtime-sdk-missing>" "$<TARGET_FILE:runtime-sdk-bad-abi>"
+                    "$<TARGET_FILE:runtime-sdk-bad-envelope>")
+                set_tests_properties(rapidlink.python-client PROPERTIES TIMEOUT 20)
+            endif()
             if(MINGW)
                 get_filename_component(_RUNTIME_MINGW_BIN_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
                 set_tests_properties(runtime.python PROPERTIES
                     ENVIRONMENT "RAPIDLINK_TEST_DLL_DIR=${_RUNTIME_MINGW_BIN_DIR}")
+                if(TEST rapidlink.python-client)
+                    set_tests_properties(rapidlink.python-client PROPERTIES
+                        ENVIRONMENT "RAPIDLINK_TEST_DLL_DIR=${_RUNTIME_MINGW_BIN_DIR}")
+                endif()
             endif()
         else()
             message(STATUS "Skipping runtime.python: no matching ${RUNTIME_ARCH} Python interpreter")
@@ -527,8 +536,8 @@ if(BUILD_TESTING AND NOT EMSCRIPTEN AND TARGET runtime)
                 file(TO_NATIVE_PATH "${_RUNTIME_CSHARP_TEST}" _RUNTIME_CSHARP_TEST_NATIVE)
                 add_custom_command(OUTPUT "${_RUNTIME_CSHARP_TEST}"
                     COMMAND "${RAPIDLINK_CSC}" /nologo /utf8output /platform:${_RUNTIME_CSHARP_PLATFORM}
-                        "/out:${_RUNTIME_CSHARP_TEST_NATIVE}" "${_RUNTIME_CSHARP_LOADER_NATIVE}" "${_RUNTIME_CSHARP_SOURCE_NATIVE}"
-                    DEPENDS csharp/RuntimeSdk.cs tests/runtime-sdk-csharp-test.cs VERBATIM)
+                        "/out:${_RUNTIME_CSHARP_TEST_NATIVE}" "${RAPIDLINK_ROOT}/common/dispatch/RuntimeEndpoint.cs" "${_RUNTIME_CSHARP_LOADER_NATIVE}" "${_RUNTIME_CSHARP_SOURCE_NATIVE}"
+                    DEPENDS "${RAPIDLINK_ROOT}/common/dispatch/RuntimeEndpoint.cs" csharp/RuntimeSdk.cs tests/runtime-sdk-csharp-test.cs VERBATIM)
                 add_custom_target(runtime-sdk-csharp ALL DEPENDS "${_RUNTIME_CSHARP_TEST}")
                 add_test(NAME runtime.csharp COMMAND "${_RUNTIME_CSHARP_TEST}" "$<TARGET_FILE:runtime>")
                 set_tests_properties(runtime.csharp PROPERTIES TIMEOUT 30)

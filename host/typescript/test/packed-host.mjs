@@ -1,9 +1,10 @@
 /** 在项目之外安装实际 npm 压缩包，检查导出、类型和原生调用。 */
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { testTarball } from "../../../scripts/check-package.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "rapidlink-host-pack-"));
 const npm = process.env.npm_execpath;
@@ -13,10 +14,9 @@ function run(args, cwd = dir) {
 }
 
 try {
-    run([npm, "pack", "--pack-destination", dir], process.cwd());
-    const tarball = readdirSync(dir).find((name) => name.endsWith(".tgz"));
+    const tarball = testTarball(dir, "host");
     writeFileSync(join(dir, "package.json"), '{"private":true,"type":"module"}');
-    run([npm, "install", "--offline", "--no-audit", "--no-fund", "--ignore-scripts", join(dir, tarball)]);
+    run([npm, "install", "--offline", "--no-audit", "--no-fund", "--ignore-scripts", tarball]);
     writeFileSync(join(dir, "main.mts"), `
         import { RuntimeHost, runtimeHost, RuntimeEnvelopeCtrl, RuntimeStreamType } from "@rapidlink/host";
         import { buildWasmHostWorkerScript } from "@rapidlink/host/wasm";

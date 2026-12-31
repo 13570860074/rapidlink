@@ -5,10 +5,13 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
-import { hostUrl } from "./support.mjs";
+import { pathToFileURL } from "node:url";
+import { hostUrl as localHostUrl } from "./support.mjs";
+import { testTarball } from "../../../scripts/check-package.mjs";
 
 const tsc = createRequire(import.meta.url).resolve("typescript/bin/tsc");
 const npm = process.env.npm_execpath;
+let hostUrl = localHostUrl;
 const pack = process.argv.includes("--pack");
 const strict = pack || process.argv.includes("--strict");
 
@@ -55,10 +58,15 @@ function suite(cwd, extraTypeTests = []) {
 async function testPackage() {
     const dir = mkdtempSync(join(tmpdir(), "rapidlink-client-pack-"));
     try {
-        run(process.cwd(), npm, "pack", "--pack-destination", dir);
-        const tarballs = readdirSync(dir).filter(name => name.endsWith(".tgz")).map(name => join(dir, name));
+        const tarball = testTarball(dir, "client");
         writeFileSync(join(dir, "package.json"), '{"private":true,"type":"module"}');
-        run(dir, npm, "install", "--prefer-offline", "--ignore-scripts", "--no-audit", "--no-fund", ...tarballs);
+        const packages = [tarball];
+        if (process.env.RAPIDLINK_TEST_PACKAGES) {
+            // 最终包必须与随批次交付的 Host 和 Envelope 互通。
+            packages.push(testTarball(dir, "host"), testTarball(dir, "envelope"));
+            hostUrl = pathToFileURL(join(dir, "node_modules", "@rapidlink", "host", "dist", "index.js"));
+        }
+        run(dir, npm, "install", "--prefer-offline", "--ignore-scripts", "--no-audit", "--no-fund", ...packages);
         const installed = join(dir, "node_modules", "@rapidlink", "client");
         assert.deepEqual(readFileSync(join(installed, "dist", "LICENSE")), readFileSync("../../LICENSE"));
         await build({

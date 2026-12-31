@@ -14,13 +14,11 @@ namespace rapidlink
                 return false;
             }
 #ifdef _WIN32
-            auto isExistingDirectory = [](const std::wstring &path) -> bool
-            {
+            auto isExistingDirectory = [](const std::wstring &path) -> bool {
                 const DWORD attrs = ::GetFileAttributesW(path.c_str());
                 return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0U;
             };
-            auto equalsIgnoreCase = [](const std::wstring &path, size_t offset, const wchar_t *token) -> bool
-            {
+            auto equalsIgnoreCase = [](const std::wstring &path, size_t offset, const wchar_t *token) -> bool {
                 for (size_t i = 0U; token[i] != L'\0'; ++i)
                 {
                     if (offset + i >= path.size())
@@ -161,7 +159,7 @@ namespace rapidlink
     /** 注册文件的句柄和存活锁由宿主持有。调用方用同一把锁串行发布内存中的宿主信息。 */
     class HostRegistryWriter
     {
-    public:
+      public:
         HostRegistryWriter() = default;
         ~HostRegistryWriter() { this->close(); }
         HostRegistryWriter(const HostRegistryWriter &) = delete;
@@ -177,7 +175,8 @@ namespace rapidlink
             {
                 this->close();
                 const std::string dir = resolveHostsDirectory();
-                const std::string name = std::to_string(record.processId) + "-" + std::to_string(record.hostPort) + ".json";
+                const std::string name =
+                    std::to_string(record.processId) + "-" + std::to_string(record.hostPort) + ".json";
 #ifdef _WIN32
                 const std::string path = dir + "\\" + name;
 #else
@@ -193,7 +192,7 @@ namespace rapidlink
             return this->writeContentLocked(detail::serializeHostRecordJson(record) + "\n");
         }
 
-    private:
+      private:
         /** 临时目录被清理后，旧句柄仍可写入，但已不对应当前路径。 */
         bool ownsFile() const
         {
@@ -208,8 +207,8 @@ namespace rapidlink
 #else
             struct stat held = {}, current = {};
             return this->m_fd >= 0 && ::fstat(this->m_fd, &held) == 0 &&
-                   ::stat(this->m_filePath.c_str(), &current) == 0 &&
-                   held.st_dev == current.st_dev && held.st_ino == current.st_ino;
+                   ::stat(this->m_filePath.c_str(), &current) == 0 && held.st_dev == current.st_dev &&
+                   held.st_ino == current.st_ino;
 #endif
         }
 
@@ -221,14 +220,9 @@ namespace rapidlink
             }
 #ifdef _WIN32
             const std::wstring wpath = detail::utf8ToWide(filePath);
-            HANDLE h = ::CreateFileW(
-                wpath.c_str(),
-                GENERIC_READ | GENERIC_WRITE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                NULL,
-                OPEN_ALWAYS,
-                FILE_ATTRIBUTE_NORMAL,
-                NULL);
+            HANDLE h = ::CreateFileW(wpath.c_str(), GENERIC_READ | GENERIC_WRITE,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS,
+                                     FILE_ATTRIBUTE_NORMAL, NULL);
             if (h == INVALID_HANDLE_VALUE)
             {
                 return false;
@@ -273,9 +267,10 @@ namespace rapidlink
                 return false;
             }
             DWORD written = 0;
-            const BOOL ok = ::SetFilePointer(h, 0, NULL, FILE_BEGIN) != INVALID_SET_FILE_POINTER &&
-                            ::WriteFile(h, jsonContent.data(), static_cast<DWORD>(jsonContent.size()), &written, NULL) &&
-                            written == static_cast<DWORD>(jsonContent.size()) && ::SetEndOfFile(h);
+            const BOOL ok =
+                ::SetFilePointer(h, 0, NULL, FILE_BEGIN) != INVALID_SET_FILE_POINTER &&
+                ::WriteFile(h, jsonContent.data(), static_cast<DWORD>(jsonContent.size()), &written, NULL) &&
+                written == static_cast<DWORD>(jsonContent.size()) && ::SetEndOfFile(h);
             ::UnlockFileEx(h, 0, 1, 0, &ovWrite);
             return ok != FALSE;
 #else
@@ -292,7 +287,7 @@ namespace rapidlink
 #endif
         }
 
-    public:
+      public:
         void close()
         {
 #ifdef _WIN32
@@ -326,7 +321,7 @@ namespace rapidlink
             this->m_activePort = 0;
         }
 
-    private:
+      private:
         int32_t m_activePort = 0;
         std::string m_filePath;
 #ifdef _WIN32

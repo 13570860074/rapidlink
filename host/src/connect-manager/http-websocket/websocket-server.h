@@ -32,7 +32,7 @@ namespace rapidlink
      */
     class FWebSocketServer
     {
-    public:
+      public:
         /** 开始接收连接时报告实际绑定的端口。 */
         using ListeningHandler = std::function<void(uint32_t port)>;
         /** 连接建立和断开时使用同一个客户端 ID。 */
@@ -83,7 +83,7 @@ namespace rapidlink
         /** 注册轮询路径以外的 HTTP 请求处理回调。 */
         void onHttpMsg(HttpMsgHandler handler) { this->m_onHttpMsg = std::move(handler); }
 
-    private:
+      private:
         /** 本进程内所有服务端实例共用的连接 ID 计数器。 */
         static std::atomic<uint32_t> s_nextClientId;
         /** 分配连接 ID，计数器回绕时跳过表示无效连接的 0。 */
@@ -104,9 +104,10 @@ namespace rapidlink
         /** 按客户端 ID 查找连接，未登记时返回空句柄。 */
         websocketpp::connection_hdl findHandle(uint32_t clientId) const;
         /** 将状态码、响应头和正文写入底层连接，供即时响应和延迟响应共用。 */
-        void applyHttpResponse(const websocketpp::server<websocketpp::config::asio>::connection_ptr &con, const FHttpResponse &resp);
+        void applyHttpResponse(const websocketpp::server<websocketpp::config::asio>::connection_ptr &con,
+                               const FHttpResponse &resp);
 
-    private:
+      private:
         /** 绑定成功后更新为系统返回的实际端口。 */
         std::atomic<uint32_t> m_port;
         /** 保护 WebSocket 会话表，轮询会话由 m_httpWheel 独立加锁。 */

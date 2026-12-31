@@ -6,3 +6,6 @@ ColumnLimit: 120
 SortIncludes: Never
 PointerAlignment: Right
 AllowShortFunctionsOnASingleLine: Inline
+NamespaceIndentation: All
+IndentExternBlock: NoIndent
+BreakTemplateDeclarations: Yes

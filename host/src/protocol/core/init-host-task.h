@@ -15,16 +15,13 @@ namespace rapidlink
      */
     class FInitHostTask : public FTask
     {
-    public:
+      public:
         static const uint32_t kFlag = control::kInitHost;
 
         HostRecord host;
         uint32_t clientId = 0U;
 
-        uint32_t flag() const override
-        {
-            return kFlag;
-        }
+        uint32_t flag() const override { return kFlag; }
 
         void write(rapidjson::Writer<rapidjson::StringBuffer> &writer) const override
         {

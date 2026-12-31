@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 
 import {
     EEnvelopeProtoVersion,
@@ -282,4 +283,51 @@ test("id and seq getters never return rounded 64-bit values", () => {
             assert.equal(readEnvelopePayload(frame), null);
         }
     }
+});
+
+test("shared v1 wire vectors decode and encode byte for byte", () => {
+    const rows = readFileSync(new URL("../../tests/fixtures/v1.txt", import.meta.url), "utf8");
+    for (const row of rows.split(/\r?\n/)) {
+        if (!row || row.startsWith("#")) continue;
+        const parts = row.split(/\s+/);
+        const wire = Uint8Array.from(Buffer.from(parts.pop(), "hex"));
+        const [name, type, ctrl, id, seq, cause, reserved, flag, payload] = parts;
+        // 其余语言可无损读取 uint64，TypeScript 的 id 和 seq 只接受安全整数。
+        if (name.startsWith("!") || name.startsWith("wide-")) {
+            assert.equal(decodeEnvelope(wire), null, name);
+            assert.equal(readEnvelopePayload(wire), null, name);
+            continue;
+        }
+        const expected = {
+            version: 1, type: Number(type), ctrl: Number(ctrl), id: Number(id), seq: Number(seq),
+            causalityId: BigInt(cause), reserved: BigInt(reserved), flag: Number(flag),
+            payload: Uint8Array.from(Buffer.from(payload === "-" ? "" : payload, "hex")),
+        };
+        assert.deepEqual(decodeEnvelope(wire), expected, name);
+        assert.deepEqual(encodeEnvelope(expected), wire, name);
+        const target = new Uint8Array(wire.length);
+        assert.equal(encodeEnvelope(expected, target), target, name);
+        assert.deepEqual(target, wire, name);
+    }
+});
+
+test("encodeEnvelope grows only when needed and supports overlapping views", () => {
+    const data = Uint8Array.from({ length: 150 }, (_, i) => i);
+    const target = data.subarray(2);
+    const input = { type: EnvelopeType.Request, id: 1, flag: 42, payload: target.subarray(0, 96) };
+    const original = data.slice();
+    const expected = encodeEnvelope(input);
+    const grown = encodeEnvelope(input, target.subarray(0, 143));
+    assert.deepEqual(grown, expected);
+    assert.notEqual(grown.buffer, data.buffer);
+    assert.equal(encodeEnvelope({ ...input, version: 0 }, target), null);
+    assert.deepEqual(data, original);
+
+    const frame = encodeEnvelope(input, target);
+    assert.equal(frame.buffer, data.buffer);
+    assert.equal(frame.byteOffset, target.byteOffset);
+    assert.deepEqual(frame, expected);
+    assert.deepEqual(decodeEnvelope(frame).payload, original.subarray(2, 98));
+    assert.deepEqual(data.subarray(0, 2), original.subarray(0, 2));
+    assert.deepEqual(target.subarray(144), original.subarray(146));
 });

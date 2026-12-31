@@ -17,7 +17,7 @@ namespace rapidlink
      */
     class FTask
     {
-    public:
+      public:
         virtual ~FTask() = default;
 
         /** 返回当前任务绑定的控制帧 flag */
@@ -31,10 +31,7 @@ namespace rapidlink
         }
 
         /** 向 JSON Writer 写入字段 */
-        virtual void write(rapidjson::Writer<rapidjson::StringBuffer> &writer) const
-        {
-            (void)writer;
-        }
+        virtual void write(rapidjson::Writer<rapidjson::StringBuffer> &writer) const { (void)writer; }
 
         /** 控制请求统一使用 JSON 对象，无参数时发送 {}。 */
         bool parse(const uint8_t *data, uint32_t len)
@@ -68,14 +65,11 @@ namespace rapidlink
     /** 宿主侧内部控制任务回复基类 */
     class FReply : public FTask
     {
-    public:
+      public:
         FReply() = default;
         ~FReply() override = default;
 
-        uint32_t flag() const override
-        {
-            return 0U;
-        }
+        uint32_t flag() const override { return 0U; }
     };
 
 } // namespace rapidlink

@@ -12,7 +12,7 @@ namespace rapidlink
     /** 宿主与客户端共用的 metadata 字段编解码，大小限制按解码后的字节数计算。 */
     class FMetadataJson
     {
-    public:
+      public:
         static bool read(const rapidjson::Value::ConstObject &obj, std::vector<uint8_t> &out)
         {
             out.clear();
@@ -60,7 +60,8 @@ namespace rapidlink
             writer.Key("metadata");
             if (text)
             {
-                writer.String(reinterpret_cast<const char *>(metadata.data()), static_cast<rapidjson::SizeType>(metadata.size()));
+                writer.String(reinterpret_cast<const char *>(metadata.data()),
+                              static_cast<rapidjson::SizeType>(metadata.size()));
             }
             else
             {

@@ -38,7 +38,10 @@ namespace
         int current = 0;
         rapidlink::FMacThreadDispatch next;
         check(next.start([&]() { ++current; }), "restart main loop");
-        std::thread worker([&]() { next.wakeup(); next.wakeup(); });
+        std::thread worker([&]() {
+            next.wakeup();
+            next.wakeup();
+        });
         worker.join();
         CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
         check(stale == 0 && current == 1, "cancel and coalesce pending wakeups");
@@ -71,7 +74,10 @@ namespace
         int current = 0;
         rapidlink::FWinThreadDispatch next;
         check(next.start([&]() { ++current; }), "restart win dispatch");
-        std::thread worker([&]() { next.wakeup(); next.wakeup(); });
+        std::thread worker([&]() {
+            next.wakeup();
+            next.wakeup();
+        });
         worker.join();
         const auto coalesceDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
         while (current == 0 && std::chrono::steady_clock::now() < coalesceDeadline)
@@ -112,7 +118,10 @@ namespace
         }
         check(hitQuota, "saturate thread posted message queue");
 
-        std::thread quotaWorker([&]() { next.wakeup(); next.wakeup(); });
+        std::thread quotaWorker([&]() {
+            next.wakeup();
+            next.wakeup();
+        });
         quotaWorker.join();
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
 
@@ -228,11 +237,13 @@ namespace
         SharedMemoryTransport firstClient;
         std::vector<uint64_t> firstIds;
         check(firstHost.listen(1U) && firstClient.open(firstHost.mappingName()), "open first shm");
-        firstHost.setRecvCallback([](void *ctx, const uint8_t *data, uint32_t size) {
-            envelope_t msg = {};
-            check(envelope_decode(data, size, &msg), "decode first shm");
-            static_cast<std::vector<uint64_t> *>(ctx)->push_back(msg.id);
-        }, &firstIds);
+        firstHost.setRecvCallback(
+            [](void *ctx, const uint8_t *data, uint32_t size) {
+                envelope_t msg = {};
+                check(envelope_decode(data, size, &msg), "decode first shm");
+                static_cast<std::vector<uint64_t> *>(ctx)->push_back(msg.id);
+            },
+            &firstIds);
 
         // 在后缀 .1 的请求事件名上预置一个已置位的手动复位事件，验证服务端能整体轮换到 .2。
         const std::string collidedEventName = firstHost.mappingName() + ".1.r";
@@ -245,11 +256,13 @@ namespace
         check(secondHost.listen(1U), "second shm listen with collision rotation");
         check(secondHost.mappingName() == firstHost.mappingName() + ".2", "rotate past mapping and event collisions");
         check(secondClient.open(secondHost.mappingName()), "open second shm");
-        secondHost.setRecvCallback([](void *ctx, const uint8_t *data, uint32_t size) {
-            envelope_t msg = {};
-            check(envelope_decode(data, size, &msg), "decode second shm");
-            static_cast<std::vector<uint64_t> *>(ctx)->push_back(msg.id);
-        }, &secondIds);
+        secondHost.setRecvCallback(
+            [](void *ctx, const uint8_t *data, uint32_t size) {
+                envelope_t msg = {};
+                check(envelope_decode(data, size, &msg), "decode second shm");
+                static_cast<std::vector<uint64_t> *>(ctx)->push_back(msg.id);
+            },
+            &secondIds);
 
         const auto p1 = packet(11U);
         const auto p2 = packet(22U);
@@ -293,7 +306,7 @@ namespace
         check(channel.client.pollOne(data) == SharedMemoryTransport::PollResult::Empty && !channel.client.isOpen(),
               "client must stop on unknown version");
     }
-}
+} // namespace
 
 int main()
 {

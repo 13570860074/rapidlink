@@ -12,7 +12,7 @@ namespace rapidlink
     /** 脚本控制面管理器：按控制帧 flag 路由并处理客户端发来的内部协议控制请求 */
     class FScriptManager
     {
-    public:
+      public:
         FScriptManager() = default;
         ~FScriptManager() = default;
 
@@ -24,7 +24,7 @@ namespace rapidlink
         /** 处理脚本发来的内部控制请求；命中 core 控制任务并消费时返回 true */
         bool onRequest(uint32_t clientId, const envelope_t *envelope);
 
-    private:
+      private:
         bool parseRequest(uint32_t clientId, const envelope_t &request, FTask &task);
         void handleQueryHostInfo(uint32_t clientId, const envelope_t &envelope);
         void handleCreateFastChannel(uint32_t clientId, const envelope_t &envelope);

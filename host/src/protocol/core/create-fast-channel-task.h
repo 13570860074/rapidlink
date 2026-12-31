@@ -8,15 +8,12 @@ namespace rapidlink
 {
     class FCreateFastChannelTask : public FTask
     {
-    public:
+      public:
         static const uint32_t kFlag = control::kCreateFastChannel;
 
-        uint32_t flag() const override
-        {
-            return kFlag;
-        }
+        uint32_t flag() const override { return kFlag; }
     };
 
-}
+} // namespace rapidlink
 
 #endif

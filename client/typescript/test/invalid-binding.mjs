@@ -1,4 +1,4 @@
-/** 在独立进程模拟旧扩展，验证损坏或版本不一致时不会静默降级。 */
+/** 在独立进程模拟不兼容的扩展，验证损坏或版本不一致时不会静默降级。 */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { readdirSync } from "node:fs";

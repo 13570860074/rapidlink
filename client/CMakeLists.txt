@@ -1,6 +1,13 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(RapidLinkNodeNative LANGUAGES CXX)
+project(RapidLinkClient LANGUAGES C CXX)
+
+if(PROJECT_IS_TOP_LEVEL)
+  include(CTest)
+endif()
+
+option(RAPIDLINK_BUILD_CLIENT "Build independent Client C ABI" ON)
+option(RAPIDLINK_BUILD_CLIENT_NODE "Build the Node.js addon" OFF)
 
 set(RAPIDLINK_NODE_NATIVE_VERSION "v1.0.0")
 
@@ -74,8 +81,116 @@ if(NOT TARGET RapidLink::EnvelopeStatic)
 endif()
 
 # -----------------------------------------------------------------------------
-# Node 头文件
+# Native Client
 # -----------------------------------------------------------------------------
+
+set(CLIENT_TRANSPORT
+  "${NODE_NATIVE_SOURCE}/application/application.cpp"
+  "${NODE_NATIVE_SOURCE}/host-manager/host-manager.cpp"
+  "${NODE_NATIVE_SOURCE}/connect-manager/connect-manager.cpp"
+  "${NODE_NATIVE_SOURCE}/connect-manager/host-connect/host-connect-service.cpp"
+  "${NODE_NATIVE_SOURCE}/connect-manager/host-fast-channel/host-fast-channel.cpp"
+  "${NODE_NATIVE_SOURCE}/connect-manager/http-websocket/websocket-client.cpp"
+  "${NODE_NATIVE_SOURCE}/connect-manager/shared-memory/shared-memory-client.cpp"
+  "${NODE_NATIVE_SOURCE}/connect-manager/shared-memory/shared-memory-transport.cpp"
+  "${NODE_NATIVE_SOURCE}/connect-manager/shared-memory/posix-shared-memory-client.cpp"
+  "${NODE_NATIVE_SOURCE}/connect-manager/shared-memory/windows-shared-memory-client.cpp"
+)
+
+function(configure_client target)
+  target_link_libraries(${target} PRIVATE RapidLink::EnvelopeStatic RapidLink::Common)
+  set_target_properties(${target} PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES PREFIX "")
+  target_include_directories(${target} PRIVATE
+    "${NODE_NATIVE_SOURCE}"
+    "${NODE_NATIVE_SOURCE}/application"
+    "${NODE_NATIVE_SOURCE}/host-manager"
+    "${NODE_NATIVE_SOURCE}/event-manager"
+    "${NODE_NATIVE_SOURCE}/system-manager"
+    "${NODE_NATIVE_SOURCE}/connect-manager"
+    "${RAPID_RUNTIME_ENVELOPE_DIR}/include"
+  )
+  target_include_directories(${target} SYSTEM PRIVATE
+    "${RAPID_RUNTIME_3RDPARTY_DIR}"
+    "${RAPID_RUNTIME_3RDPARTY_DIR}/utils"
+    "${RAPID_RUNTIME_3RDPARTY_DIR}/nanotime"
+    "${RAPID_RUNTIME_3RDPARTY_DIR}/websocketpp"
+    "${RAPID_RUNTIME_3RDPARTY_DIR}/asio/asio/include"
+  )
+  target_compile_definitions(${target} PRIVATE
+    NOMINMAX
+    ASIO_STANDALONE
+    ASIO_DISABLE_VISIBILITY
+    _WEBSOCKETPP_CPP11_THREAD_
+    _WEBSOCKETPP_CPP11_FUNCTIONAL_
+    _WEBSOCKETPP_CPP11_SYSTEM_ERROR_
+    _WEBSOCKETPP_CPP11_RANDOM_DEVICE_
+    _WEBSOCKETPP_CPP11_MEMORY_
+    _WEBSOCKETPP_CPP11_CHRONO_
+    _WEBSOCKETPP_CPP11_TYPE_TRAITS_
+    _WEBSOCKETPP_CPP11_ALIGNED_STORAGE_
+  )
+  if(WIN32)
+    # 与 Host 保持一致，避免 Asio 线程支持取决于 Windows 头文件的包含顺序。
+    target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN ASIO_HAS_THREADS=1)
+  endif()
+
+  if(MSVC)
+    target_compile_options(${target} PRIVATE /utf-8 /EHsc /W4 /wd4267)
+  elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(${target} PRIVATE -Wall -Wextra -finput-charset=UTF-8)
+  endif()
+
+endfunction()
+
+if(RAPIDLINK_BUILD_CLIENT)
+  add_library(rapidlink_client SHARED
+    ${CLIENT_TRANSPORT}
+    src/runtime-api/client-api.cpp
+    src/runtime-api/client-dispatch.cpp
+  )
+  add_library(RapidLink::Client ALIAS rapidlink_client)
+  configure_client(rapidlink_client)
+  target_link_libraries(rapidlink_client PRIVATE RapidLink::Tasks)
+  target_include_directories(rapidlink_client PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  target_compile_definitions(rapidlink_client PRIVATE RL_CLIENT_BUILD)
+  set_target_properties(rapidlink_client PROPERTIES OUTPUT_NAME "client_${NODE_NATIVE_PLATFORM}_${NODE_NATIVE_ARCH}_${RAPIDLINK_NODE_NATIVE_VERSION}")
+  if(WIN32)
+    target_link_libraries(rapidlink_client PRIVATE ws2_32 mswsock bcrypt advapi32)
+  else()
+    find_package(Threads REQUIRED)
+    target_link_libraries(rapidlink_client PRIVATE Threads::Threads)
+    if(NOT APPLE)
+      target_link_libraries(rapidlink_client PRIVATE rt)
+    endif()
+  endif()
+  install(TARGETS rapidlink_client RUNTIME DESTINATION bin LIBRARY DESTINATION lib ARCHIVE DESTINATION lib)
+  install(FILES include/client-sdk.h include/client-sdk.hpp ${RAPIDLINK_ROOT}/common/protocol/runtime-types.h ${RAPIDLINK_ROOT}/common/protocol/runtime-adapter.hpp DESTINATION include)
+  install(DIRECTORY loader/ DESTINATION loader)
+  include("${RAPIDLINK_ROOT}/common/install-readme.cmake")
+  rapidlink_install_readme(README-client.md)
+  install(FILES typescript/README.md DESTINATION . RENAME README-client-typescript.md)
+  install(FILES "${RAPIDLINK_ROOT}/LICENSE" "${RAPIDLINK_ROOT}/THIRD-PARTY-NOTICES.txt" DESTINATION .)
+  install(FILES ${RAPIDLINK_ROOT}/common/dispatch/_rapidlink_runtime.py python/rapidlink_client.py DESTINATION python)
+  install(FILES ${RAPIDLINK_ROOT}/common/dispatch/RuntimeEndpoint.cs csharp/RapidLinkClient.cs DESTINATION csharp)
+endif()
+
+if(BUILD_TESTING AND TARGET rapidlink_client)
+  add_library(rapidlink-client-headers OBJECT tests/headers.c tests/headers.cpp)
+  set_target_properties(rapidlink-client-headers PROPERTIES C_STANDARD 99 C_EXTENSIONS OFF)
+  add_executable(rapidlink-client-loader-test tests/loader-test.cpp)
+  target_link_libraries(rapidlink-client-loader-test PRIVATE ${CMAKE_DL_LIBS})
+  foreach(target IN ITEMS rapidlink-client-headers rapidlink-client-loader-test)
+    set_target_properties(${target} PROPERTIES CXX_STANDARD 98 CXX_EXTENSIONS OFF CXX_STANDARD_REQUIRED ON)
+    if(MSVC)
+      target_compile_options(${target} PRIVATE /utf-8)
+    endif()
+  endforeach()
+  add_test(NAME rapidlink.client-loader COMMAND rapidlink-client-loader-test "$<TARGET_FILE:rapidlink_client>")
+endif()
+
+if(NOT RAPIDLINK_BUILD_CLIENT_NODE)
+  return()
+endif()
 
 if(NOT DEFINED NODE_HEADER_ROOT OR "${NODE_HEADER_ROOT}" STREQUAL "")
   if(NOT DEFINED NODE_RUNTIME_VERSION)
@@ -140,71 +255,18 @@ message(STATUS "NODE_UV_INCLUDE_DIR=${NODE_UV_INCLUDE_DIR}")
 # -----------------------------------------------------------------------------
 
 set(NODE_NATIVE_SOURCES
+  ${CLIENT_TRANSPORT}
+  src/node-binding/uv-dispatch.cpp
   "${NODE_NATIVE_SOURCE}/node-binding/addon.cpp"
-  "${NODE_NATIVE_SOURCE}/application/application.cpp"
   "${NODE_NATIVE_SOURCE}/node-binding/connection-binding.cpp"
   "${NODE_NATIVE_SOURCE}/node-binding/connection-callbacks.cpp"
   "${NODE_NATIVE_SOURCE}/node-binding/connection-send.cpp"
-  "${NODE_NATIVE_SOURCE}/host-manager/host-manager.cpp"
-  "${NODE_NATIVE_SOURCE}/system-manager/system-manager.cpp"
-  "${NODE_NATIVE_SOURCE}/system-manager/thread-dispatch-service.cpp"
   "${NODE_NATIVE_SOURCE}/task-manager/task-manager.cpp"
-  "${NODE_NATIVE_SOURCE}/connect-manager/connect-manager.cpp"
-  "${NODE_NATIVE_SOURCE}/connect-manager/host-connect/host-connect-service.cpp"
-  "${NODE_NATIVE_SOURCE}/connect-manager/host-fast-channel/host-fast-channel.cpp"
-  "${NODE_NATIVE_SOURCE}/connect-manager/http-websocket/websocket-client.cpp"
-  "${NODE_NATIVE_SOURCE}/connect-manager/shared-memory/shared-memory-client.cpp"
-  "${NODE_NATIVE_SOURCE}/connect-manager/shared-memory/shared-memory-transport.cpp"
-  "${NODE_NATIVE_SOURCE}/connect-manager/shared-memory/posix-shared-memory-client.cpp"
-  "${NODE_NATIVE_SOURCE}/connect-manager/shared-memory/windows-shared-memory-client.cpp"
 )
-
 add_library(node_native MODULE ${NODE_NATIVE_SOURCES})
-target_link_libraries(node_native PRIVATE RapidLink::EnvelopeStatic RapidLink::Common)
-
-target_include_directories(node_native PRIVATE
-  "${NODE_NATIVE_SOURCE}"
-  "${NODE_NATIVE_SOURCE}/application"
-  "${NODE_NATIVE_SOURCE}/node-binding"
-  "${NODE_NATIVE_SOURCE}/host-manager"
-  "${NODE_NATIVE_SOURCE}/event-manager"
-  "${NODE_NATIVE_SOURCE}/system-manager"
-  "${NODE_NATIVE_SOURCE}/connect-manager"
-  "${RAPID_RUNTIME_ENVELOPE_DIR}/include"
-)
-target_include_directories(node_native SYSTEM PRIVATE
-  "${NODE_HEADER_ROOT}/include/node"
-  "${NODE_UV_INCLUDE_DIR}"
-  "${RAPID_RUNTIME_3RDPARTY_DIR}"
-  "${RAPID_RUNTIME_3RDPARTY_DIR}/utils"
-  "${RAPID_RUNTIME_3RDPARTY_DIR}/nanotime"
-  "${RAPID_RUNTIME_3RDPARTY_DIR}/websocketpp"
-  "${RAPID_RUNTIME_3RDPARTY_DIR}/asio/asio/include"
-)
-target_compile_definitions(node_native PRIVATE
-  NAPI_VERSION=8
-  NOMINMAX
-  ASIO_STANDALONE
-  ASIO_DISABLE_VISIBILITY
-  _WEBSOCKETPP_CPP11_THREAD_
-  _WEBSOCKETPP_CPP11_FUNCTIONAL_
-  _WEBSOCKETPP_CPP11_SYSTEM_ERROR_
-  _WEBSOCKETPP_CPP11_RANDOM_DEVICE_
-  _WEBSOCKETPP_CPP11_MEMORY_
-  _WEBSOCKETPP_CPP11_CHRONO_
-  _WEBSOCKETPP_CPP11_TYPE_TRAITS_
-  _WEBSOCKETPP_CPP11_ALIGNED_STORAGE_
-)
-if(WIN32)
-  # 与 Host 保持一致，避免 Asio 线程支持取决于 Windows 头文件的包含顺序。
-  target_compile_definitions(node_native PRIVATE WIN32_LEAN_AND_MEAN ASIO_HAS_THREADS=1)
-endif()
-
-if(MSVC)
-  target_compile_options(node_native PRIVATE /utf-8 /EHsc /W4 /wd4267)
-elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  target_compile_options(node_native PRIVATE -Wall -Wextra -finput-charset=UTF-8)
-endif()
+configure_client(node_native)
+target_compile_definitions(node_native PRIVATE NAPI_VERSION=8 RAPIDLINK_CLIENT_NODE)
+target_include_directories(node_native SYSTEM PRIVATE "${NODE_HEADER_ROOT}/include/node" "${NODE_UV_INCLUDE_DIR}")
 
 set_target_properties(node_native PROPERTIES
   CXX_VISIBILITY_PRESET hidden

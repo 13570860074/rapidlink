@@ -56,7 +56,7 @@ function run(command, ...args) {
 const dir = `build/rapidlink/${target}${crossLinux ? "-zig" : ""}`;
 run("cmake", "-S", ".", "-B", dir, ...options,
     `-DCMAKE_BUILD_TYPE=${config}`, `-DBUILD_TESTING=${values.test ? "ON" : "OFF"}`,
-    "-DRAPIDLINK_BUILD_HOST=ON", "-DRAPIDLINK_BUILD_HOST_NODE=ON", "-DRAPIDLINK_BUILD_CLIENT_NODE=ON");
+    "-DRAPIDLINK_BUILD_HOST=ON", "-DRAPIDLINK_BUILD_HOST_NODE=ON", "-DRAPIDLINK_BUILD_CLIENT=ON", "-DRAPIDLINK_BUILD_CLIENT_NODE=ON");
 // 限制默认并发，避免 Makefiles 在不带数量的 --parallel 下同时编译全部源文件。
 const targets = values.addon ? ["--target", addons[values.addon]] : [];
 run("cmake", "--build", dir, "--config", config, ...targets, "--parallel", process.env.CMAKE_BUILD_PARALLEL_LEVEL || "4");

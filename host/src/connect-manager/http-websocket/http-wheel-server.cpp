@@ -143,10 +143,7 @@ namespace rapidlink
 
     const char *FHttpWheelServer::kWheelPath = "/.rapidlink/v1/wheel";
 
-    FHttpWheelServer::FHttpWheelServer()
-        : m_nextDeferToken(0ULL)
-    {
-    }
+    FHttpWheelServer::FHttpWheelServer() : m_nextDeferToken(0ULL) {}
 
     FHttpWheelServer::~FHttpWheelServer()
     {
@@ -260,13 +257,9 @@ namespace rapidlink
     }
 
     /** 将同步 HTTP 请求关联到已有 WebSocket 会话，处理上行批次和下行长轮询。 */
-    bool FHttpWheelServer::handleHttp(
-        const FHttpRequest &req,
-        FHttpResponse &resp,
-        DeferredReplyFn deferFn,
-        uint64_t &outDeferToken,
-        uint32_t &outClientId,
-        const BinaryMessageHandler &onRecvMsg)
+    bool FHttpWheelServer::handleHttp(const FHttpRequest &req, FHttpResponse &resp, DeferredReplyFn deferFn,
+                                      uint64_t &outDeferToken, uint32_t &outClientId,
+                                      const BinaryMessageHandler &onRecvMsg)
     {
         outDeferToken = 0ULL;
         outClientId = 0U;
@@ -324,10 +317,8 @@ namespace rapidlink
             for (size_t i = 0U; i < inboundFrames.size(); ++i)
             {
                 const FInboundSlice &frame = inboundFrames[i];
-                if ((frame.ctrl & ENVELOPE_CTRL_EXPECT_REPLY) != 0U &&
-                    frame.id != 0ULL &&
-                    (frame.type == ENVELOPE_MESSAGE_REQUEST ||
-                     frame.type == ENVELOPE_MESSAGE_STREAM ||
+                if ((frame.ctrl & ENVELOPE_CTRL_EXPECT_REPLY) != 0U && frame.id != 0ULL &&
+                    (frame.type == ENVELOPE_MESSAGE_REQUEST || frame.type == ENVELOPE_MESSAGE_STREAM ||
                      frame.type == ENVELOPE_MESSAGE_EVENT))
                 {
                     session.addWait(frame.id, frame.seq);
@@ -420,9 +411,7 @@ namespace rapidlink
             std::lock_guard<std::mutex> lock(this->m_mutex);
             auto it = this->m_sessions.find(clientId);
             /** 旧定时器可能在下一轮开始后才触发，只允许它结束原先挂起的请求。 */
-            if (it == this->m_sessions.end() ||
-                it->second.deferToken != deferToken ||
-                !it->second.deferredReply)
+            if (it == this->m_sessions.end() || it->second.deferToken != deferToken || !it->second.deferredReply)
             {
                 return;
             }

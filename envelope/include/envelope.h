@@ -115,58 +115,61 @@ extern "C"
 {
 #endif
 
-    /** 当前 Envelope 协议版本 */
-    ENVELOPE_EXPORT uint32_t ENVELOPE_CALL envelope_proto_version(void);
+/** 当前 Envelope 协议版本 */
+ENVELOPE_EXPORT uint32_t ENVELOPE_CALL envelope_proto_version(void);
 
-    /** 获取头部长度（输入 0 返回当前协议版本的头部长度）*/
-    ENVELOPE_EXPORT uint32_t ENVELOPE_CALL envelope_header_size(const uint32_t version);
+/** 获取头部长度（输入 0 返回当前协议版本的头部长度）*/
+ENVELOPE_EXPORT uint32_t ENVELOPE_CALL envelope_header_size(const uint32_t version);
 
-    /** 读取包头版本 */
-    ENVELOPE_EXPORT uint32_t ENVELOPE_CALL envelope_payload_version(const uint8_t *data, uint32_t len);
+/** 读取包头版本 */
+ENVELOPE_EXPORT uint32_t ENVELOPE_CALL envelope_payload_version(const uint8_t *data, uint32_t len);
 
-    /** 读取包头消息类型 */
-    ENVELOPE_EXPORT uint16_t ENVELOPE_CALL envelope_payload_type(const uint8_t *data, uint32_t len);
+/** 读取包头消息类型 */
+ENVELOPE_EXPORT uint16_t ENVELOPE_CALL envelope_payload_type(const uint8_t *data, uint32_t len);
 
-    /** 读取包头控制位图 */
-    ENVELOPE_EXPORT uint16_t ENVELOPE_CALL envelope_payload_ctrl(const uint8_t *data, uint32_t len);
+/** 读取包头控制位图 */
+ENVELOPE_EXPORT uint16_t ENVELOPE_CALL envelope_payload_ctrl(const uint8_t *data, uint32_t len);
 
-    /** 读取包头 id */
-    ENVELOPE_EXPORT uint64_t ENVELOPE_CALL envelope_payload_id(const uint8_t *data, uint32_t len);
+/** 读取包头 id */
+ENVELOPE_EXPORT uint64_t ENVELOPE_CALL envelope_payload_id(const uint8_t *data, uint32_t len);
 
-    /** 读取包头流帧序号 seq */
-    ENVELOPE_EXPORT uint64_t ENVELOPE_CALL envelope_payload_seq(const uint8_t *data, uint32_t len);
+/** 读取包头流帧序号 seq */
+ENVELOPE_EXPORT uint64_t ENVELOPE_CALL envelope_payload_seq(const uint8_t *data, uint32_t len);
 
-    /** 读取包头 flag */
-    ENVELOPE_EXPORT uint32_t ENVELOPE_CALL envelope_payload_flag(const uint8_t *data, uint32_t len);
+/** 读取包头 flag */
+ENVELOPE_EXPORT uint32_t ENVELOPE_CALL envelope_payload_flag(const uint8_t *data, uint32_t len);
 
-    /** 读取包头 causalityId */
-    ENVELOPE_EXPORT uint64_t ENVELOPE_CALL envelope_payload_causality_id(const uint8_t *data, uint32_t len);
+/** 读取包头 causalityId */
+ENVELOPE_EXPORT uint64_t ENVELOPE_CALL envelope_payload_causality_id(const uint8_t *data, uint32_t len);
 
-    /** 读取包头声明的 payload 长度 */
-    ENVELOPE_EXPORT uint32_t ENVELOPE_CALL envelope_payload_len(const uint8_t *data, uint32_t len);
+/** 读取包头声明的 payload 长度 */
+ENVELOPE_EXPORT uint32_t ENVELOPE_CALL envelope_payload_len(const uint8_t *data, uint32_t len);
 
-    /* 编解码接口 */
+/* 编解码接口 */
 
-    /**
-     * 解码一个完整数据包。
-     * envelope 由调用方提供；成功后 payload 借用 data，data 必须保持有效。
-     * 失败时 envelope 被清零。
-     */
-    ENVELOPE_EXPORT envelope_bool_t ENVELOPE_CALL envelope_decode(const uint8_t *data, uint32_t len, envelope_t *envelope);
+/**
+ * 解码一个完整数据包。
+ * envelope 由调用方提供；成功后 payload 借用 data，data 必须保持有效。
+ * 失败时 envelope 被清零。
+ */
+ENVELOPE_EXPORT envelope_bool_t ENVELOPE_CALL envelope_decode(const uint8_t *data, uint32_t len, envelope_t *envelope);
 
-    /**
-     * 仅将 48 字节信封头编码到调用方提供的缓冲区（用于 scatter-write 零拷贝直写共享内存）。
-     * 返回写入的头部字节数（v1 为 48）；字段无效或缓冲区不足时返回 0。
-     */
-    ENVELOPE_EXPORT uint32_t ENVELOPE_CALL envelope_encode_header(const envelope_t *envelope, uint8_t *outHeader, uint32_t headerCap);
+/**
+ * 仅将 48 字节信封头编码到调用方提供的缓冲区（用于 scatter-write 零拷贝直写共享内存）。
+ * 返回写入的头部字节数（v1 为 48）；字段无效或缓冲区不足时返回 0。
+ */
+ENVELOPE_EXPORT uint32_t ENVELOPE_CALL envelope_encode_header(const envelope_t *envelope, uint8_t *outHeader,
+                                                              uint32_t headerCap);
 
 #ifdef __cplusplus
-    /**
-     * 编码一个完整数据包。
-     * 调用方可通过 data / *written 传入可复用缓冲区及其容量；容量足够时原地复用，
-     * 否则自动释放旧缓冲区并重新分配。最终须由调用方 delete[] 释放 data。
-     */
-    ENVELOPE_EXPORT envelope_bool_t ENVELOPE_CALL envelope_encode(const envelope_t *envelope, uint8_t *&data, uint32_t *written);
+/**
+ * 编码一帧。data 必须为 nullptr 或可由 delete[] 释放的数组首地址。
+ * 调用前将 *written 设为数组容量，成功后它是本帧长度，失败时为 0。
+ * 容量足够时原地复用，否则在新数组中完成编码后释放旧数组。载荷可与目标重叠。
+ * 最终由调用方 delete[] 释放 data。请勿传入栈数组、容器或共享内存的地址。
+ */
+ENVELOPE_EXPORT envelope_bool_t ENVELOPE_CALL envelope_encode(const envelope_t *envelope, uint8_t *&data,
+                                                              uint32_t *written);
 }
 #endif
 

@@ -65,7 +65,11 @@ async function setupBusinessClient(t) {
     }));
     assert.ok(await runtime.registerAdapterAsync(12500, adapter));
     const sent = [];
-    const receive = frame => client.eventManager().emit(EEventState.kScriptHostBridge_RecvMsg, clientId, encodeEnvelope(frame));
+    const receive = frame => {
+        const data = encodeEnvelope({ flag: 0, payload: new Uint8Array(), ...frame });
+        assert.ok(data);
+        client.eventManager().emit(EEventState.kScriptHostBridge_RecvMsg, clientId, data);
+    };
     const response = frame => ({ ...frame, type: EnvelopeType.Response, ctrl: 0, payload: Uint8Array.of(7) });
     t.mock.method(client.connectManager(), "sendMsg", (_, data) => {
         const frame = decodeEnvelope(data.slice());
@@ -1244,4 +1248,125 @@ test("事件派发保留监听快照，异常不影响其余回调", async t => 
     await Promise.resolve();
     assert.deepEqual(seen, [1, 2, 3, 1, 3]);
     assert.equal(warnings.mock.callCount(), 2);
+});
+
+test("按过滤字节共享一次 Open，句柄精确退订，函数移除全部登记", async t => {
+    const { adapter, sent, receive } = await setupBusinessClient(t);
+    const seen = [];
+    const first = msg => seen.push(["first", msg.id]);
+    const second = msg => seen.push(["second", msg.id]);
+    const filter = Buffer.from([1, 0, 2]);
+    const h1 = adapter.subscribe(72, filter, first);
+    filter[0] = 9;
+    const h2 = adapter.subscribe({ flag: 72, payload: Uint8Array.of(1, 0, 2) }, second);
+    const h3 = adapter.subscribe(72, filter, first);
+    const h4 = adapter.subscribe(73, filter, first);
+    assert.equal(new Set([0, h1, h2, h3, h4]).size, 5);
+    assert.deepEqual(sent.map(m => [m.ctrl, m.flag, ...m.payload]), [
+        [EnvelopeCtrl.Open, 72, 1, 0, 2], [EnvelopeCtrl.Open, 72, 9, 0, 2], [EnvelopeCtrl.Open, 73, 9, 0, 2],
+    ]);
+    const [a, b, c] = sent.map(m => m.id);
+    const push = id => receive({ type: EnvelopeType.Event, id, flag: 999, seq: 6 });
+    push(a);
+    push(b);
+    assert.deepEqual(seen, [["first", a], ["second", a], ["first", b]]);
+    assert.ok(adapter.unsubscribe(h1));
+    assert.equal(adapter.unsubscribe(h1), false);
+    assert.equal(sent.length, 3);
+    push(a);
+    assert.deepEqual(seen.at(-1), ["second", a]);
+    assert.ok(adapter.unsubscribe(first));
+    assert.equal(adapter.unsubscribe(first), false);
+    assert.ok(adapter.unsubscribe(h2));
+    assert.deepEqual(sent.slice(3).map(m => [m.ctrl, m.id]), [b, c, a].map(id => [EnvelopeCtrl.End, id]));
+});
+
+test("同一轮按注册快照派发，异步串行且只回最后一份字节", async t => {
+    const { adapter, sent, receive } = await setupBusinessClient(t);
+    const calls = [];
+    const warn = t.mock.method(console, "warn", () => {});
+    adapter.subscribe(73, msg => {
+        calls.push(msg.id);
+        adapter.unsubscribe(last);
+        return Uint8Array.of(1);
+    });
+    adapter.subscribe(73, null, async () => {
+        await Promise.resolve();
+        calls.push(2);
+        return Uint8Array.of(2);
+    });
+    adapter.subscribe(73, new Uint8Array(), () => { throw new Error("bad listener"); });
+    adapter.subscribe(73, async () => { throw new Error("bad promise"); });
+    const last = adapter.subscribe(73, () => { calls.push(3); return Uint8Array.of(3); });
+    assert.equal(sent.length, 1);
+    const id = sent[0].id;
+    const frame = { type: EnvelopeType.Event, id, seq: 8, ctrl: EnvelopeCtrl.ExpectReply, causalityId: 123n };
+    receive(frame);
+    assert.deepEqual(calls, [id]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, [id, 2, 3]);
+    assert.equal(warn.mock.callCount(), 2);
+    assert.equal(sent.length, 2);
+    const reply = sent.at(-1);
+    assert.deepEqual([reply.type, reply.id, reply.seq, reply.causalityId, ...reply.payload], [EnvelopeType.Response, id, 8, 123n, 3]);
+    receive({ ...frame, seq: 10 });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual([...sent.at(-1).payload], [2]);
+    receive({ ...frame, seq: 12, ctrl: EnvelopeCtrl.End });
+    assert.equal(adapter.unsubscribe(last), false);
+    assert.equal(sent.length, 3);
+    assert.ok(adapter.subscribe(73, () => {}));
+    assert.notEqual(sent.at(-1).id, id);
+});
+
+test("订阅发送失败可重试，原始订阅引用归零才发送 End", async t => {
+    const { adapter, client, sent } = await setupBusinessClient(t);
+    const send = client.connectManager().sendMsg;
+    send.mock.mockImplementationOnce(() => false);
+    const handler = () => {};
+    assert.equal(adapter.subscribe(71, handler), 0);
+    const handle = adapter.subscribe(71, handler);
+    assert.ok(handle);
+    send.mock.mockImplementationOnce(() => false);
+    assert.equal(adapter.unsubscribe(handle), false);
+    assert.ok(adapter.unsubscribe(handle));
+    const eventId = adapter.subscribe({ flag: 71 });
+    assert.equal(adapter.subscribe({ flag: 71, payload: new Uint8Array() }), eventId);
+    assert.equal(adapter.subscribe({ eventId, flag: 72 }), 0);
+    assert.ok(adapter.unsubscribe({ eventId }));
+    assert.equal(adapter.subscribe({ eventId, flag: 72 }), eventId);
+    assert.ok(adapter.unsubscribe(eventId));
+    assert.deepEqual(sent.map(m => m.ctrl), [1, 2, 1, 1, 2]);
+});
+
+test("订阅手动回复或取消后，异步结果不再发包", async t => {
+    const { adapter, receive, sent } = await setupBusinessClient(t);
+    adapter.subscribe(12, async ({ id, seq }) => {
+        if (seq === 2) adapter.reply({ taskId: id, seq, payload: Uint8Array.of(4) });
+        return Uint8Array.of(3);
+    });
+    const id = sent[0].id;
+    const frame = { type: EnvelopeType.Event, id, seq: 2, ctrl: EnvelopeCtrl.ExpectReply };
+    receive(frame);
+    receive({ ...frame, seq: 4 });
+    receive({ type: EnvelopeType.Cancel, id, seq: 4 });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(sent.length, 2);
+    assert.deepEqual([...sent[1].payload], [4]);
+});
+
+test("同步反调不等待订阅回调返回的 Promise", async t => {
+    const { adapter, client, receive, sent } = await setupBusinessClient(t);
+    adapter.subscribe(21, () => Promise.resolve(Uint8Array.of(9)));
+    adapter.subscribe(21, () => Uint8Array.of(8));
+    client.connectManager().sendSync.mock.mockImplementationOnce((_, data) => {
+        const req = decodeEnvelope(data.slice());
+        receive({ type: EnvelopeType.Event, ctrl: EnvelopeCtrl.ExpectReply | EnvelopeCtrl.Sync,
+            id: sent[0].id, seq: 4, causalityId: req.causalityId });
+        assert.deepEqual([...sent.at(-1).payload], [8]);
+        return encodeEnvelope({ ...req, type: EnvelopeType.Response, ctrl: 0 });
+    });
+    assert.ok(adapter.taskSync({ flag: 42 }));
+    await Promise.resolve();
+    assert.equal(sent.length, 2);
 });

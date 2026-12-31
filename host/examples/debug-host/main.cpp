@@ -36,10 +36,12 @@ namespace
     /** 回显请求数据，便于检查跨进程二进制传输和流序号。 */
     void RUNTIME_SDK_CALL onMessage(void *, uint32_t clientId, const runtime_envelope_t *env)
     {
-        const char *kind = env->type == RUNTIME_MESSAGE_STREAM ? "Stream" : env->type == RUNTIME_MESSAGE_EVENT ? "Event" : "Task";
+        const char *kind = env->type == RUNTIME_MESSAGE_STREAM  ? "Stream"
+                           : env->type == RUNTIME_MESSAGE_EVENT ? "Event"
+                                                                : "Task";
         std::printf("[%s] client=%u id=%llu seq=%llu flag=%u bytes=%u\n", kind, clientId,
-                    static_cast<unsigned long long>(env->id), static_cast<unsigned long long>(env->seq),
-                    env->flag, env->payloadLen);
+                    static_cast<unsigned long long>(env->id), static_cast<unsigned long long>(env->seq), env->flag,
+                    env->payloadLen);
         if (std::this_thread::get_id() != owner)
         {
             std::fprintf(stderr, "Unexpected callback thread\n");
@@ -59,7 +61,7 @@ namespace
             }
         }
     }
-}
+} // namespace
 
 int main(int argc, char **argv)
 {
@@ -80,8 +82,8 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    std::printf("RapidLink Host ABI=%u Envelope=%u pid=%u port=%d type=%s\n",
-                runtime_abi_version(), runtime_envelope_version(), info->processId, info->hostPort, info->hostType);
+    std::printf("RapidLink Host ABI=%u Envelope=%u pid=%u port=%d type=%s\n", runtime_abi_version(),
+                runtime_envelope_version(), info->processId, info->hostPort, info->hostType);
     std::fflush(stdout);
     runtime_free(info);
 

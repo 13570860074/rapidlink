@@ -20,7 +20,7 @@ class RuntimeSdkTest
 
     static object GetEventBackingField(RuntimeHost host, string eventName)
     {
-        FieldInfo field = typeof(RuntimeHost).GetField(eventName, BindingFlags.Instance | BindingFlags.NonPublic);
+        FieldInfo field = typeof(RuntimeEndpoint).GetField(eventName, BindingFlags.Instance | BindingFlags.NonPublic);
         Check(field != null);
         return field.GetValue(host);
     }
@@ -32,7 +32,7 @@ class RuntimeSdkTest
         Check(typeof(RuntimeEnvelope).GetField("Version") == null);
         foreach (string name in new[] { "FNativeEnvelope", "FNativeEventItem" })
         {
-            Type native = typeof(RuntimeHost).GetNestedType(name, BindingFlags.NonPublic);
+            Type native = typeof(RuntimeEndpoint).GetNestedType(name, BindingFlags.NonPublic);
             Check(Marshal.OffsetOf(native, "Type").ToInt32() == (name == "FNativeEnvelope" ? 0 : 4));
             Check(Marshal.OffsetOf(native, "Id").ToInt32() == 8);
             Check(Marshal.OffsetOf(native, "Payload").ToInt32() == 32);

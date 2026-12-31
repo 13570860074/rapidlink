@@ -84,12 +84,50 @@ install(FILES
     DESTINATION include
 )
 
+# 独立编解码器以源码交付。原生运行时只链接 EnvelopeStatic，不依赖这些语言环境。
+install(FILES python/rapidlink_envelope.py DESTINATION python)
+install(FILES csharp/Envelope.cs csharp/RapidLink.Envelope.csproj csharp/README.md DESTINATION csharp)
+install(FILES README.md DESTINATION . RENAME README-envelope.md)
+install(FILES typescript/LICENSE DESTINATION .)
+install(FILES typescript/README.md typescript/README.zh-CN.md DESTINATION typescript)
+install(FILES tests/fixtures/v1.txt DESTINATION tests/fixtures)
+
 include(CTest)
 if(BUILD_TESTING)
     add_executable(envelope_tests tests/envelope-test.cpp)
-    target_link_libraries(envelope_tests PRIVATE RapidLink::EnvelopeStatic)
-    if(MSVC)
-        target_compile_options(envelope_tests PRIVATE /utf-8)
-    endif()
+    add_executable(envelope_vectors tests/envelope-vectors.cpp)
+    foreach(target envelope_tests envelope_vectors)
+        target_link_libraries(${target} PRIVATE RapidLink::EnvelopeStatic)
+        if(MSVC)
+            target_compile_options(${target} PRIVATE /utf-8)
+        endif()
+    endforeach()
+    set(_vectors "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/v1.txt")
     add_test(NAME envelope.roundtrip COMMAND envelope_tests)
+    add_test(NAME envelope.vectors COMMAND envelope_vectors "${_vectors}")
+
+    if(NOT CMAKE_CROSSCOMPILING)
+        find_package(Python3 3.8 COMPONENTS Interpreter QUIET)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME envelope.python COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_envelope.py")
+            set_tests_properties(envelope.python PROPERTIES
+                ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/python")
+        endif()
+
+        find_program(RAPIDLINK_DOTNET dotnet)
+        if(RAPIDLINK_DOTNET)
+            execute_process(COMMAND "${RAPIDLINK_DOTNET}" --list-sdks OUTPUT_VARIABLE _envelope_sdks)
+            if(_envelope_sdks MATCHES "(^|\n)8\\.")
+                set(_artifacts "${CMAKE_CURRENT_BINARY_DIR}/managed")
+                add_test(NAME envelope.csharp-build COMMAND "${RAPIDLINK_DOTNET}" build
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/EnvelopeTests.csproj"
+                    --artifacts-path "${_artifacts}" -c Release -p:NuGetAudit=false)
+                set_tests_properties(envelope.csharp-build PROPERTIES FIXTURES_SETUP envelope_managed TIMEOUT 60)
+                add_test(NAME envelope.csharp COMMAND "${RAPIDLINK_DOTNET}"
+                    "${_artifacts}/bin/EnvelopeTests/release/EnvelopeTests.dll" "${_vectors}")
+                set_tests_properties(envelope.csharp PROPERTIES FIXTURES_REQUIRED envelope_managed TIMEOUT 20)
+            endif()
+        endif()
+    endif()
 endif()

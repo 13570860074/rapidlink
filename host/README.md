@@ -1,12 +1,29 @@
 # RapidLink Host (`host/`)
 
-`host/` 提供原生与 WASM 宿主运行时。C 使用函数接口，C++、Node.js、Python 和 C# 使用 `RuntimeHost` 封装。C# 当前仅支持 Windows。
+`host/` 提供原生与 WASM 宿主运行时。C 使用函数接口，C++、Node.js、Python 和 C# 使用 `RuntimeHost` 封装。C# 与 Client 共用 `RuntimeEndpoint.cs`。
 
-- `include/`：宿主公开头文件，包含纯 C ABI 契约头 `include/runtime-sdk.h`（29 个业务与运行时函数）与 C++ 面向对象封装头 `include/runtime-sdk.hpp`（静态链接与 `runtime-sdk-cpp.h` 动态加载双模式通用）；
+- `include/`：宿主公开头文件，包含纯 C ABI 契约头 `include/runtime-sdk.h`（31 个业务与运行时函数）与 C++ 面向对象封装头 `include/runtime-sdk.hpp`（静态链接与 `runtime-sdk-cpp.h` 动态加载双模式通用）；
 - `src/`：核心实现（同端口 WebSocket + HTTP 服务端、`FHostManager` 本地文件句柄锁宿主表与宿主发现服务、每连接独占 Fast Track 共享内存通道、任务/流/事件调度，`src/node-binding/` 隔离 `runtime_node` N-API 绑定）；
 - `loader/`：`c/` 与 `cpp/` 动态加载器，面向旧版工具链按需加载动态库；
 - `csharp/`、`python/`、`typescript/`：平级多语言宿主绑定（`RuntimeHost` in `RuntimeSdk.cs`、`RuntimeHost` in `runtime_sdk.py`、`@rapidlink/host` 及 `./wasm` Worker 宿主引导器）；
 - `tests/`：C99/C++98 头文件跨位数布局检查、C/C++ 动态加载器、Python `ctypes` 与 C# 端到端集成测试（TypeScript N-API 测试位于 `typescript/test/`）。
+
+## ABI v1 使用约定
+
+加载器启动时校验 ABI v1、Envelope v1 和本端必需的导出。任务、流和事件的异步接口直接接收回调函数指针。传入 `NULL` 时，普通回复由 `onReply` 处理。
+
+同步调用失败时，结果指针、计数和回复字段会清空。`data`、`capacity` 仍归调用方，复用前要释放上次返回的独立结果。Python 与 C# 的版本查询在关闭后仍返回加载时的值。需要记录回调异常时，可设置 Python 的 `on_callback_error` 或 C# 的 `CallbackError`。报告函数在原回调线程执行，唤醒回调可能来自后台线程。
+
+枚举宿主时只释放返回的数组首地址一次，元素中的字符串和元数据随数组一起释放。
+
+```c
+runtime_host_info_t *items = NULL;
+uint32_t count = 0;
+if (runtime_list_hosts(&items, &count) && items != NULL) {
+    /* 在此使用 items[0] 到 items[count - 1]。 */
+    runtime_free(items);
+}
+```
 
 ## 核心发现与控制协议设计
 
@@ -41,11 +58,13 @@ static void RUNTIME_SDK_CALL on_task(void *userData, uint32_t clientId,
 }
 ```
 
-回调中的消息和载荷只在本次回调内有效。若要延迟处理，请保存回复键并复制需要保留的载荷。当 `runtime_is_in_sync_wait()` 为真时，需在当前回调内回复或取消。`runtime_sync_*` 返回的消息和载荷用一次 `runtime_free` 释放。协议版本由 `runtime_envelope_version()` 或连接信息查询。
+回调中的消息和载荷只在本次回调内有效。若要延迟处理，请保存回复键并复制需要保留的载荷。当 `runtime_is_in_sync_wait()` 为真时，需在当前回调内回复或取消。同步流和事件的独立回复用一次 `runtime_free` 释放。协议版本由 `runtime_envelope_version()` 或连接信息查询。
+
+`runtime_sync_task(&options, &out)` 的输出类型为 `runtime_reply_buffer_t`。先清零 `out`，需要复用缓冲区时再设置 `out.data` 和 `out.capacity`。容量足够时，非空载荷直接写入调用方提供的空间。没有提供缓冲区或容量不足时返回独立的完整回复，原缓冲区不变，请求只执行一次。始终从 `out.reply` 读取结果，读完仅对非空的 `out.overflow` 调用一次 `runtime_free`。传 `NULL` 作为整个输出参数只等待任务完成。每个同步重入层都需要独立的输出区。
 
 Host C ABI 为 v1。`runtime_envelope_t` 和 `runtime_event_item_t` 分别表示进程内的业务消息和事件订阅快照。运行时负责读写 [Envelope v1](../envelope/README.md) 的 48 字节包头。
 
-## 公开 C API 接口（29 个函数）
+## 公开 C API 接口（31 个函数）
 
 ```c
 uint32_t           runtime_abi_version(void);
@@ -55,6 +74,7 @@ runtime_sdk_bool_t runtime_init_external(const runtime_init_options_t *options, 
 void               runtime_destroy(void);
 runtime_sdk_bool_t runtime_poll(void);
 runtime_sdk_bool_t runtime_is_in_sync_wait(void);
+runtime_sdk_bool_t runtime_is_fast_channel(uint32_t clientId);
 runtime_sdk_bool_t runtime_host_info(runtime_host_info_t **outInfo);
 runtime_sdk_bool_t runtime_list_hosts(runtime_host_info_t **outHosts, uint32_t *outCount);
 runtime_sdk_bool_t runtime_client_info(uint32_t clientId, runtime_client_info_t **outInfo);
@@ -65,17 +85,17 @@ uint32_t           runtime_on(const runtime_callbacks_t *callbacks);
 runtime_sdk_bool_t runtime_off(uint32_t listenerId);
 
 uint64_t           runtime_task(const runtime_task_options_t *options);
-uint64_t           runtime_async_task(const runtime_task_options_t *options, const runtime_task_callback_t *callback, void *userData);
-runtime_sdk_bool_t runtime_sync_task(const runtime_task_options_t *options, runtime_envelope_t **outReply);
+uint64_t           runtime_async_task(const runtime_task_options_t *options, runtime_task_callback_t callback, void *userData);
+runtime_sdk_bool_t runtime_sync_task(const runtime_task_options_t *options, runtime_reply_buffer_t *out);
 
 uint64_t           runtime_stream(const runtime_stream_options_t *options);
-runtime_sdk_bool_t runtime_async_stream(const runtime_stream_options_t *options, const runtime_stream_callback_t *callback, void *userData);
+runtime_sdk_bool_t runtime_async_stream(const runtime_stream_options_t *options, runtime_stream_callback_t callback, void *userData);
 runtime_sdk_bool_t runtime_sync_stream(const runtime_stream_options_t *options, runtime_envelope_t **outReply);
 
 uint32_t           runtime_event_count(uint32_t flag);
 runtime_sdk_bool_t runtime_event_envelopes(uint32_t flag, runtime_event_item_t **outItems, uint32_t *outCount);
 runtime_sdk_bool_t runtime_event(const runtime_event_options_t *options);
-runtime_sdk_bool_t runtime_async_event(const runtime_event_options_t *options, const runtime_event_callback_t *callback, void *userData);
+runtime_sdk_bool_t runtime_async_event(const runtime_event_options_t *options, runtime_event_callback_t callback, void *userData);
 runtime_sdk_bool_t runtime_sync_event(const runtime_event_options_t *options, runtime_envelope_t **outReply);
 
 runtime_sdk_bool_t runtime_reply(const runtime_reply_options_t *options);
@@ -124,6 +144,8 @@ void               runtime_free(const void *ptr);
 - Python 建议使用 `with runtime_host_open(path) as host`，C# 使用 `using`。封装会保留原生回调引用，结束时请在所属线程显式调用 `close()` 或 `Dispose()`，避免依赖垃圾回收时机。
 
 ## SDK 目录与调试宿主
+
+通过 `host.adapter(clientId)` 获取 C++、Python 或 Node 连接适配器。C# 使用 `host.Adapter(clientId)`。对端关闭后请丢弃该实例。保留原有按 ID 调用的接口。源码方式接入时，C# 还需编译 `common/dispatch/RuntimeEndpoint.cs`。安装后的 Python 模块依赖同目录中的 `_rapidlink_runtime.py`。
 
 安装后保留 `include/` 与 `loader/` 的相对位置。直接链接时包含 `runtime-sdk.h` 或 `runtime-sdk.hpp`。动态加载时使用 `loader/c/runtime-sdk-c.h`，C++ 先包含 `loader/cpp/runtime-sdk-cpp.h`，再包含 `runtime-sdk.hpp`。Python 和 C# 封装分别位于 `python/` 和 `csharp/`，加载时传入动态库的绝对路径。
 

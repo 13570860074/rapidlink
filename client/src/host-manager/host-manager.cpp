@@ -3,10 +3,10 @@
 
 std::string HostManager::runHostAppsString() const
 {
-	return rapidlink::serializeHostListJson(rapidlink::listLiveHosts(), rapidlink::HostFieldOrder::ClientList);
+    return rapidlink::serializeHostListJson(rapidlink::listLiveHosts(), rapidlink::HostFieldOrder::ClientList);
 }
 
 std::string HostManager::emptyHostsJson()
 {
-	return rapidlink::serializeHostListJson({});
+    return rapidlink::serializeHostListJson({});
 }

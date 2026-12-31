@@ -13,7 +13,7 @@ namespace rapidlink
      */
     class FQueryHostInfoReply : public FReply
     {
-    public:
+      public:
         HostRecord host;
 
         void write(rapidjson::Writer<rapidjson::StringBuffer> &writer) const override

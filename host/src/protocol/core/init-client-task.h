@@ -16,24 +16,21 @@ namespace rapidlink
      */
     class FInitClientTask : public FTask
     {
-    public:
+      public:
         static const uint32_t kFlag = control::kInitClient;
 
         uint32_t processId = 0U;
         bool syncFlag = false;
         std::vector<uint8_t> metadata;
 
-        uint32_t flag() const override
-        {
-            return kFlag;
-        }
+        uint32_t flag() const override { return kFlag; }
 
         bool read(const rapidjson::Value::ConstObject &obj) override
         {
             const auto protocol = obj.FindMember("protocol");
             const auto version = obj.FindMember("version");
-            if (protocol == obj.MemberEnd() || protocol->value != handshake::kProtocol ||
-                version == obj.MemberEnd() || !version->value.IsUint() || version->value.GetUint() != handshake::kVersion)
+            if (protocol == obj.MemberEnd() || protocol->value != handshake::kProtocol || version == obj.MemberEnd() ||
+                !version->value.IsUint() || version->value.GetUint() != handshake::kVersion)
             {
                 return false;
             }

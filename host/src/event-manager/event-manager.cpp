@@ -3,12 +3,10 @@
 namespace rapidlink
 {
 
-FEventManager::FEventManager() = default;
+    FEventManager::FEventManager() = default;
 
-FEventManager::~FEventManager() = default;
+    FEventManager::~FEventManager() = default;
 
-void FEventManager::onInit()
-{
-}
+    void FEventManager::onInit() {}
 
 } // namespace rapidlink

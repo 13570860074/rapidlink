@@ -2,22 +2,23 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 
-#define CHECK(cond)                                                               \
-    do                                                                            \
-    {                                                                             \
-        if (!(cond))                                                              \
-        {                                                                         \
-            std::fprintf(stderr, "CHECK failed (%s:%d): %s\n", __FILE__, __LINE__, #cond); \
-            std::abort();                                                         \
-        }                                                                         \
+#define CHECK(cond)                                                                                                    \
+    do                                                                                                                 \
+    {                                                                                                                  \
+        if (!(cond))                                                                                                   \
+        {                                                                                                              \
+            std::fprintf(stderr, "CHECK failed (%s:%d): %s\n", __FILE__, __LINE__, #cond);                             \
+            std::abort();                                                                                              \
+        }                                                                                                              \
     } while (0)
 
 // 用独立的数值校验线格式，防止编解码双方同时改错仍能往返。
 static_assert(ENVELOPE_MESSAGE_EVENT == 4 && ENVELOPE_MESSAGE_CANCEL == 5, "V1 message types changed");
-static_assert(ENVELOPE_CTRL_ERROR == 0x0004 && ENVELOPE_CTRL_SYNC == 0x0008 &&
-              ENVELOPE_CTRL_EXPECT_REPLY == 0x0010, "V1 control bits changed");
+static_assert(ENVELOPE_CTRL_ERROR == 0x0004 && ENVELOPE_CTRL_SYNC == 0x0008 && ENVELOPE_CTRL_EXPECT_REPLY == 0x0010,
+              "V1 control bits changed");
 
 int main()
 {
@@ -74,6 +75,46 @@ int main()
     CHECK(output.payloadLen == input.payloadLen);
     CHECK(output.payload[0] == payload[0]);
     CHECK(output.payload[2] == payload[2]);
+
+    // 分别写入包头和载荷，作为整帧编码的对照。
+    uint8_t original[96];
+    uint8_t storage[ENVELOPE_HEADER_SIZE_VERSION1 + sizeof(original)];
+    for (size_t i = 0; i < sizeof(original); ++i)
+    {
+        original[i] = static_cast<uint8_t>(i);
+    }
+    envelope_t overlap = input;
+    overlap.payload = original;
+    overlap.payloadLen = sizeof(original);
+    CHECK(envelope_encode_header(&overlap, storage, headerSize) == headerSize);
+    std::memcpy(storage + headerSize, original, sizeof(original));
+
+    // 输入来自旧数组的起始位置，扩容必须先复制，再释放原数组。
+    uint8_t *owned = new uint8_t[sizeof(original)];
+    std::memcpy(owned, original, sizeof(original));
+    overlap.payload = owned;
+    uint32_t capacity = sizeof(original);
+    CHECK(envelope_encode(&overlap, owned, &capacity));
+    CHECK(capacity == sizeof(storage) && std::memcmp(owned, storage, capacity) == 0);
+
+    // 传入实际容量，连续编码短帧和长帧时仍可复用同一个数组。
+    uint8_t *const base = owned;
+    uint32_t length = capacity;
+    CHECK(envelope_encode(&input, owned, &length));
+    CHECK(owned == base && length == written && std::memcmp(owned, encoded, length) == 0);
+    CHECK(std::memcmp(owned + length, storage + length, capacity - length) == 0);
+
+    // 容量足够时，载荷也可以从同一数组的开头原地移到包头之后。
+    std::memcpy(owned, original, sizeof(original));
+    overlap.payload = owned;
+    length = capacity;
+    CHECK(envelope_encode(&overlap, owned, &length));
+    CHECK(owned == base && length == capacity && std::memcmp(owned, storage, capacity) == 0);
+
+    overlap.version = 0U;
+    CHECK(!envelope_encode(&overlap, owned, &length));
+    CHECK(owned == base && length == 0U && std::memcmp(owned, storage, capacity) == 0);
+    delete[] owned;
 
     // 流式开流帧（OPEN | EXPECT_REPLY）往返编解码（含 64 位 id/seq）
     envelope_t streamOpen = {};

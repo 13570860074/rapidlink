@@ -27,8 +27,8 @@ namespace rapidlink
             const auto version = doc.FindMember("envelopeProtoVersion");
             const auto type = doc.FindMember("hostType");
             const auto end = doc.MemberEnd();
-            if (port == end || !port->value.IsInt() || port->value.GetInt() <= 0 ||
-                pid == end || !pid->value.IsUint() || pid->value.GetUint() == 0U ||
+            if (port == end || !port->value.IsInt() || port->value.GetInt() <= 0 || pid == end ||
+                !pid->value.IsUint() || pid->value.GetUint() == 0U ||
                 (version != end && (!version->value.IsUint() || version->value.GetUint() == 0U)) ||
                 (type != end && !type->value.IsString()))
             {

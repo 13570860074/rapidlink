@@ -32,3 +32,41 @@ elseif(UNIX)
 endif()
 add_test(NAME rapidlink.transport COMMAND rapidlink-transport-test)
 set_tests_properties(rapidlink.transport PROPERTIES TIMEOUT 15)
+
+if(TARGET rapidlink_client AND TARGET runtime)
+    # 独立工程只检查 Client。组合工程额外检查 C99 和 C++98 同时包含双端头文件。
+    target_compile_definitions(rapidlink-client-headers PRIVATE RAPIDLINK_TEST_BOTH_HEADERS)
+    add_executable(rapidlink-native-client-test ../client/tests/native-test.cpp)
+    target_compile_features(rapidlink-native-client-test PRIVATE cxx_std_17)
+    target_link_libraries(rapidlink-native-client-test PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+    if(MSVC)
+        target_compile_options(rapidlink-native-client-test PRIVATE /utf-8)
+    endif()
+    add_test(NAME rapidlink.native-client COMMAND rapidlink-native-client-test
+        "$<TARGET_FILE:runtime>" "$<TARGET_FILE:rapidlink_client>")
+    set_tests_properties(rapidlink.native-client PROPERTIES TIMEOUT 20)
+endif()
+
+if(TARGET rapidlink_client AND TARGET runtime AND RUNTIME_BUILD_BINDING_TESTS AND NOT CMAKE_CROSSCOMPILING)
+    find_program(RAPIDLINK_DOTNET dotnet)
+    if(RAPIDLINK_DOTNET)
+        execute_process(COMMAND "${RAPIDLINK_DOTNET}" --list-sdks OUTPUT_VARIABLE _sdks)
+        # 跨架构构建时，排除位数或指令集不同的 .NET 进程。
+        execute_process(COMMAND "${RAPIDLINK_DOTNET}" --info OUTPUT_VARIABLE _dotnet_info)
+        get_target_property(_client_name rapidlink_client OUTPUT_NAME)
+        string(REGEX REPLACE "^client_[^_]+_([^_]+)_.*" "\\1" _client_arch "${_client_name}")
+        if(_dotnet_info MATCHES "-${_client_arch}([ \r\n]|$)" AND _sdks MATCHES "(^|\n)8\\.")
+            set(_artifacts "${CMAKE_CURRENT_BINARY_DIR}/managed")
+            add_test(NAME rapidlink.csharp-build COMMAND "${RAPIDLINK_DOTNET}" build
+                "${CMAKE_CURRENT_SOURCE_DIR}/../client/tests/ClientBinding.csproj"
+                --artifacts-path "${_artifacts}" -c Release -p:NuGetAudit=false)
+            set_tests_properties(rapidlink.csharp-build PROPERTIES FIXTURES_SETUP client_managed TIMEOUT 60)
+            add_test(NAME rapidlink.csharp-client COMMAND "${RAPIDLINK_DOTNET}"
+                "${_artifacts}/bin/ClientBinding/release/ClientBinding.dll"
+                "$<TARGET_FILE:runtime>" "$<TARGET_FILE:rapidlink_client>"
+                "$<TARGET_FILE:runtime-sdk-missing>" "$<TARGET_FILE:runtime-sdk-bad-abi>"
+                "$<TARGET_FILE:runtime-sdk-bad-envelope>")
+            set_tests_properties(rapidlink.csharp-client PROPERTIES FIXTURES_REQUIRED client_managed TIMEOUT 20)
+        endif()
+    endif()
+endif()

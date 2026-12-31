@@ -11,42 +11,33 @@
  */
 class CreateFastChannelTask
 {
-public:
-	static constexpr uint32_t kFlag = rapidlink::control::kCreateFastChannel;
+  public:
+    static constexpr uint32_t kFlag = rapidlink::control::kCreateFastChannel;
 
-	static inline std::vector<uint8_t> buildEnvelope(uint32_t envelopeVersion, uint64_t id)
-	{
-		const auto payload = Task::encodeEmptyObject();
-		return Task::encodeEnvelopePacket(
-			envelopeVersion,
-			id,
-			ENVELOPE_MESSAGE_REQUEST,
-			ENVELOPE_CTRL_EXPECT_REPLY,
-			kFlag,
-			payload.data(),
-			static_cast<uint32_t>(payload.size()));
-	}
+    static inline std::vector<uint8_t> buildEnvelope(uint32_t envelopeVersion, uint64_t id)
+    {
+        const auto payload = Task::encodeEmptyObject();
+        return Task::encodeEnvelopePacket(envelopeVersion, id, ENVELOPE_MESSAGE_REQUEST, ENVELOPE_CTRL_EXPECT_REPLY,
+                                          kFlag, payload.data(), static_cast<uint32_t>(payload.size()));
+    }
 
-	static inline bool decodeReply(const envelope_t &envelope, std::string &outChannelName)
-	{
-		outChannelName.clear();
-		if (envelope.type != ENVELOPE_MESSAGE_RESPONSE)
-		{
-			return false;
-		}
-		rapidjson::Document doc;
-		if (!Task::parseJsonObject(envelope.payload, envelope.payloadLen, doc) ||
-			!doc.HasMember("stateCode") ||
-			!doc["stateCode"].IsInt() ||
-			doc["stateCode"].GetInt() != 0 ||
-			!doc.HasMember("channelName") ||
-			!doc["channelName"].IsString())
-		{
-			return false;
-		}
-		outChannelName.assign(doc["channelName"].GetString(), doc["channelName"].GetStringLength());
-		return !outChannelName.empty();
-	}
+    static inline bool decodeReply(const envelope_t &envelope, std::string &outChannelName)
+    {
+        outChannelName.clear();
+        if (envelope.type != ENVELOPE_MESSAGE_RESPONSE)
+        {
+            return false;
+        }
+        rapidjson::Document doc;
+        if (!Task::parseJsonObject(envelope.payload, envelope.payloadLen, doc) || !doc.HasMember("stateCode") ||
+            !doc["stateCode"].IsInt() || doc["stateCode"].GetInt() != 0 || !doc.HasMember("channelName") ||
+            !doc["channelName"].IsString())
+        {
+            return false;
+        }
+        outChannelName.assign(doc["channelName"].GetString(), doc["channelName"].GetStringLength());
+        return !outChannelName.empty();
+    }
 };
 
 #endif

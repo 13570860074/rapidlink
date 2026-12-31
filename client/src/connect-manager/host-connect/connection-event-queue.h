@@ -11,7 +11,7 @@
 template <class Event>
 class ConnectionEventQueue
 {
-public:
+  public:
     void start() { m_state.store(State::Idle, std::memory_order_release); }
 
     void stop()
@@ -63,8 +63,13 @@ public:
         return batch.size();
     }
 
-private:
-    enum class State { Stopped, Idle, Pending };
+  private:
+    enum class State
+    {
+        Stopped,
+        Idle,
+        Pending
+    };
     std::atomic<State> m_state{State::Stopped};
     std::mutex m_mutex;
     std::deque<Event> m_events;

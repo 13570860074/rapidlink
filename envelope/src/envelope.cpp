@@ -5,7 +5,8 @@
 namespace
 {
     /** V1 接受的全部控制位。具体消息类型的组合限制由 envelope_valid 检查。 */
-    const uint16_t kAllowedCtrlMask = ENVELOPE_CTRL_OPEN | ENVELOPE_CTRL_END | ENVELOPE_CTRL_EXPECT_REPLY | ENVELOPE_CTRL_ERROR | ENVELOPE_CTRL_SYNC;
+    const uint16_t kAllowedCtrlMask =
+        ENVELOPE_CTRL_OPEN | ENVELOPE_CTRL_END | ENVELOPE_CTRL_EXPECT_REPLY | ENVELOPE_CTRL_ERROR | ENVELOPE_CTRL_SYNC;
 
     /** 线格式固定为小端，逐字节读写允许输入地址未对齐。 */
     uint16_t read_u16(const uint8_t *bytes)
@@ -21,10 +22,8 @@ namespace
 
     uint32_t read_u32(const uint8_t *bytes)
     {
-        return static_cast<uint32_t>(bytes[0]) |
-               (static_cast<uint32_t>(bytes[1]) << 8) |
-               (static_cast<uint32_t>(bytes[2]) << 16) |
-               (static_cast<uint32_t>(bytes[3]) << 24);
+        return static_cast<uint32_t>(bytes[0]) | (static_cast<uint32_t>(bytes[1]) << 8) |
+               (static_cast<uint32_t>(bytes[2]) << 16) | (static_cast<uint32_t>(bytes[3]) << 24);
     }
 
     void write_u32(uint8_t *bytes, uint32_t value)
@@ -37,8 +36,7 @@ namespace
 
     uint64_t read_u64(const uint8_t *bytes)
     {
-        return static_cast<uint64_t>(read_u32(bytes)) |
-               (static_cast<uint64_t>(read_u32(bytes + 4)) << 32);
+        return static_cast<uint64_t>(read_u32(bytes)) | (static_cast<uint64_t>(read_u32(bytes + 4)) << 32);
     }
 
     void write_u64(uint8_t *bytes, uint64_t value)
@@ -59,6 +57,16 @@ namespace
         write_u64(outHeader + 32, envelope->reserved);
         write_u32(outHeader + 40, envelope->flag);
         write_u32(outHeader + 44, envelope->payloadLen);
+    }
+
+    // 载荷可能来自正在复用的缓冲区。先移动数据再覆盖包头，允许源和目标重叠。
+    void write_frame_v1(uint8_t *out, const envelope_t *envelope)
+    {
+        if (envelope->payloadLen != 0U)
+        {
+            std::memmove(out + ENVELOPE_HEADER_SIZE_VERSION1, envelope->payload, envelope->payloadLen);
+        }
+        write_header_v1(out, envelope);
     }
 
     /** 编码和解码共用语义校验，先检查版本和控制位，再检查消息类型、标识及载荷边界。 */
@@ -131,16 +139,14 @@ namespace
         }
         return true;
     }
-}
+} // namespace
 
-extern "C" ENVELOPE_EXPORT uint32_t ENVELOPE_CALL
-envelope_proto_version(void)
+extern "C" ENVELOPE_EXPORT uint32_t ENVELOPE_CALL envelope_proto_version(void)
 {
     return ENVELOPE_PROTO_VERSION_V1;
 }
 
-extern "C" ENVELOPE_EXPORT uint32_t ENVELOPE_CALL
-envelope_header_size(const uint32_t version)
+extern "C" ENVELOPE_EXPORT uint32_t ENVELOPE_CALL envelope_header_size(const uint32_t version)
 {
     const uint32_t targetVersion = version == 0U ? envelope_proto_version() : version;
     if (targetVersion == ENVELOPE_PROTO_VERSION_V1)
@@ -151,8 +157,7 @@ envelope_header_size(const uint32_t version)
 }
 
 /** 读取版本只需前 4 字节，其他字段要求包头完整。校验整帧请调用 envelope_decode。 */
-extern "C" ENVELOPE_EXPORT uint32_t ENVELOPE_CALL
-envelope_payload_version(const uint8_t *data, uint32_t len)
+extern "C" ENVELOPE_EXPORT uint32_t ENVELOPE_CALL envelope_payload_version(const uint8_t *data, uint32_t len)
 {
     if (data == NULL || len < 4U)
     {
@@ -161,8 +166,7 @@ envelope_payload_version(const uint8_t *data, uint32_t len)
     return read_u32(data);
 }
 
-extern "C" ENVELOPE_EXPORT uint16_t ENVELOPE_CALL
-envelope_payload_type(const uint8_t *data, uint32_t len)
+extern "C" ENVELOPE_EXPORT uint16_t ENVELOPE_CALL envelope_payload_type(const uint8_t *data, uint32_t len)
 {
     if (data == NULL || len < 4U)
     {
@@ -176,8 +180,7 @@ envelope_payload_type(const uint8_t *data, uint32_t len)
     return 0U;
 }
 
-extern "C" ENVELOPE_EXPORT uint16_t ENVELOPE_CALL
-envelope_payload_ctrl(const uint8_t *data, uint32_t len)
+extern "C" ENVELOPE_EXPORT uint16_t ENVELOPE_CALL envelope_payload_ctrl(const uint8_t *data, uint32_t len)
 {
     if (data == NULL || len < 4U)
     {
@@ -191,8 +194,7 @@ envelope_payload_ctrl(const uint8_t *data, uint32_t len)
     return 0U;
 }
 
-extern "C" ENVELOPE_EXPORT uint64_t ENVELOPE_CALL
-envelope_payload_id(const uint8_t *data, uint32_t len)
+extern "C" ENVELOPE_EXPORT uint64_t ENVELOPE_CALL envelope_payload_id(const uint8_t *data, uint32_t len)
 {
     if (data == NULL || len < 4U)
     {
@@ -206,8 +208,7 @@ envelope_payload_id(const uint8_t *data, uint32_t len)
     return 0ULL;
 }
 
-extern "C" ENVELOPE_EXPORT uint64_t ENVELOPE_CALL
-envelope_payload_seq(const uint8_t *data, uint32_t len)
+extern "C" ENVELOPE_EXPORT uint64_t ENVELOPE_CALL envelope_payload_seq(const uint8_t *data, uint32_t len)
 {
     if (data == NULL || len < 4U)
     {
@@ -221,8 +222,7 @@ envelope_payload_seq(const uint8_t *data, uint32_t len)
     return 0ULL;
 }
 
-extern "C" ENVELOPE_EXPORT uint64_t ENVELOPE_CALL
-envelope_payload_causality_id(const uint8_t *data, uint32_t len)
+extern "C" ENVELOPE_EXPORT uint64_t ENVELOPE_CALL envelope_payload_causality_id(const uint8_t *data, uint32_t len)
 {
     if (data == NULL || len < 4U)
     {
@@ -236,8 +236,7 @@ envelope_payload_causality_id(const uint8_t *data, uint32_t len)
     return 0ULL;
 }
 
-extern "C" ENVELOPE_EXPORT uint32_t ENVELOPE_CALL
-envelope_payload_flag(const uint8_t *data, uint32_t len)
+extern "C" ENVELOPE_EXPORT uint32_t ENVELOPE_CALL envelope_payload_flag(const uint8_t *data, uint32_t len)
 {
     if (data == NULL || len < 4U)
     {
@@ -251,8 +250,7 @@ envelope_payload_flag(const uint8_t *data, uint32_t len)
     return 0U;
 }
 
-extern "C" ENVELOPE_EXPORT uint32_t ENVELOPE_CALL
-envelope_payload_len(const uint8_t *data, uint32_t len)
+extern "C" ENVELOPE_EXPORT uint32_t ENVELOPE_CALL envelope_payload_len(const uint8_t *data, uint32_t len)
 {
     if (data == NULL || len < 4U)
     {
@@ -266,8 +264,8 @@ envelope_payload_len(const uint8_t *data, uint32_t len)
     return 0U;
 }
 
-extern "C" ENVELOPE_EXPORT envelope_bool_t ENVELOPE_CALL
-envelope_decode(const uint8_t *data, uint32_t len, envelope_t *envelope)
+extern "C" ENVELOPE_EXPORT envelope_bool_t ENVELOPE_CALL envelope_decode(const uint8_t *data, uint32_t len,
+                                                                         envelope_t *envelope)
 {
     if (envelope == NULL)
     {
@@ -312,8 +310,8 @@ envelope_decode(const uint8_t *data, uint32_t len, envelope_t *envelope)
     return ENVELOPE_FALSE;
 }
 
-extern "C" ENVELOPE_EXPORT uint32_t ENVELOPE_CALL
-envelope_encode_header(const envelope_t *envelope, uint8_t *outHeader, uint32_t headerCap)
+extern "C" ENVELOPE_EXPORT uint32_t ENVELOPE_CALL envelope_encode_header(const envelope_t *envelope, uint8_t *outHeader,
+                                                                         uint32_t headerCap)
 {
     if (outHeader == NULL || headerCap < ENVELOPE_HEADER_SIZE_VERSION1 || !envelope_valid(envelope))
     {
@@ -327,46 +325,39 @@ envelope_encode_header(const envelope_t *envelope, uint8_t *outHeader, uint32_t 
     return 0U;
 }
 
-extern "C" ENVELOPE_EXPORT envelope_bool_t ENVELOPE_CALL
-envelope_encode(const envelope_t *envelope, uint8_t *&data, uint32_t *written)
+extern "C" ENVELOPE_EXPORT envelope_bool_t ENVELOPE_CALL envelope_encode(const envelope_t *envelope, uint8_t *&data,
+                                                                         uint32_t *written)
 {
-    // written 同时用作输入容量和输出长度。先保存容量，保证失败时输出长度为 0。
-    const uint32_t length = written != NULL ? *written : 0U;
-    if (written != NULL)
+    const uint32_t capacity = written ? *written : 0U;
+    if (written)
     {
         *written = 0U;
     }
-
     if (!envelope_valid(envelope))
     {
         return ENVELOPE_FALSE;
     }
 
-    if (envelope->version == ENVELOPE_PROTO_VERSION_V1)
+    const uint32_t size = ENVELOPE_HEADER_SIZE_VERSION1 + envelope->payloadLen;
+    if (data && size <= capacity)
     {
-        const uint32_t size = ENVELOPE_HEADER_SIZE_VERSION1 + envelope->payloadLen;
-        if (data == NULL || written == NULL || size > length)
-        {
-            // 扩容时会释放旧数组，传入的非空缓冲区须可用 delete[] 释放。
-            uint8_t *buffer = new (std::nothrow) uint8_t[size];
-            if (buffer == NULL)
-            {
-                return ENVELOPE_FALSE;
-            }
-            delete[] data;
-            data = buffer;
-        }
-
-        if (envelope->payloadLen != 0U)
-        {
-            std::memcpy(data + ENVELOPE_HEADER_SIZE_VERSION1, envelope->payload, envelope->payloadLen);
-        }
-        write_header_v1(data, envelope);
-        if (written != NULL)
-        {
-            *written = size;
-        }
-        return ENVELOPE_TRUE;
+        write_frame_v1(data, envelope);
     }
-    return ENVELOPE_FALSE;
+    else
+    {
+        uint8_t *buffer = new (std::nothrow) uint8_t[size];
+        if (!buffer)
+        {
+            return ENVELOPE_FALSE;
+        }
+        // 扩容时输入载荷也可能借用旧数组，写完再释放。
+        write_frame_v1(buffer, envelope);
+        delete[] data;
+        data = buffer;
+    }
+    if (written)
+    {
+        *written = size;
+    }
+    return ENVELOPE_TRUE;
 }

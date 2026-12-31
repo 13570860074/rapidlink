@@ -71,7 +71,7 @@ try {
 - 适配器的任务、流、订阅、事件、回复及取消接口省略 `clientId`。异步完成回调只接收回复或 `null`。同步反调继续使用原调用链，处理器在同步等待中应当场调用 `reply` 或 `replyError`。
 - `client.adapters()` 返回当前已公开且在线的实例快照，`client.findAdapter(id)` 返回注册时的对象或 `null`。握手中的连接、已关闭的连接和高级入口直接建立的通道不在列表中。
 - `client.onOpen` 和 `client.onClose` 都收到原实例。打开时可以查到它，关闭通知前它已从连接表移除。适配器自己的 `onOpen` 和 `onClose` 不接收参数。可用实例本身作为业务会话表的键。
-- `adapter.off(listenerId)` 只移除本地监听，`adapter.unsubscribe({ eventId })` 退订远端事件。
+- `adapter.off(listenerId)` 只移除 `onTask`、`onEvent` 等通用监听。`subscribe` 登记的回调用 `unsubscribe` 移除。
 
 ## 业务调用
 
@@ -108,11 +108,33 @@ async function queryColor(cad: RuntimeAdapter, readColor: () => Uint8Array) {
 | 事件帧 | `event` | `eventSync` | `eventAsync` |
 
 - `task` 和 `stream` 成功返回非零 ID，失败返回 0。流通过 `type: RuntimeStreamType.Open` 打开，后续帧使用返回的 `taskId`，以 `RuntimeStreamType.End` 结束。
-- `subscribe({ flag })` 返回订阅 ID。用 `onEvent` 接收消息，`unsubscribe({ eventId })` 退订。发送事件帧需传入 `eventId`。触发或退订时，省略 `flag` 或传入 `0` 会沿用该连接上对应订阅的值。非零值只对当前帧生效。
+- 触发或退订事件须传入 `eventId`。省略 `flag` 或传入 `0` 会沿用对应订阅的值，非零值只对当前帧生效。
 - 异步入口默认返回 Promise。附加回调 `(reply) => void` 时，返回是否提交成功。可用 `taskAsync` 的 `onTaskId` 获取在途 ID，再调用 `cancel({ taskId })`。传入非零 `seq` 可只取消一帧。
 - `reply` 和 `replyError` 按连接、任务 ID、帧序号匹配，一次请求只能成功回复一次。同步等待中收到的反调应在处理器返回前回复或取消。
 - `IRuntimeEnvelope` 只包含 `type`、`ctrl`、`id`、`seq`、`flag` 和 `payload`。控制位使用 `RuntimeEnvelopeCtrl`。省略载荷时默认空字节。
+- `adapter.taskSync({ flag, payload }, buffer)` 的第二个参数可省略。容量足够时，`reply.payload` 引用 `buffer` 的有效区间，复用前应先处理本次结果。未提供缓冲区或容量不足时返回独立的完整回复，请求只执行一次。嵌套反调时使用不同的缓冲区。业务错误仍通过 `reply.ctrl` 判断。
 - 子类可用 `protected sendRequestSync(flag, payload)` 直接读取同步回复的字节视图。下一次同步调用可能覆盖这块内存，跨调用保存时请立即复制。
+
+## 事件订阅
+
+同一条连接上，`flag` 和过滤参数的字节内容都相同，就只向 Host 发送一次 Open。省略参数、`null` 和零长度数组等价。SDK 保存过滤参数的副本，登记后可以复用原缓冲区。
+
+```ts
+import type { IRuntimeEnvelope } from "@rapidlink/client";
+
+const filter = Uint8Array.of(1, 2);
+const refresh = (msg: IRuntimeEnvelope) => console.log(msg.payload);
+const first = adapter.subscribe(42, filter, refresh);
+const second = adapter.subscribe(42, Uint8Array.of(1, 2), msg => console.log(msg.id));
+
+adapter.unsubscribe(first);  // 只移除 refresh，second 继续接收
+adapter.unsubscribe(second); // 最后一份登记释放，向 Host 发送 End
+```
+
+- `subscribe(flag, handler)`、`subscribe(flag, payload, handler)` 和 `subscribe({ flag, payload }, handler)` 都返回独立的本地句柄，失败返回 `0`。同一个函数可重复登记。`unsubscribe(handle)` 只移除一次，`unsubscribe(handler)` 移除本连接上该函数的全部登记。收到远端 End 或断连会自动清理。
+- 回调按登记顺序执行，本轮内增删回调从下一次派发生效。某个回调抛错不会中止其他回调。Host 要求回执时，SDK 只回复一次，使用最后一个返回的 `Uint8Array`，没有则回复空字节。正常派发按顺序等待 Promise，同步反调等待栈内只采用当场返回的结果。手动回复或取消后不会重复回包。
+- 需要主动触发时，`subscribe({ flag, payload })` 返回原始 `eventId`。重复调用共用该 ID，每次都要配对 `unsubscribe({ eventId })`。只有一份原始登记且没有回调时，可用 `subscribe({ eventId, flag, payload })` 更新条件。共享或冲突时更新返回 `0`。
+- 回调句柄仅用于退订。触发时使用原始 `eventId` 或收到的 `message.id`。匹配到订阅回调的事件优先交给这一组回调，其他事件沿用 `onEvent`。最后一次 End 提交失败时保留登记，可以重试。
 
 ## 高级入口与迁移
 
@@ -186,4 +208,4 @@ SAB 头部索引 8 用于协调多个 Worker 的连接编号。槽位索引 6 �
 | `node test/sync-async.stress.mjs wakeup 10000` | Host 退出同步等待后，由 Client 的下一条延期请求唤醒，不发额外的探测消息。 |
 | `node test/sync-async.stress.mjs reply-wakeup 10000` | Client 退出同步等待后，由 Host 的下一条延期请求唤醒，检查反向通道。 |
 
-`npm pack` 会重建 TypeScript 产物。要分发的各平台原生文件需提前放入 `prebuilds/`。`npm publish` 会先运行 `test:pack`，这项检查只执行当前机器架构的原生代码。
+`npm pack` 会重建 TypeScript 产物。要分发的各平台原生文件需提前放入 `prebuilds/`。`npm publish` 前需设置 `RAPIDLINK_PACKAGE_TARGETS`。清单覆盖所有声明的平台，安装测试执行当前机器架构的原生代码。

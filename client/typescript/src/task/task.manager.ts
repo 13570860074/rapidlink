@@ -16,6 +16,7 @@ import {
     readEnvelopePayload,
     writeEnvelopeHeader,
 } from "@rapidlink/envelope";
+import { dispatchSubscription } from "./event-subscriptions";
 import { businessEnvelope, canWaitForReply } from "./task-messages";
 import type { IRuntimeEnvelope, IRuntimeSendOptions, IRuntimeWaitOptions, RuntimeAsyncCallback } from "@/types/message";
 import type { IWireEnvelope } from "@rapidlink/envelope";
@@ -223,9 +224,10 @@ export class TaskManager extends Manager {
         }
     }
 
-    /** 可复用的发送编码缓冲区与同步回复接收缓冲区（配合 m_syncInUse 支持重入安全） */
-    private m_sendBuffer: Uint8Array = new Uint8Array(4096);
-    private m_syncReplyBuffer: Uint8Array = new Uint8Array(64 * 1024);
+    // 预注册的数组地址在整个连接期间保持不变，超过容量的帧走独立缓冲区。
+    private static readonly kSyncReplyBytes = 64 * 1024;
+    private readonly m_sendBuffer = new Uint8Array(4096);
+    private readonly m_syncReplyBuffer = new Uint8Array(TaskManager.kSyncReplyBytes);
     /** 外层同步调用借用共享缓冲区期间，嵌套调用必须使用独立存储。 */
     private m_syncInUse: boolean = false;
     /** 原生层为当前实例登记的缓冲槽，0 表示尚未登记。 */
@@ -490,10 +492,26 @@ export class TaskManager extends Manager {
     }
 
     /**
-     * 零对象分配热路径：同步发送 REQUEST(ExpectReply) 并直接返回回复负载的借用视图。
-     * 返回视图仅在下一次同线程同步调用前有效，调用方应立即同步解析；支持 >64 KiB 溢出与嵌套同步事件重入。
+     * 直接返回回复载荷的借用视图，省去业务消息对象和载荷副本。
+     * 下一次同线程同步调用可能覆盖此视图，跨调用保留时需要先复制。
      */
     sendRequestSync(clientId: number, flag: number, payload: Uint8Array): Uint8Array | null {
+        return this.requestSync(clientId, flag, payload);
+    }
+
+    /** null 表示返回独立的业务消息，指定目标视图时尽量复用其内存。 */
+    sendTaskSync(clientId: number, flag: number, payload: Uint8Array, destination: Uint8Array | null): IRuntimeEnvelope | null {
+        if (!(payload instanceof Uint8Array)) return null;
+        return this.requestSync(clientId, flag, payload, destination);
+    }
+
+    /**
+     * 同步任务共用一次发送和一次等待。内部省略 destination 时只借用载荷，
+     * 传 null 时返回独立消息，传入视图时尽量把回复写进该视图。
+     */
+    private requestSync(clientId: number, flag: number, payload: Uint8Array): Uint8Array | null;
+    private requestSync(clientId: number, flag: number, payload: Uint8Array, destination: Uint8Array | null): IRuntimeEnvelope | null;
+    private requestSync(clientId: number, flag: number, payload: Uint8Array, destination?: Uint8Array | null): Uint8Array | IRuntimeEnvelope | null {
         const replies = this.m_clients.get(clientId);
         if (!replies || syncState.depth >= TaskManager.kMaxSyncDepth) {
             return null;
@@ -510,6 +528,7 @@ export class TaskManager extends Manager {
             return null;
         }
 
+        // 反调可能在外层收包前再次请求。只有最外层可以使用预注册的收发槽。
         const acquiredShared = !this.m_syncInUse;
         const useFastBuffer = acquiredShared && totalLen <= this.m_sendBuffer.byteLength;
         let reqBuf: Uint8Array;
@@ -520,7 +539,7 @@ export class TaskManager extends Manager {
             replyBuf = this.m_syncReplyBuffer;
         } else {
             reqBuf = new Uint8Array(totalLen);
-            replyBuf = new Uint8Array(64 * 1024);
+            replyBuf = new Uint8Array(TaskManager.kSyncReplyBytes);
         }
 
         const caller = syncState.dispatch;
@@ -533,6 +552,8 @@ export class TaskManager extends Manager {
                 reqBuf.set(payload, headerSize);
             }
             const connectManager = this.m_application.connectManager();
+            // 只有 undefined 表示当前入口不可用且尚未发送。0 表示失败，负值表示已收到溢出回复。
+            // 后两种情况都不能换入口重发，业务操作可能已经执行。
             let written: number | undefined;
             if (useFastBuffer) {
                 if (this.m_syncSlotId === 0) {
@@ -548,16 +569,16 @@ export class TaskManager extends Manager {
             if (written === undefined) {
                 const fallbackReply = connectManager.sendSync(clientId, reqBuf.subarray(0, totalLen));
                 return fallbackReply !== null
-                    ? this.unwrapSyncReplyPayload(fallbackReply, fallbackReply.byteLength, version, id, flag)
+                    ? this.decodeSyncResult(fallbackReply, fallbackReply.byteLength, version, id, flag, destination)
                     : null;
             }
             if (written > 0) {
-                return this.unwrapSyncReplyPayload(replyBuf, written, version, id, flag);
+                return this.decodeSyncResult(replyBuf, written, version, id, flag, destination);
             }
             if (written < 0) {
                 const fullReply = connectManager.takeSyncOverflow(clientId);
                 return fullReply !== null
-                    ? this.unwrapSyncReplyPayload(fullReply, fullReply.byteLength, version, id, flag)
+                    ? this.decodeSyncResult(fullReply, fullReply.byteLength, version, id, flag, destination)
                     : null;
             }
             return null;
@@ -652,12 +673,26 @@ export class TaskManager extends Manager {
         const replies = this.m_clients.get(clientId);
         if (!replies) return;
         const expectReply = (envelope.ctrl & EnvelopeCtrl.ExpectReply) !== 0 && envelope.id !== 0;
-        if (!expectReply) {
-            this.emitMessage(replies, eventType, clientId, businessEnvelope(envelope));
+        const reply = expectReply ? replies.beginInbound(envelope) : null;
+        if (expectReply && !reply) return;
+        const listeners = eventType === ETaskEventType.kEvent
+            ? replies.binding?.subscriptions?.match(envelope.id, envelope.ctrl) : undefined;
+        if (listeners) {
+            const result = dispatchSubscription(listeners, businessEnvelope(envelope), !!reply && this.isWaitingSync());
+            if (reply) {
+                // 手动回复、取消、断连或相同键的新帧都会使本次回执资格失效。
+                const finish = (payload: Uint8Array) => {
+                    if (this.m_clients.get(clientId)?.owns(reply)) {
+                        this.send(clientId, { type: EnvelopeType.Response, id: reply.id, seq: reply.seq, payload });
+                    }
+                };
+                if (result instanceof Uint8Array) finish(result);
+                else void result.then(finish, error => this.sendErrorReply(clientId, reply, error));
+            }
             return;
         }
-        const reply = replies.beginInbound(envelope);
         if (!reply) {
+            this.emitMessage(replies, eventType, clientId, businessEnvelope(envelope));
             return;
         }
         const local = replies.binding?.events;
@@ -697,8 +732,30 @@ export class TaskManager extends Manager {
         });
     }
 
-    /** 快速入口只返回载荷视图。协议不匹配返回 null，远端业务错误转为异常。 */
-    private unwrapSyncReplyPayload(frame: Uint8Array, frameLen: number, version: number, expectedId: number, flag: number): Uint8Array | null {
+    /** 普通任务保留 Error 控制位，借用载荷的入口则将远端错误转为异常。 */
+    private decodeSyncResult(
+        frame: Uint8Array,
+        frameLen: number,
+        version: number,
+        expectedId: number,
+        flag: number,
+        destination?: Uint8Array | null,
+    ): Uint8Array | IRuntimeEnvelope | null {
+        if (destination !== undefined) {
+            const reply = decodeEnvelope(frameLen === frame.length ? frame : frame.subarray(0, frameLen));
+            if (reply?.version !== version || reply.type !== EnvelopeType.Response || reply.id !== expectedId || reply.seq !== 0) {
+                return null;
+            }
+            const length = reply.payload.length;
+            if (destination && length <= destination.length) {
+                destination.set(reply.payload);
+                reply.payload = length === destination.length ? destination : destination.subarray(0, length);
+            } else {
+                // 共享接收区会在下一次同步调用时复用。
+                reply.payload = new Uint8Array(reply.payload);
+            }
+            return businessEnvelope(reply);
+        }
         const payload = readEnvelopePayload(frame, frameLen, EnvelopeType.Response, expectedId);
         if (payload === null || envelopePayloadVersion(frame) !== version || envelopePayloadSeq(frame) !== 0) {
             return null;

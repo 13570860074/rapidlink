@@ -33,6 +33,7 @@ const emitDts = () => {
         { stdio: "inherit" },
     );
     copyFileSync("../../LICENSE", "dist/LICENSE");
+    copyFileSync("../../THIRD-PARTY-NOTICES.txt", "dist/THIRD-PARTY-NOTICES.txt");
 };
 
 rmSync("dist", { recursive: true, force: true });

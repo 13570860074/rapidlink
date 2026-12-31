@@ -186,6 +186,7 @@ export interface INativeRuntimeBinding {
     envelopeVersion(): number;
     /** 当前线程是否正在等待同步回复。重入时应在业务处理器返回前回复。 */
     isInSyncWait(): boolean;
+    isFastChannel(clientId: number): boolean;
     /** 本宿主的发现记录，尚未启动时为 null。 */
     hostInfo(): IRuntimeHostInfo | null;
     /** 枚举本机已登记的在线宿主，同一类型可能有多个进程。 */
@@ -205,7 +206,7 @@ export interface INativeRuntimeBinding {
     /** 异步任务返回分配的 ID，0 表示提交失败。回调省略时由 onReply 接收匹配的回复。 */
     taskAsync(clientId: number, flag: number, payload?: Uint8Array | null, callback?: RuntimeAsyncCallback | null): number;
     /** 等待指定客户端的任务回复。业务错误保留在回复的 Error 位中。 */
-    taskSync(clientId: number, flag: number, payload?: Uint8Array | null): IRuntimeEnvelope | null;
+    taskSync(clientId: number, flag: number, payload?: Uint8Array | null, destination?: Uint8Array): IRuntimeEnvelope | null;
     /** 单向发送流帧。打开流时可传 taskId 为 0，成功返回实际流 ID。 */
     stream(clientId: number, taskId: number, type?: RuntimeStreamType, flag?: number, payload?: Uint8Array | null): number;
     /** 异步提交一帧，返回是否受理。完成回调只对应这一帧。 */

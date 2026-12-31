@@ -1,0 +1,88 @@
+name: Build and verify npm candidates
+"on":
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix: &platforms
+        include:
+          - { runner: macos-15, arch: arm64, target: macos-arm64 }
+          - { runner: macos-15-intel, arch: x64, target: macos-x64 }
+          - { runner: ubuntu-24.04, arch: x64, target: linux-x64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64, target: linux-arm64 }
+          - { runner: windows-2022, arch: x64, target: win-x64 }
+          - { runner: windows-11-arm, arch: arm64, target: win-arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          architecture: ${{ matrix.arch }}
+      - run: npx --yes node-gyp@11 install --ensure
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DRAPIDLINK_BUILD_HOST_NODE=ON -DRAPIDLINK_BUILD_CLIENT_NODE=ON
+      - run: cmake --build build --config Release --parallel 3 --target node_native runtime_node
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.target }}
+          if-no-files-found: error
+          path: |
+            host/typescript/prebuilds/*.node
+            client/typescript/prebuilds/*.node
+
+  pack:
+    needs: native
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          merge-multiple: true
+      - name: Build a single set of archives
+        env:
+          RAPIDLINK_PACKAGE_TARGETS: macos-arm64,macos-x64,linux-x64,linux-arm64,win-x64,win-arm64
+        run: |
+          npm --prefix envelope/typescript ci
+          npm --prefix host/typescript ci
+          npm --prefix client/typescript ci
+          npm run pack:release
+          mv build/npm-candidate-* build/candidates
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-candidates
+          if-no-files-found: error
+          path: build/candidates/*.tgz
+
+  verify:
+    needs: pack
+    strategy:
+      fail-fast: false
+      matrix: *platforms
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          architecture: ${{ matrix.arch }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-candidates
+          path: build/candidates
+      - name: Install and test the exact release archives
+        env:
+          RAPIDLINK_TEST_PACKAGES: ${{ github.workspace }}/build/candidates
+        run: |
+          npm --prefix envelope/typescript ci
+          npm --prefix host/typescript ci
+          npm --prefix client/typescript ci
+          npm run test:pack

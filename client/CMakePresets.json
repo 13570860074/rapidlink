@@ -8,6 +8,7 @@
     {
       "name": "msvc-x64-base",
       "hidden": true,
+      "cacheVariables": { "RAPIDLINK_BUILD_CLIENT_NODE": "ON" },
       "generator": "Visual Studio 17 2022",
       "architecture": "x64"
     },
@@ -26,6 +27,7 @@
     {
       "name": "msvc-x86-base",
       "hidden": true,
+      "cacheVariables": { "RAPIDLINK_BUILD_CLIENT_NODE": "ON" },
       "generator": "Visual Studio 17 2022",
       "architecture": "Win32"
     },
@@ -40,6 +42,7 @@
       "hidden": true,
       "generator": "Unix Makefiles",
       "cacheVariables": {
+        "RAPIDLINK_BUILD_CLIENT_NODE": "ON",
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_OSX_DEPLOYMENT_TARGET": "10.15"
       }
@@ -67,6 +70,7 @@
       "hidden": true,
       "generator": "Unix Makefiles",
       "cacheVariables": {
+        "RAPIDLINK_BUILD_CLIENT_NODE": "ON",
         "CMAKE_BUILD_TYPE": "Release"
       }
     },

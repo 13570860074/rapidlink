@@ -103,11 +103,14 @@ export interface IRuntimeEventOptions extends IClientMessage {
     flag?: number;
 }
 
+/** 返回字节参与本帧回执。没有返回值时保留之前回调的结果。 */
+export type RuntimeEventHandler = (message: IRuntimeEnvelope) => Uint8Array | void | Promise<Uint8Array | void>;
+
 /** 登记或更新宿主订阅，payload 可携带业务约定的过滤条件。 */
 export interface IRuntimeSubscriptionOptions extends IClientMessage {
     /** 宿主用来区分事件种类的业务标志。 */
     flag: number;
-    /** 省略时分配新订阅 ID，传入已有订阅 ID 时更新过滤参数。 */
+    /** 省略时按 flag 和载荷字节复用订阅，指定时更新独占的原始订阅。 */
     eventId?: number;
 }
 

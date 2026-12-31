@@ -7,7 +7,7 @@ import type { INativeConnectionBinding } from "./types/native";
 /** 与 client/CMakeLists.txt 中的 RAPIDLINK_NODE_NATIVE_VERSION 保持一致 */
 const NATIVE_VERSION = "v1.0.0";
 
-/** Client 绑定接口版本独立于 npm 包版本和 Host 的 C ABI。 */
+/** 两端的原生绑定共用同一代 SDK ABI，独立于 npm 包版本。 */
 const CLIENT_ABI_VERSION = 1;
 let g_connection: INativeConnectionBinding | undefined;
 
@@ -54,7 +54,12 @@ export function tryLoadNativeConnectionBinding(): INativeConnectionBinding | nul
             `Expected ABI ${CLIENT_ABI_VERSION}, Envelope ${envelopeProtoVersion()}. Rebuild node_native.`,
         );
     }
-    for (const name of ["init", "destroy", "bindChannel", "closeChannel", "sendMsg", "sendSync", "onMsg", "onClose", "runHostAppsString"] as const) {
+    // 随包提供的原生扩展须实现全部方法。自定义传输仍可按能力实现同步收发。
+    for (const name of [
+        "init", "destroy", "bindChannel", "closeChannel", "sendMsg", "sendSync", "sendSyncInto",
+        "registerSyncBuffers", "sendSyncFast", "takeSyncOverflow", "onMsg", "onClose",
+        "onFastChannelState", "runHostAppsString",
+    ] as const) {
         if (typeof connection[name] !== "function") {
             throw new Error(`[@rapidlink/client] Invalid native module: connection.${name} is missing.`);
         }

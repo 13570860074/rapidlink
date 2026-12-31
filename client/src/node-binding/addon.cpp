@@ -6,12 +6,12 @@
 
 namespace
 {
-	/** N-API 模块加载钩子 */
-	napi_value init(napi_env env, napi_value exports)
-	{
-		registerConnectionApi(env, exports);
-		return exports;
-	}
-}
+    /** N-API 模块加载钩子 */
+    napi_value init(napi_env env, napi_value exports)
+    {
+        registerConnectionApi(env, exports);
+        return exports;
+    }
+} // namespace
 
 NAPI_MODULE(node_native, init)

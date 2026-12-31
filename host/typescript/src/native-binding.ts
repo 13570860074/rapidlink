@@ -18,7 +18,7 @@ function platformTag(): string {
     if (process.platform === "darwin") {
         return "macos";
     }
-    return "linux";
+    return process.platform;
 }
 
 /** 映射 Node.js 架构标识到预构建产物命名标签 */
@@ -71,6 +71,16 @@ export function loadNativeRuntimeBinding(): INativeRuntimeBinding {
             `[@rapidlink/host] Incompatible ${fileName}: expected ABI ${ABI_VERSION}, Envelope ${ENVELOPE_VERSION}, ` +
             `got ABI ${abi}, Envelope ${envelope}. Rebuild the runtime_node target.`,
         );
+    }
+    for (const name of [
+        "init", "destroy", "isFastChannel", "isInSyncWait", "hostInfo", "listHosts", "clientInfo", "listClients",
+        "closeClient", "task", "taskAsync", "taskSync", "stream", "streamAsync", "streamSync", "reply", "replyError",
+        "cancel", "eventCount", "eventEnvelopes", "event", "eventAsync", "eventSync", "onOpen", "onClose",
+        "onTask", "onStream", "onEvent", "onCancel", "onReply",
+    ] as const) {
+        if (typeof runtime[name] !== "function") {
+            throw new Error("[@rapidlink/host] Invalid native module: runtime." + name + " is missing.");
+        }
     }
     g_binding = runtime;
     return runtime;

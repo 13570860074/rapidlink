@@ -107,7 +107,7 @@ Encoding and decoding strictly enforce protocol invariants and return `null` (or
 - **Exact Frame Length**: `decodeEnvelope(bytes)` requires `bytes.byteLength === envelopeHeaderSize(version) + payloadLen`; truncated or over-long buffers return `null`. Use `readEnvelopePayload(bytes, byteLength, ...)` when reading a frame stored inside a larger reusable buffer.
 - **Zero-Copy Borrowing**:
   - `decodeEnvelope(bytes).payload` and `readEnvelopePayload(...)` return `Uint8Array.subarray(...)` views backed by the input buffer.
-  - `encodeEnvelope(input, reuseBuffer)` writes in place and returns a `subarray` view of `reuseBuffer` whenever `reuseBuffer.byteLength >= totalSize`; otherwise it allocates a new `Uint8Array`. Copy the returned view if it must outlive the next reuse of `reuseBuffer`.
+  - `encodeEnvelope(input, reuseBuffer)` returns the original array on an exact fit or a view of the frame if the array is larger. It allocates a new array only when the buffer is missing or too small. Invalid fields return `null` and leave the buffer unchanged. Copy the frame before reusing its storage if you need to keep it.
 
 ## Scripts
 

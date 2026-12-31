@@ -9,7 +9,7 @@ namespace rapidlink
 
     class FCreateFastChannelReply : public FReply
     {
-    public:
+      public:
         int32_t stateCode = -1;
         std::string channelName;
 

@@ -1,4 +1,4 @@
-# Internal headers only. Each endpoint consumes the same definitions in its own binary.
+# Shared interfaces. Each endpoint consumes the same definitions in its own binary.
 add_library(rapidlink_common INTERFACE)
 add_library(RapidLink::Common ALIAS rapidlink_common)
 
@@ -19,4 +19,16 @@ target_include_directories(rapidlink_common INTERFACE
 target_include_directories(rapidlink_common SYSTEM INTERFACE
     "${_common_deps}"
     "${_common_deps}/utils"
+)
+
+# Compile the scheduler in each binary with that endpoint's task-platform.h.
+add_library(rapidlink_tasks INTERFACE)
+add_library(RapidLink::Tasks ALIAS rapidlink_tasks)
+target_link_libraries(rapidlink_tasks INTERFACE RapidLink::Common)
+target_sources(rapidlink_tasks INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/task/task-manager.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/task/task-async.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/task/task-sync.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/task/task-stream-service.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/task/task-event-service.cpp"
 )

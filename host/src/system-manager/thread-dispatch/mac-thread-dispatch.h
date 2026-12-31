@@ -4,28 +4,28 @@
 #ifdef __APPLE__
 
 #include <memory>
-#include "thread-dispatch.h"
+#include "dispatch/thread-dispatch.h"
 
 namespace rapidlink
 {
 
-	/** macOS 主线程任务派发器（基于可注销的 CFRunLoopSource） */
-	class FMacThreadDispatch : public FThreadDispatch
-	{
-	public:
-		FMacThreadDispatch();
-		~FMacThreadDispatch() override;
+    /** macOS 主线程任务派发器（基于可注销的 CFRunLoopSource） */
+    class FMacThreadDispatch : public FThreadDispatch
+    {
+      public:
+        FMacThreadDispatch();
+        ~FMacThreadDispatch() override;
 
-		bool start(std::function<void()> handler) override;
-		void stop() override;
-		void wakeup() override;
+        bool start(std::function<void()> handler) override;
+        void stop() override;
+        void wakeup() override;
 
-	private:
-		struct FState;
-		std::unique_ptr<FState> m_state;
+      private:
+        struct FState;
+        std::unique_ptr<FState> m_state;
 
-		static void invoke(void *context);
-	};
+        static void invoke(void *context);
+    };
 } // namespace rapidlink
 
 #endif

@@ -47,8 +47,8 @@
     "test:integration": "npm run build && node test/run.mjs --strict",
     "test:pack": "node test/run.mjs --pack",
     "prepack": "npm run build",
-    "prepublishOnly": "npm run test:pack",
-    "pack:check": "npm pack --dry-run"
+    "prepublishOnly": "node ../../scripts/check-package.mjs --release && npm run test:pack",
+    "pack:check": "node ../../scripts/check-package.mjs"
   },
   "dependencies": {
     "@rapidlink/envelope": "^1.1.0"

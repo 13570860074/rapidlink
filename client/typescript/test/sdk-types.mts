@@ -1,7 +1,7 @@
 /** 从包的公开入口加载声明，覆盖 NodeNext 的目录入口与跨文件类型引用。 */
 import {
     RuntimeAdapter, RuntimeClient, runtimeClient, RuntimeStreamType, RuntimeEnvelopeCtrl,
-    type IRunHostApp, type IRuntimeEnvelope,
+    type IRunHostApp, type IRuntimeEnvelope, type RuntimeEventHandler,
 } from "@rapidlink/client";
 import { ChannelClient, RuntimeClientApplication, type ConnectManager, type TaskManager, InitHostTask, loadNativeConnectionBinding } from "@rapidlink/client/advanced";
 import { EnvelopeCtrl, EnvelopeType, type IEnvelope } from "@rapidlink/envelope";
@@ -120,3 +120,18 @@ connections.bindChannel(12500, (_cid, host) => {
     host.hostPort;
     if (host) channels.connectChannelAsync(host.hostPort);
 });
+
+const onUpdate: RuntimeEventHandler = msg => msg.payload;
+const update = adapter.subscribe(46, onUpdate);
+adapter.subscribe(46, null, async msg => msg.payload);
+adapter.subscribe({ flag: 46, payload: Uint8Array.of(1) }, msg => msg.payload);
+adapter.unsubscribe(update);
+adapter.unsubscribe(onUpdate);
+// @ts-expect-error 传入过滤参数时还需要回调。
+adapter.subscribe(46, Uint8Array.of(1));
+// @ts-expect-error 自动回执只接受业务字节。
+adapter.subscribe(46, () => "invalid");
+
+const receiver = new Uint8Array(64);
+const buffered: IRuntimeEnvelope | null = adapter.taskSync({ flag: 42 }, receiver);
+adapter.taskSync({ flag: 42 }, null);

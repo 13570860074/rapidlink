@@ -10,8 +10,8 @@
 std::unique_ptr<SharedMemoryClient> createSharedMemoryClient()
 {
 #ifdef _WIN32
-	return std::unique_ptr<SharedMemoryClient>(new WindowsSharedMemoryClient());
+    return std::unique_ptr<SharedMemoryClient>(new WindowsSharedMemoryClient());
 #else
-	return std::unique_ptr<SharedMemoryClient>(new PosixSharedMemoryClient());
+    return std::unique_ptr<SharedMemoryClient>(new PosixSharedMemoryClient());
 #endif
 }

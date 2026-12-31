@@ -7,5 +7,5 @@ export type {
     IRuntimeEnvelope,
     IRuntimeTaskOptions, IRuntimeAsyncTaskOptions, IRuntimeStreamOptions,
     IRuntimeSubscriptionOptions, IRuntimeEventOptions, IRuntimeReplyOptions, IRuntimeCancelOptions,
-    RuntimeAsyncCallback,
+    RuntimeAsyncCallback, RuntimeEventHandler,
 } from "./types/message";

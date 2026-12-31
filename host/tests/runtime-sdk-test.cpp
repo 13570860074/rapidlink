@@ -1,13 +1,15 @@
 #include "runtime-sdk-cpp.h"
 #include "runtime-sdk.hpp"
 #include "envelope.h"
-#include "runtime-api/runtime-internal.h"
+#include "dispatch/runtime-internal.h"
 #include "host-registry/host-record.h"
+#include "host-registry/snapshot.h"
+#include <new>
 #include "protocol/core/init-client-task.h"
 #include "protocol/core/init-host-task.h"
 #include "protocol/core/query-host-info-reply.h"
-#include "../src/task-manager/task-call-stack.h"
-#include "../src/task-manager/task-replies.h"
+#include "task/task-call-stack.h"
+#include "task/task-replies.h"
 #ifdef _WIN32
 #include "host-manager/host-registry-writer.h"
 #endif
@@ -20,8 +22,21 @@
 #include <vector>
 
 static int failures = 0;
-#define CHECK(condition) do { if (!(condition)) { ++failures; std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition); } } while (0)
-struct Received { uint32_t client; runtime_envelope_t envelope; std::vector<uint8_t> payload; };
+#define CHECK(condition)                                                                                               \
+    do                                                                                                                 \
+    {                                                                                                                  \
+        if (!(condition))                                                                                              \
+        {                                                                                                              \
+            ++failures;                                                                                                \
+            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition);                                           \
+        }                                                                                                              \
+    } while (0)
+struct Received
+{
+    uint32_t client;
+    runtime_envelope_t envelope;
+    std::vector<uint8_t> payload;
+};
 static std::vector<Received> received;
 static runtime_sdk_library_t library = {};
 static int callbackContext = 0;
@@ -58,18 +73,10 @@ static envelope_t envelope(uint64_t id, uint16_t type = RUNTIME_MESSAGE_REQUEST)
 static void checkWire()
 {
     const uint8_t payload[] = {0, 255, 128};
-    const uint8_t golden[] = {
-        1, 0, 0, 0,
-        1, 0,
-        0x10, 0,
-        0x12, 0x34, 0x56, 0x78, 0x09, 0x00, 0x00, 0x00,
-        0x34, 0x12, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00,
-        0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe,
-        0, 0, 0, 0, 0, 0, 0, 0,
-        0x98, 0xba, 0xdc, 0xfe,
-        3, 0, 0, 0,
-        0, 255, 128
-    };
+    const uint8_t golden[] = {1,    0,    0,    0,    1,    0,    0x10, 0,    0x12, 0x34, 0x56, 0x78, 0x09,
+                              0x00, 0x00, 0x00, 0x34, 0x12, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x10, 0x32,
+                              0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe, 0,    0,    0,    0,    0,    0,    0,
+                              0,    0x98, 0xba, 0xdc, 0xfe, 3,    0,    0,    0,    0,    255,  128};
     envelope_t input = envelope(UINT64_C(0x0000000978563412));
     input.ctrl = RUNTIME_CTRL_EXPECT_REPLY;
     input.seq = UINT64_C(0x0000000500001234);
@@ -90,8 +97,8 @@ static void checkWire()
     envelope_t output = {};
     CHECK(envelope_decode(encoded, written, &output));
     CHECK(output.causalityId == input.causalityId && output.reserved == 0ULL);
-    CHECK(output.id == input.id && output.type == input.type && output.ctrl == input.ctrl &&
-          output.seq == input.seq && output.flag == input.flag);
+    CHECK(output.id == input.id && output.type == input.type && output.ctrl == input.ctrl && output.seq == input.seq &&
+          output.flag == input.flag);
     // SDK 只暴露业务字段，借用原始载荷，不改写线格式控制位。
     output.ctrl |= ENVELOPE_CTRL_SYNC;
     const auto message = runtime_message_view(output);
@@ -141,7 +148,8 @@ static void checkHostRecordJson()
           R"("envelopeProtoVersion":1,"metadata":"AP8B","metadataEncoding":"base64"}]})");
     CHECK(rapidlink::serializeHostListJson({}) == R"({"magic":"RAPIDLINK_V1","hosts":[]})");
 
-    const char *escapedRecord = R"({"hostPort":12501,"processId":2,"hostType":"CAD\"\\\ud83d\ude80","metadata":"\u4e2d\n"})";
+    const char *escapedRecord =
+        R"({"hostPort":12501,"processId":2,"hostType":"CAD\"\\\ud83d\ude80","metadata":"\u4e2d\n"})";
     CHECK(parseHostRecordJson(escapedRecord, record));
     CHECK(record.hostType == "CAD\"\\\xF0\x9F\x9A\x80");
     CHECK(std::string(record.metadata.begin(), record.metadata.end()) == "\xE4\xB8\xAD\n");
@@ -150,14 +158,12 @@ static void checkHostRecordJson()
     CHECK(parseHostRecordJson(text, copy));
     CHECK(copy.hostType == record.hostType && copy.metadata == record.metadata);
     CHECK(!parseHostRecordJson(text + '\0' + "tail", copy));
-    for (const char *invalid : {
-        "[]", "{}", R"({"hostPort":12500})", R"({"hostPort":1,"processId":0})",
-        R"({"hostPort":1,"processId":1,})", R"({"hostPort":1,"processId":1}tail)",
-        R"({"hostPort":2147483648,"processId":1})", R"({"hostPort":1,"processId":4294967296})",
-        R"({"hostPort":1,"processId":1,"envelopeProtoVersion":0})",
-        R"({"hostPort":1,"processId":1,"metadata":[]})",
-        R"({"hostPort":1,"processId":1,"metadataEncoding":1})",
-        R"({"hostPort":1,"processId":1,"hostType":"\ud83d"})"})
+    for (const char *invalid :
+         {"[]", "{}", R"({"hostPort":12500})", R"({"hostPort":1,"processId":0})", R"({"hostPort":1,"processId":1,})",
+          R"({"hostPort":1,"processId":1}tail)", R"({"hostPort":2147483648,"processId":1})",
+          R"({"hostPort":1,"processId":4294967296})", R"({"hostPort":1,"processId":1,"envelopeProtoVersion":0})",
+          R"({"hostPort":1,"processId":1,"metadata":[]})", R"({"hostPort":1,"processId":1,"metadataEncoding":1})",
+          R"({"hostPort":1,"processId":1,"hostType":"\ud83d"})"})
     {
         CHECK(!parseHostRecordJson(invalid, copy));
     }
@@ -286,10 +292,10 @@ static void checkAsyncReplies()
         CHECK(reply == nullptr);
         ++*static_cast<int *>(data);
     };
-    CHECK(replies.add({10, 17, 1}, {1, cancel, &cancelled}));
-    CHECK(replies.add({10, 17, 2}, {2, cancel, &cancelled}));
-    CHECK(replies.add({20, 17, 2}, {3, countCallback, &replied}));
-    CHECK(!replies.add({20, 17, 2}, {4, cancel, &cancelled}));
+    CHECK(replies.add({10, 17, 1}, {1, cancel, &cancelled, false}));
+    CHECK(replies.add({10, 17, 2}, {2, cancel, &cancelled, false}));
+    CHECK(replies.add({20, 17, 2}, {3, countCallback, &replied, false}));
+    CHECK(!replies.add({20, 17, 2}, {4, cancel, &cancelled, false}));
     CHECK(replies.cancel(10, 17, 2) && cancelled == 1);
     CHECK(!replies.cancel(10, 17, 2));
     CHECK(replies.cancel(10, 17) && cancelled == 2);
@@ -314,10 +320,10 @@ static void checkAsyncReplies()
         CHECK(reply == nullptr);
         auto *ctx = static_cast<Reentrant *>(data);
         CHECK(!ctx->replies->cancel(client));
-        CHECK(ctx->replies->add({client, 31, 0}, {7, countCallback, &ctx->count}));
+        CHECK(ctx->replies->add({client, 31, 0}, {7, countCallback, &ctx->count, false}));
     };
-    CHECK(replies.add({10, 17, 1}, {5, reenter, &context}));
-    CHECK(replies.add({10, 17, 2}, {6, cancel, &cancelled}));
+    CHECK(replies.add({10, 17, 1}, {5, reenter, &context, false}));
+    CHECK(replies.add({10, 17, 2}, {6, cancel, &cancelled, false}));
     CHECK(replies.cancel(10) && cancelled == 3 && context.count == 0);
     CHECK(replies.cancel() && !replies.cancel() && context.count == 1);
 
@@ -328,8 +334,8 @@ static void checkAsyncReplies()
         ++ctx->count;
         ctx->replies->cancel();
     };
-    CHECK(replies.add({10, 17, 1}, {8, destroy, &context}));
-    CHECK(replies.add({10, 17, 2}, {9, cancel, &cancelled}));
+    CHECK(replies.add({10, 17, 1}, {8, destroy, &context, false}));
+    CHECK(replies.add({10, 17, 2}, {9, cancel, &cancelled, false}));
     CHECK(replies.take({10, 17, 1}, 9, wait));
     wait.invoke(10, &reply);
     CHECK(context.count == 2 && cancelled == 4);
@@ -371,12 +377,9 @@ static void checkOoHostLive()
     bool foundSelf = false;
     for (uint32_t i = 0U; i < hostCount; ++i)
     {
-        if (hosts[i].hostPort == boundPort &&
-            hosts[i].hostType != NULL &&
-            std::strcmp(hosts[i].hostType, "cpp-oo-host") == 0 &&
-            hosts[i].metadataSize == sizeof(kOoBinaryMeta) &&
-            hosts[i].metadata != NULL &&
-            std::memcmp(hosts[i].metadata, kOoBinaryMeta, sizeof(kOoBinaryMeta)) == 0)
+        if (hosts[i].hostPort == boundPort && hosts[i].hostType != NULL &&
+            std::strcmp(hosts[i].hostType, "cpp-oo-host") == 0 && hosts[i].metadataSize == sizeof(kOoBinaryMeta) &&
+            hosts[i].metadata != NULL && std::memcmp(hosts[i].metadata, kOoBinaryMeta, sizeof(kOoBinaryMeta)) == 0)
         {
             foundSelf = true;
             break;
@@ -418,7 +421,8 @@ static void checkWindowsHostRegistry()
     const DWORD tempLen = ::GetTempPathW(MAX_PATH, tempBase);
     CHECK(tempLen > 0U && tempLen < MAX_PATH);
 
-    const std::wstring rootW = std::wstring(tempBase) + L"rapidlink-reg-test-" + std::to_wstring(::GetCurrentProcessId());
+    const std::wstring rootW =
+        std::wstring(tempBase) + L"rapidlink-reg-test-" + std::to_wstring(::GetCurrentProcessId());
     ::CreateDirectoryW(rootW.c_str(), NULL);
     const std::wstring fileW = rootW + L"\\plain-file";
     HANDLE hFile = ::CreateFileW(fileW.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -481,18 +485,36 @@ int main(int argc, char **argv)
     {
         return failures == 0 ? 0 : 1;
     }
-    if (argc != 4)
+    if (argc != 5)
     {
         return 2;
     }
     CHECK(runtime_abi_version() == 0U);
     CHECK(runtime_init(NULL) == RUNTIME_SDK_FALSE);
+    runtime_event_item_t previousItem = {};
+    runtime_event_item_t *oldItems = &previousItem;
+    uint32_t oldCount = 8;
+    CHECK(!runtime_event_envelopes(0, &oldItems, &oldCount) && !oldItems && !oldCount);
+    runtime_envelope_t previousReply = {};
+    uint8_t storage[4] = {};
+    runtime_reply_buffer_t output = {storage, sizeof(storage), {}, &previousReply};
+    output.reply.id = 8;
+    CHECK(!runtime_sync_task(NULL, &output) && !output.overflow && !output.reply.id);
+    CHECK(output.data == storage && output.capacity == sizeof(storage));
+    runtime_host_info_t previousHost = {};
+    runtime_host_info_t *oldHost = &previousHost;
+    oldCount = 8;
+    CHECK(!rapidlink::listHostSnapshot(&oldHost, &oldCount,
+                                       []() -> std::vector<rapidlink::HostRecord> { throw std::bad_alloc(); }));
+    CHECK(!oldHost && !oldCount);
     CHECK(runtime_sdk_loader::open(NULL, argv[1]) == RUNTIME_SDK_INVALID_ARGUMENT);
     CHECK(runtime_sdk_loader::open(&library, NULL) == RUNTIME_SDK_INVALID_ARGUMENT);
     CHECK(runtime_sdk_loader::open(&library, "no_such_runtime.dll") == RUNTIME_SDK_INVALID_STATE);
     CHECK(runtime_sdk_loader::open(&library, argv[2]) == RUNTIME_SDK_INVALID_STATE);
     CHECK(!runtime_sdk_loader::is_loaded(&library));
     CHECK(runtime_sdk_loader::open(&library, argv[3]) == RUNTIME_SDK_ABI_MISMATCH);
+    CHECK(!runtime_sdk_loader::is_loaded(&library));
+    CHECK(runtime_sdk_loader::open(&library, argv[4]) == RUNTIME_SDK_ABI_MISMATCH);
     CHECK(!runtime_sdk_loader::is_loaded(&library));
     if (runtime_sdk_loader::open(&library, argv[1]) != RUNTIME_SDK_OK)
     {
@@ -587,10 +609,11 @@ int main(int argc, char **argv)
     CHECK(!runtime_sync_event(&invalidEvent, &out) && !out);
     std::thread foreign([&]() {
         runtime_task_options_t options = {};
-        runtime_envelope_t *reply = reinterpret_cast<runtime_envelope_t *>(0x1);
+        runtime_reply_buffer_t reply = {};
+        reply.reply.id = 7;
         runtime_event_item_t *items = reinterpret_cast<runtime_event_item_t *>(0x1);
         uint32_t count = 42U;
-        CHECK(!runtime_sync_task(&options, &reply) && !reply);
+        CHECK(!runtime_sync_task(&options, &reply) && !reply.reply.id && !reply.overflow);
         CHECK(!runtime_event_envelopes(0, &items, &count) && !items && count == 0U);
         CHECK(!runtime_init_external(&externalInit, wakeupCb, &wakeupCount));
         CHECK(!runtime_off(listener1));
@@ -626,13 +649,13 @@ int main(int argc, char **argv)
 
     CHECK(!runtime_task(NULL));
     CHECK(!runtime_async_task(NULL, NULL, NULL));
-    runtime_envelope_t *syncReply = reinterpret_cast<runtime_envelope_t *>(0x1);
-    CHECK(!runtime_sync_task(NULL, &syncReply));
-    CHECK(syncReply == NULL);
+    output.reply.id = 7;
+    CHECK(!runtime_sync_task(NULL, &output));
+    CHECK(!output.reply.id && !output.overflow && output.data == storage && output.capacity == sizeof(storage));
     CHECK(!runtime_sync_task(NULL, NULL));
     CHECK(!runtime_stream(NULL));
     CHECK(!runtime_async_stream(NULL, NULL, NULL));
-    syncReply = reinterpret_cast<runtime_envelope_t *>(0x1);
+    runtime_envelope_t *syncReply = reinterpret_cast<runtime_envelope_t *>(0x1);
     CHECK(!runtime_sync_stream(NULL, &syncReply));
     CHECK(syncReply == NULL);
     CHECK(!runtime_sync_stream(NULL, NULL));

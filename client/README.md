@@ -1,9 +1,87 @@
 # RapidLink Client (`client/`)
 
-`client/` 是 RapidLink 的跨平台客户端通信运行时模块，与同级 `common/`、`envelope/`、`host/`、`3rdparty/` 完全自包含协同构建，零外部仓库与零 `rapidbuf` 依赖：
+`client/` 提供独立原生 Client 和 TypeScript SDK。两者复用 WebSocket 握手、共享内存传输和宿主发现逻辑。浏览器入口使用纯 TypeScript。
 
-- `src/`：服务于 `@rapidlink/client` 的 C++17 原生客户端加速内核（`HostManager` 本地文件锁宿主表零探测读取、WebSocket 客户端、`protocol/core/` 标准 JSON 控制任务握手、每连接独占 Fast Track 共享内存加速通道、`sendSync` 主线程嵌套同步等待），其中 N-API 接口封装位于 `src/node-binding/`，跨线程主循环调度基于 Node.js `libuv`；
-- `typescript/`：TypeScript 客户端包（`@rapidlink/client`），通过 `"import"`（Node.js / Electron 原生加载器入口）与 `"browser"`（纯浏览器宿主同端口 HTTP 发现 + WebSocket / HTTP 同步长轮询 + WASM `SharedArrayBuffer` 入口）条件导出统一跨端 API。
+## ABI v1 使用约定
+
+加载器启动时校验 ABI v1、Envelope v1 和本端必需的导出。任务、流和事件的异步接口直接接收回调函数指针。传入 `NULL` 时，普通回复由 `onReply` 处理。
+
+同步调用失败时，结果指针、计数和回复字段会清空。`data`、`capacity` 仍归调用方，复用前要释放上次返回的独立结果。Python 与 C# 的版本查询在关闭后仍返回加载时的值。需要记录回调异常时，可设置 Python 的 `on_callback_error` 或 C# 的 `CallbackError`。报告函数在原回调线程执行，唤醒回调可能来自后台线程。
+
+## 原生接入
+
+从仓库根目录执行以下命令即可生成独立 SDK。该目标不需要 Node.js 或 libuv。
+
+```bash
+cmake -S client -B build/client-sdk -DCMAKE_BUILD_TYPE=Release
+cmake --build build/client-sdk --config Release --parallel
+cmake --install build/client-sdk --config Release --prefix ./dist/client-sdk
+```
+
+| 语言 | 安装目录中的入口 | 按连接发起同步请求 |
+| --- | --- | --- |
+| C | `include/client-sdk.h` 或 `loader/c/client-sdk-c.h` | `rl_client_sync_task(&options, &out)` |
+| C++ | `include/client-sdk.hpp`，动态加载时先包含 `loader/cpp/client-sdk-cpp.h` | `client.adapter(id).taskSync(options, out)` |
+| Python | `python/rapidlink_client.py` 和 `python/_rapidlink_runtime.py` | `peer.task_sync(flag, data, buffer)` |
+| C# | `csharp/RapidLinkClient.cs` 和 `csharp/RuntimeEndpoint.cs` | `peer.TaskSync(flag, data, buffer, out ctrl)` |
+
+原生 Client 每个动态库实例使用一个所属线程。通过 `rl_client_init_external` 注册唤醒函数。这个函数可能在后台线程运行，只应通知所属线程执行 `rl_client_poll()`。也可以传空回调，在自己的主循环里主动轮询。握手、收发、回调和退出都在所属线程完成。同步调用期间对端需要有独立的执行线程或进程驱动其主循环。
+
+1. 用 `rl_client_list_hosts` 枚举本机宿主，或直接提供已知端口。用 `rl_client_connect` 发起连接。返回真代表接受请求，握手结束时回调一次。失败或销毁时 ID 为零。
+2. 通过 `rl_client_on` 注册监听。按回调中的连接 ID 选择适配器。回包沿用消息的 `id` 和 `seq`。同步重入时必须当场回复或取消。等待结束后才派发延迟的异步回调。
+3. `rl_client_sync_task` 的 `out` 先清零，需要复用时再填写 `data` 和 `capacity`。传 `NULL` 作为整个输出参数只等待完成。同步流和事件的独立回复、宿主信息快照由 `rl_client_free` 释放。回调参数仅在回调内有效。
+4. `rl_client_close` 关闭一条连接。`rl_client_destroy` 终止整个会话。C++ 适配器只保存本地连接 ID，断连或重启后必须重新获取。动态加载器应在最外层调用和回调返回后卸载。
+
+### 同步任务的回复缓冲区
+
+每次只发送一次请求。缓冲区足够时，非空载荷写入原缓冲区。未提供缓冲区或容量不足时，运行时返回完整的独立回复，原缓冲区不变。嵌套反调为每层准备独立的输出区。
+
+```c
+uint8_t storage[1024];
+runtime_reply_buffer_t out = {0};
+out.data = storage;              /* 可省略这两行，使用独立回复 */
+out.capacity = sizeof(storage);
+if (rl_client_sync_task(&options, &out)) {
+    /* 读取 out.reply.ctrl、out.reply.payload 和 out.reply.payloadLen */
+    if (out.overflow) rl_client_free(out.overflow);
+}
+```
+
+- C 和 C++ 读取 `out.reply` 后，仅释放非空的 `out.overflow`。调用方保留 `data` 的所有权。C++ 直接调用 `peer.taskSync(options)` 得到的非空指针由 `peer.free` 释放。
+- Python 的 `peer.task_sync(flag, data)` 返回的 `Envelope.payload` 为 `bytes`，提供 `buffer` 时为有效区间的 `memoryview`。需要长期持有时先复制。
+- C# 的 `peer.TaskSync(flag, data)` 返回 `RuntimeEnvelope`。指定数组的重载 `peer.TaskSync(flag, data, buffer, out ctrl)` 返回 `ArraySegment<byte>?`。仅使用其有效区间，可保留 `Array` 用于下次调用。
+
+Python 示例假定 `library_path` 指向 Client 动态库，`port` 指向已启动的回显宿主。
+
+```python
+from threading import Event
+from rapidlink_client import RuntimeClient, EnvelopeCtrl
+
+ready = Event()
+with RuntimeClient(library_path) as client:
+    opened = []
+    if not client.init_external(ready.set) or not client.connect(port, opened.append):
+        raise RuntimeError("Client startup failed")
+    while not opened:
+        ready.wait()
+        ready.clear()
+        while client.poll():
+            pass
+    peer = opened[0]
+    if peer is None:
+        raise ConnectionError("Handshake failed")
+    result = peer.task_sync(1, b"hello", bytearray(64))
+    if result is not None:
+        if result.ctrl & EnvelopeCtrl.ERROR:
+            raise RuntimeError(bytes(result.payload))
+        print(bytes(result.payload))
+```
+
+完整的双端示例见 [C++](tests/native-test.cpp)、[Python](tests/test_client.py) 和 [C#](tests/ClientBinding.cs)。从源码接入 C# 时，公共文件在 `common/dispatch/RuntimeEndpoint.cs`。
+
+## TypeScript 接入
+
+Node.js 由 `src/node-binding/` 接入 libuv，与独立原生 SDK 共用连接层和 C++ 同步等待栈。TypeScript 保留跨通道的异步调度和原始帧接口，便于同一应用混用原生、浏览器和 WASM 通道。
 
 插件通过 `RuntimeClient` 发现宿主并注册自己创建的 [RuntimeAdapter](typescript/README.md#按连接使用-runtimeadapter)，每个实例只处理一条连接上的[业务调用](typescript/README.md#业务调用)。TypeScript 编解码器由 npm 安装，原生扩展使用仓库的 C++ 编解码器。两者均采用 [Envelope v1](../envelope/README.md) 的 48 字节定长包头。按 ID 收发的 `ChannelClient`、原生绑定、控制协议和内部管理器位于 `@rapidlink/client/advanced`。详见 [SDK 入口](typescript/README.md#sdk-入口)。
 
@@ -15,10 +93,25 @@
      返回的宿主表可以包含 `12530` 及以上端口。若所有入口都不可用，浏览器无法自动发现更高端口的宿主，已知端口时可用 `client.registerAdapterAsync(port, adapter)` 直连。
    - **WASM 同页虚拟宿主**通过 `registerLocalHost` 注册。省略 `hostPort` 时从 `100001` 自动分配。手动指定的 `hostPort` 和 Hub 的 `virtualPort` 必须是 `65536..2147483647` 的整数，传入 `0` 或其他无效值会抛出 `RangeError`。
 2. **透明 Fast Track 共享内存加速与浏览器同步回退**：
-   - 原生客户端在 WebSocket 完成标准 JSON 控制握手后，自动通过 `CreateFastChannelTask`（`0xFFFF0005`）协商升级至每连接独占共享内存通道（单分片 `1 MiB`，最大重组 `64 MiB`），支持 `sendAsync` 异步请求与 `sendRequestSync` 零拷贝同步调用；升级超时时回退至 WebSocket，纯浏览器环境则通过 WebSocket 承载异步消息并配合同端口 `POST /.rapidlink/v1/wheel` 长轮询支持 `sendSync` 同步及嵌套重入调用。
+   - 原生客户端在 WebSocket 完成标准 JSON 控制握手后，自动通过 `CreateFastChannelTask`（`0xFFFF0005`）协商升级至每连接独占共享内存通道（单分片 `1 MiB`，最大重组 `64 MiB`），支持 `sendAsync` 异步请求与 `sendRequestSync` 同步借用回复视图；升级超时时回退至 WebSocket，纯浏览器环境则通过 WebSocket 承载异步消息并配合同端口 `POST /.rapidlink/v1/wheel` 长轮询支持 `sendSync` 同步及嵌套重入调用。
    - 升级成功后，共享内存收发故障会关闭对应连接，等待中的请求按断连规则结算。重新连接后，由业务判断是否重新提交命令。
    - WebSocket 主线程批次尚未转交完时，新消息继续入队。同槽合并的多帧在同步反调重入时也保持接收顺序。
    - `CreateFastChannel` 请求载荷为 `{}`。回复槽状态为 2 时，客户端读完后原子清零并通过原有请求信号量或事件唤醒宿主。普通回复无需额外通知。
+
+## 事件订阅
+
+每条连接按 `flag` 和过滤参数的字节内容复用宿主订阅。第一次登记发送 Open，最后一次退订发送 End。过滤条件只在登记时比较，后续事件按远端 ID 分发。不同连接、不同标志或不同过滤字节各自独立。
+
+| Client 适配器 | 登记并取得本地句柄 | 移除一次 | 移除本连接上同一回调的全部登记 |
+|---|---|---|---|
+| TypeScript | `const h = peer.subscribe(42, filter, fn)` | `peer.unsubscribe(h)` | `peer.unsubscribe(fn)` |
+| Python | `h = peer.subscribe(42, data, fn)` | `peer.unsubscribe(h)` | `peer.unsubscribe(fn)` |
+| C# | `ulong h = peer.Subscribe(42, data, fn)` | `peer.Unsubscribe(h)` | `peer.Unsubscribe(fn)` |
+| C++ | `uint64_t h = peer.subscribe(options, fn, user)` | `peer.unsubscribe(h)` | `peer.unsubscribe(fn)` |
+
+TypeScript、Python 和 C# 可省略过滤参数，回调接收一条业务消息。回调按登记顺序执行，要求回执时采用最后一个返回的字节数组，没有结果时回复空字节。C# 可传入 `Action<RuntimeEnvelope>` 或 `Func<RuntimeEnvelope, byte[]>`。C++ 使用 `runtime_event_callback_t`，回调内可用 `reply` 回复，未回复时自动回空字节。回调内退订不会中断本轮快照，C++ 的 `user` 需在本轮派发结束前保持有效。
+
+带回调时返回的句柄仅用于退订。需要主动触发事件时，可从消息的 `id` 取得远端 ID，或使用不带回调的原始订阅。原始调用和 C 的 `rl_client_subscribe` 返回共享的远端 ID，每次成功登记都要配对一次退订。收到远端 End 或连接关闭时自动清理。登记失败返回 0，退订失败返回假。
 
 ## 调用与回调
 
@@ -50,7 +143,7 @@ Client 同步等待 A 时，B 独立发来的 `taskSync` 会在进入 JS 监听�
 
 ## 原生模块
 
-Client 绑定的 ABI 版本为 1，与 Host 的 C ABI 独立。加载器校验 `abiVersion()`、`envelopeVersion()` 和必需方法。当前平台缺少预构建文件时，`RuntimeClient` 可以回退到 HTTP 发现和 WebSocket。文件存在但加载失败或版本不匹配时，`init()` 会抛出错误。
+Client 与 Host 共用 ABI v1，通信使用 Envelope v1。加载器校验 `abiVersion()`、`envelopeVersion()` 和必需方法。当前平台缺少预构建文件时，`RuntimeClient` 可以回退到 HTTP 发现和 WebSocket。文件存在但加载失败或版本不匹配时，`init()` 会抛出错误。
 
 同一个原生模块只能绑定一个 Node.js 环境的 libuv 事件循环。这个环境中的多个 `RuntimeClient` 可以共享模块。另一个 Worker 同时加载会得到 `ERR_RAPIDLINK_NATIVE_IN_USE`。销毁单个 Runtime 不会转移所有权，所属环境退出后其他 Worker 才能接管。仅使用浏览器入口和 WASM SAB 的 Worker 不受此限制。
 

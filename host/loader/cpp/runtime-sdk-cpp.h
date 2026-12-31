@@ -13,7 +13,7 @@ namespace runtime_sdk_detail
         static const runtime_sdk_api_t *instance = NULL;
         return instance;
     }
-}
+} // namespace runtime_sdk_detail
 
 /** 选择后续转发的目标。切换前须用原库释放其分配的结果，并结束正在执行的调用。 */
 inline void runtime_sdk_set_api_ptr(const runtime_sdk_api_t *api)
@@ -49,10 +49,12 @@ inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_init(const runtime_init_optio
 }
 
 /** 由宿主接管事件循环。唤醒回调可来自后台线程，应通知初始化线程调用 runtime_poll。 */
-inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_init_external(const runtime_init_options_t *options, runtime_wakeup_callback_t onWakeup, void *userData)
+inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_init_external(const runtime_init_options_t *options,
+                                                                 runtime_wakeup_callback_t onWakeup, void *userData)
 {
     const runtime_sdk_api_t *api = runtime_sdk_detail::current_api();
-    return api != NULL && api->runtime_init_external != NULL ? api->runtime_init_external(options, onWakeup, userData) : RUNTIME_SDK_FALSE;
+    return api != NULL && api->runtime_init_external != NULL ? api->runtime_init_external(options, onWakeup, userData)
+                                                             : RUNTIME_SDK_FALSE;
 }
 
 /** 请求停止当前服务。若在业务回调内调用，资源释放会推迟到最外层退出。 */
@@ -164,24 +166,33 @@ inline uint32_t RUNTIME_SDK_CALL runtime_event_count(uint32_t flag)
 }
 
 /** 读取订阅快照及过滤载荷，使用后将数组首地址传给 runtime_free。 */
-inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_event_envelopes(uint32_t flag, runtime_event_item_t **outItems, uint32_t *outCount)
+inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_event_envelopes(uint32_t flag, runtime_event_item_t **outItems,
+                                                                   uint32_t *outCount)
 {
     const runtime_sdk_api_t *api = runtime_sdk_detail::current_api();
-    return api != NULL && api->runtime_event_envelopes != NULL ? api->runtime_event_envelopes(flag, outItems, outCount) : RUNTIME_SDK_FALSE;
+    if (!api || !api->runtime_event_envelopes)
+    {
+        if (outItems)
+            *outItems = NULL;
+        if (outCount)
+            *outCount = 0;
+        return RUNTIME_SDK_FALSE;
+    }
+    return api->runtime_event_envelopes(flag, outItems, outCount);
 }
 
 /** 向客户端提交单向任务，返回分配的任务 ID，失败返回 0。 */
 inline uint64_t RUNTIME_SDK_CALL runtime_task(const runtime_task_options_t *options)
 {
     const runtime_sdk_api_t *api = runtime_sdk_detail::current_api();
-    return api != NULL && api->runtime_task != NULL ? api->runtime_task(options) : 0ULL;
+    return api != NULL && api->runtime_task != NULL ? api->runtime_task(options) : static_cast<uint64_t>(0);
 }
 
 /** 单向发送流帧。打开时可自动分配流 ID，后续帧和结束帧复用该 ID。 */
 inline uint64_t RUNTIME_SDK_CALL runtime_stream(const runtime_stream_options_t *options)
 {
     const runtime_sdk_api_t *api = runtime_sdk_detail::current_api();
-    return api != NULL && api->runtime_stream != NULL ? api->runtime_stream(options) : 0ULL;
+    return api != NULL && api->runtime_stream != NULL ? api->runtime_stream(options) : static_cast<uint64_t>(0);
 }
 
 /** 按原连接、任务 ID 和帧序号回复一次，重复回复会失败。 */
@@ -206,34 +217,42 @@ inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_cancel(const runtime_cancel_o
 }
 
 /** 异步提交任务，成功返回可用于取消的任务 ID。提交失败不登记回调。 */
-inline uint64_t RUNTIME_SDK_CALL runtime_async_task(const runtime_task_options_t *options, const runtime_task_callback_t *callback, void *userData)
+inline uint64_t RUNTIME_SDK_CALL runtime_async_task(const runtime_task_options_t *options,
+                                                    runtime_task_callback_t callback, void *userData)
 {
     const runtime_sdk_api_t *api = runtime_sdk_detail::current_api();
-    return api != NULL && api->runtime_async_task != NULL ? api->runtime_async_task(options, callback, userData) : 0ULL;
+    return api != NULL && api->runtime_async_task != NULL ? api->runtime_async_task(options, callback, userData)
+                                                          : static_cast<uint64_t>(0);
 }
 
 /** 请求对端确认这一帧，回调通过原始 userData 关联提交时的上下文。 */
-inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_async_stream(const runtime_stream_options_t *options, const runtime_stream_callback_t *callback, void *userData)
+inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_async_stream(const runtime_stream_options_t *options,
+                                                                runtime_stream_callback_t callback, void *userData)
 {
     const runtime_sdk_api_t *api = runtime_sdk_detail::current_api();
-    return api != NULL && api->runtime_async_stream != NULL ? api->runtime_async_stream(options, callback, userData) : RUNTIME_SDK_FALSE;
+    return api != NULL && api->runtime_async_stream != NULL ? api->runtime_async_stream(options, callback, userData)
+                                                            : RUNTIME_SDK_FALSE;
 }
 
-/** 在主线程等待任务回复。返回的消息和载荷共同占用一块内存，使用 runtime_free 释放一次。 */
-inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_sync_task(const runtime_task_options_t *options, runtime_envelope_t **outReply)
+inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_sync_task(const runtime_task_options_t *options,
+                                                             runtime_reply_buffer_t *out)
 {
     const runtime_sdk_api_t *api = runtime_sdk_detail::current_api();
-    if (api == NULL || api->runtime_sync_task == NULL)
+    if (!api || !api->runtime_sync_task)
     {
-        if (outReply != NULL)
-            *outReply = NULL;
+        if (out)
+        {
+            out->reply = runtime_envelope_t();
+            out->overflow = NULL;
+        }
         return RUNTIME_SDK_FALSE;
     }
-    return api->runtime_sync_task(options, outReply);
+    return api->runtime_sync_task(options, out);
 }
 
 /** 在主线程等待指定流帧的回复，其他序号的回复不会结束本次等待。 */
-inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_sync_stream(const runtime_stream_options_t *options, runtime_envelope_t **outReply)
+inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_sync_stream(const runtime_stream_options_t *options,
+                                                               runtime_envelope_t **outReply)
 {
     const runtime_sdk_api_t *api = runtime_sdk_detail::current_api();
     if (api == NULL || api->runtime_sync_stream == NULL)
@@ -253,14 +272,17 @@ inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_event(const runtime_event_opt
 }
 
 /** 异步触发一次事件并请求回执，返回值表示本次触发是否提交成功。 */
-inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_async_event(const runtime_event_options_t *options, const runtime_event_callback_t *callback, void *userData)
+inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_async_event(const runtime_event_options_t *options,
+                                                               runtime_event_callback_t callback, void *userData)
 {
     const runtime_sdk_api_t *api = runtime_sdk_detail::current_api();
-    return api != NULL && api->runtime_async_event != NULL ? api->runtime_async_event(options, callback, userData) : RUNTIME_SDK_FALSE;
+    return api != NULL && api->runtime_async_event != NULL ? api->runtime_async_event(options, callback, userData)
+                                                           : RUNTIME_SDK_FALSE;
 }
 
 /** 同步等待本次事件触发的回复，使用 runtime_free 释放非空结果。 */
-inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_sync_event(const runtime_event_options_t *options, runtime_envelope_t **outReply)
+inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_sync_event(const runtime_event_options_t *options,
+                                                              runtime_envelope_t **outReply)
 {
     const runtime_sdk_api_t *api = runtime_sdk_detail::current_api();
     if (api == NULL || api->runtime_sync_event == NULL)
@@ -280,6 +302,12 @@ inline void RUNTIME_SDK_CALL runtime_free(const void *ptr)
     {
         api->runtime_free(ptr);
     }
+}
+
+inline runtime_sdk_bool_t RUNTIME_SDK_CALL runtime_is_fast_channel(uint32_t clientId)
+{
+    const runtime_sdk_api_t *api = runtime_sdk_detail::current_api();
+    return api && api->runtime_is_fast_channel ? api->runtime_is_fast_channel(clientId) : RUNTIME_SDK_FALSE;
 }
 
 namespace runtime_sdk_loader
@@ -310,7 +338,7 @@ namespace runtime_sdk_loader
     {
         return runtime_sdk_is_loaded(library);
     }
-}
+} // namespace runtime_sdk_loader
 
 #endif
 

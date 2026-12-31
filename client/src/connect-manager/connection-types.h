@@ -10,10 +10,10 @@ using DirectMessageFn = bool (*)(void *userData, uint32_t clientId, const uint8_
 /** 应用提供的调度回调，生命周期覆盖连接及其唤醒线程。 */
 struct ConnectionDispatch
 {
-	/** 主线程与唤醒线程均可查询 */
-	std::function<bool()> isWaitingSync;
-	/** 仅在主线程退出本轮 poll 后派发，允许同步重入 */
-	std::function<void()> flushPending;
+    /** 主线程与唤醒线程均可查询 */
+    std::function<bool()> isWaitingSync;
+    /** 仅在主线程退出本轮 poll 后派发，允许同步重入 */
+    std::function<void()> flushPending;
 };
 
 #endif

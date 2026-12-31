@@ -27,7 +27,7 @@ namespace rapidlink
     /** Host 全局内部事件总线（基于 FEvent） */
     class FEventManager : public FEvent
     {
-    public:
+      public:
         FEventManager();
         ~FEventManager() override;
 

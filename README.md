@@ -29,6 +29,8 @@
 ## 核心特色（Why RapidLink）
 
 ### 1. Envelope v1 定长包头与不透明载荷
+
+[Envelope](envelope/README.md) 提供独立的 C++、C#、Python 和 TypeScript 实现。原生 Host 与 Client 继续静态链接 C++ 版本。通过 SDK 收发业务载荷时无需手工添加或解析包头。
 - **完全不透明载荷**：零 `rapidbuf` / FlatBuffers / Protobuf 绑定，业务 `payload` 视为纯二进制字节流，可自由承载任意序列化格式或原始几何/点云/图像缓冲区。
 - **固定 48 字节包头**。RapidLink 仅支持 Envelope v1。包头采用小端序，按 8 字节对齐，前 4 字节为 `uint32` 版本号，值固定为 `1`。字段可按偏移直接读取，`envelope_encode_header` 和 `writeEnvelopeHeader` 可将包头写入预分配的缓冲区。
 - **消息和控制位**。五类消息（`REQUEST`、`RESPONSE`、`STREAM`、`CANCEL`、`EVENT`）配合 `OPEN`、`END`、`EXPECT_REPLY`、`ERROR` 和 `SYNC` 控制位。客户端使用奇数 ID，宿主使用偶数 ID。
@@ -65,11 +67,11 @@
 - **接口与传输**。C 结构体用 `metadataSize` 表示字节数。握手与宿主发现 JSON 使用 `metadata` 和 `metadataEncoding`（`utf8` 或 `base64`）。
 
 ### 5. C ABI v1 与语言绑定
-- 宿主 ABI、客户端 ABI 和 Envelope 协议均为 v1。插件通过 `task`、`taskSync`、`taskAsync` 等入口决定是否等待回复。SDK 自动管理版本、同步标志和调用链。
+- 宿主和客户端共用 C ABI v1，通信使用 Envelope v1。插件通过 `task`、`taskSync`、`taskAsync` 等入口决定是否等待回复。SDK 自动管理版本、同步标志和调用链。
 - `runtime_envelope_t` 是独立的业务消息，只提供 `type`、`ctrl`、`id`、`seq`、`flag`、`payloadLen` 和 `payload`。下方 48 字节布局仅适用于传输协议。详见 [Host 业务消息](host/README.md#业务消息) 和 [Client 调用示例](client/typescript/README.md#业务调用)。
-- 宿主公开头提供 29 个 C 函数。动态库另导出加载器专用的 `runtime_try_destroy`，用于判断能否立即销毁并卸载。
-- 提供 `host/loader/c` 与 `host/loader/cpp` 动态加载器，头文件严格兼容 **C99 与 C++98/03**（支持 VS2010+ 等老旧工业宿主按需加载）；
-- C 提供函数接口，C++、TypeScript/Node.js、Python 和 C# 提供 `RuntimeHost` 封装。C# 当前使用 Windows 的 DLL 加载接口。
+- [Host C 接口](host/include/runtime-sdk.h) 使用 `runtime_*`，[Client C 接口](client/include/client-sdk.h) 使用 `rl_client_*`。两个动态库各自编译同一套任务调度代码，可独立部署。两端的 `loader/c` 和 `loader/cpp` 支持 C99 和 C++98/03。
+- C++、Python、C# 和 Node.js 均可通过 `RuntimeAdapter` 在一条连接上发送请求、流、事件、回复和取消。Host 负责监听和管理订阅，Client 负责发现、连接和发起订阅。连接 ID 是本地标识，两端的数值可以不同。
+- 同步任务统一使用 `taskSync`。可由调用方提供接收缓冲区，容量足够时复用，未提供或容量不足时返回独立的完整回复。运行时只发送一次。复用前先处理上次结果，嵌套调用为每层准备独立的输出区。详见[原生接入](client/README.md#原生接入)。
 
 ### 6. 原生依赖随仓库提供
 - `3rdparty/` 内置 `asio`、`websocketpp`、`rapidjson`、`nanotime` 和通用工具头文件，克隆即编。
@@ -102,8 +104,9 @@
 
 | 角色 | 运行环境 / 语言 | 发现方式 | 数据传输通道 | 同步阻塞等待 |
 | :--- | :--- | :--- | :--- | :--- |
-| **Host** | C / C++ / C#（Windows） / Python / Node.js (`@rapidlink/host`) | OS 文件锁宿主表 + 同端口 HTTP | WebSocket + Fast Track 共享内存 | 支持（`runtime_sync_*`） |
+| **Host** | C / C++ / C# / Python / Node.js (`@rapidlink/host`) | OS 文件锁宿主表 + 同端口 HTTP | WebSocket + Fast Track 共享内存 | 支持（`runtime_sync_*`） |
 | **Host** | Emscripten WASM Worker（`@rapidlink/host/wasm`） | 主线程虚拟宿主表（`100001+`） | `SharedArrayBuffer` 多槽或应用接入的 `postMessage` 通道 | 宿主侧非阻塞轮询 |
+| **Client** | C / C++ / C# / Python | 本机宿主表或指定端口 | WebSocket + Fast Track 共享内存 | 支持 `rl_client_sync_*` |
 | **Client** | Node.js & Electron（`@rapidlink/client`，内置 C++17 N-API 原生内核） | OS 文件锁宿主表（零网络探测）+ WASM 本地合并 | Fast Track 共享内存（升级失败回退 WS）+ WASM SAB | 支持（`sendSync` / `sendRequestSync`） |
 | **Client** | 现代浏览器 / Web Worker（`@rapidlink/client` `browser`） | 从 `12500..12529` 的 HTTP 入口获取宿主表（可含更高端口）+ WASM 本地合并 | WebSocket + 同端口 HTTP 长轮询 + WASM SAB | 支持（原生宿主走 HTTP 长轮询 `sendSync`；Worker 内支持 SAB `sendSync`） |
 
@@ -141,10 +144,33 @@ rapidlink/
 ├── BENCHMARK.md                     # 全栈性能基准测试报告
 ├── LICENSE                          # Apache-2.0 许可证
 ├── 3rdparty/                        # 仓库内置头文件依赖（asio, websocketpp, rapidjson, nanotime, utils）
-├── common/                          # Host 与原生 Client 共用的内部 C++ 头文件（布局、宿主发现、协议字段）
-├── envelope/                        # Envelope v1 编解码库，包头固定为 48 字节（C ABI + TypeScript，见 envelope/README.md）
-├── host/                            # 宿主服务端运行时（C ABI v1 / C++ / C# / Python / Node N-API / WASM Worker，见 host/README.md）
-└── client/                          # 客户端运行时（Node N-API C++17 原生加速内核 + TypeScript Node / Browser / WASM SDK，见 client/README.md）
+├── common/
+│   ├── protocol/                     # 控制协议、业务结构和 C++ 连接适配器
+│   ├── task/                         # 同步调用栈、异步回复、流、事件、取消
+│   ├── dispatch/                     # 监听快照、外部唤醒、C# 和 Python 公共实现
+│   ├── shared-memory/                # 共享内存布局
+│   └── host-registry/                # 宿主记录、枚举和快照
+├── envelope/                         # 独立的 Envelope v1 编解码器
+│   ├── include/                      # C++ 公开接口
+│   ├── src/
+│   ├── csharp/
+│   ├── python/
+│   ├── typescript/
+│   └── tests/fixtures/               # 四种语言共用的线格式样本
+├── host/
+│   ├── include/
+│   ├── loader/
+│   ├── src/
+│   ├── csharp/
+│   ├── python/
+│   └── typescript/
+└── client/
+    ├── include/
+    ├── loader/
+    ├── src/
+    ├── csharp/
+    ├── python/
+    └── typescript/
 ```
 
 ---
@@ -166,7 +192,8 @@ rapidlink/
 | `npm run build:native`、`npm run build:native:debug` | 只编译当前架构的原生库和扩展，分别使用 Release 和 Debug |
 | `npm run build:typescript` | 只编译 TypeScript，也可单独运行 `build:envelope`、`build:host` 或 `build:client` |
 | `npm test` | 构建并运行本机 CTest、三个 TypeScript 包的测试及本地与 npm 版 Envelope 的互操作测试 |
-| `npm run test:pack` | 构建完成后，在临时目录安装并测试 Host 和 Client 的 npm 包 |
+| `npm run pack:check` | 检查三个 npm 包的版本、入口、类型声明、许可证和原生文件清单 |
+| `npm run test:pack` | 在独立临时目录安装并测试 Envelope、Host 和 Client 的实际 npm 包 |
 
 原生 SDK 安装到 `dist/<系统>-<架构>/`，Debug 目录另加 `-debug` 后缀。Release 扩展同步到 Host 和 Client 各自的 `typescript/prebuilds/`，TypeScript 产物位于各包的 `typescript/dist/`。原生编译默认并行 4 个任务，可通过 `CMAKE_BUILD_PARALLEL_LEVEL` 调整。
 
@@ -189,11 +216,12 @@ npm run build:windows:arm64
 
 ### 1. 原生库与 C / C++ / Python 测试
 
-顶层构建和单独构建 `host/` 或 `client/` 都会自动引入 [`RapidLink::Common`](common/README.md)。它只提供内部头文件，部署时无需额外的动态库。单独编译 `envelope/` 不依赖 `common/`。
+顶层构建和单独构建 `host/` 或 `client/` 都会自动引入 [`RapidLink::Common`](common/README.md)。`RapidLink::Tasks` 将调度源码编入每个运行时，部署时无需额外的公共动态库。单独编译 `envelope/` 不依赖 `common/`。
 
 顶层 `CMakeLists.txt` 提供如下构建选项：
 - `RAPIDLINK_BUILD_HOST`（默认 `ON`）：构建 `RapidLink::Host` 动态库及 C/C++/Python/C# 测试
 - `RAPIDLINK_BUILD_HOST_NODE`（默认 `OFF`）：构建 `@rapidlink/host` 的 Node-API 原生扩展 `runtime_node`
+- `RAPIDLINK_BUILD_CLIENT` 默认开启，构建独立的 `RapidLink::Client` 动态库。Emscripten 构建跳过此目标。
 - `RAPIDLINK_BUILD_CLIENT_NODE`（默认 `OFF`）：构建 `@rapidlink/client` 的 Node-API 原生扩展 `node_native`
 - `BUILD_TESTING`（默认 `ON`）：启用 CTest 单元测试
 
@@ -201,6 +229,7 @@ npm run build:windows:arm64
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
+cmake --install build --prefix ./dist/local
 ```
 
 如需同时编译两个 Node-API 扩展（产物自动拷贝至对应 `typescript/prebuilds/`）：
@@ -211,6 +240,31 @@ cmake --build build --parallel
 ```
 
 两个 npm 包分别收录 `prebuilds/node_host_*.node` 和 `prebuilds/node_client_*.node`。发布多平台包时，按目标系统和架构收集同一份源码构建的扩展，并在对应的运行环境执行 `npm run test:pack`。本机测试只加载与当前 Node 进程匹配的文件。
+
+`npm run pack:check` 默认核对本机平台。多平台分发时，设置 `RAPIDLINK_PACKAGE_TARGETS` 让检查覆盖目标清单。下例检查 macOS、Linux 和 Windows 的常用 64 位构建。若计划分发 32 位版本，按需加入 `win-x86` 或 `linux-x86`。
+
+```sh
+RAPIDLINK_PACKAGE_TARGETS=macos-arm64,macos-x64,linux-x64,linux-arm64,win-x64,win-arm64 npm run pack:check
+```
+
+清单同时核对文件名、加载器版本和二进制头部的系统及架构。编译出的 `.node` 文件由 Git 忽略，npm 通过各包的 `files` 清单收录。
+
+手动运行 [npm 候选包工作流](.github/workflows/npm-candidates.yml) 可从同一提交构建六种原生扩展组合。生成的三个归档会分发到相应架构的运行器，使用真实安装后的 Host、Client 与 Envelope 进行互通测试。该工作流只生成和验证候选包。
+
+本机构建候选包时，将 `RAPIDLINK_PACKAGE_TARGETS` 设为要覆盖的目标。Host 和 Client 的 `prepublishOnly` 也要求显式声明这个变量。以下以 macOS ARM64 为例，第二条命令中的路径需换成第一条命令输出的绝对目录。
+
+```sh
+RAPIDLINK_PACKAGE_TARGETS=macos-arm64 npm run pack:release
+RAPIDLINK_TEST_PACKAGES=/path/to/build/npm-candidate-xxxxxx npm run test:pack
+```
+
+原生代码统一使用 clang-format 23.1.8。安装 `python -m pip install clang-format==23.1.8` 后执行 `python scripts/format-native.py` 检查，加 `--write` 可格式化自有代码。安装两个 SDK 后可用 `python -I scripts/check-install.py ./dist/local` 校验文档路径和 Python 加载行为。
+
+独立 Envelope 包的 Python 和 .NET 构建方式见 [Envelope 发包检查](envelope/README.md#独立包检查)。
+
+安装后请保留 `include/` 与 `loader/` 的相对路径。Python 随所用端的模块一起部署 `_rapidlink_runtime.py`。C# 项目只需编入一份 `RuntimeEndpoint.cs`，按需加入 `RuntimeSdk.cs` 或 `RapidLinkClient.cs`。源码树中的公共实现位于 `common/dispatch/`。现代 .NET 使用 `NativeLibrary`，旧版 .NET Framework 使用 Windows DLL 加载接口。
+
+双端测试包含 `rapidlink.native-client`、匹配系统架构的 Python 测试和可选的 .NET 8 测试。CMake 能找到 .NET 8 SDK 时自动启用托管测试。
 
 顶层 CTest 的 `rapidlink.transport` 使用真实的本机共享内存，覆盖 WebSocket 批处理顺序、同槽多帧重入、版本错误和停读后连续 4,096 帧的有序交付。Windows 等多配置生成器请为构建命令追加 `--config Release`，为 CTest 追加 `-C Release`。
 

@@ -62,6 +62,20 @@ runtimeHost.init({
 });
 ```
 
+也可以在握手完成时为每条连接单独注册监听。同一连接共享一个 `RuntimeAdapter`，关闭回调结束后自动移除该连接的监听器。全局监听仍会执行，业务应为每个请求指定一个回包方。
+
+```ts
+runtimeHost.onOpen(id => {
+    const peer = runtimeHost.adapter(id);
+    if (!peer) return;
+    peer.onTask(({ id, seq, payload }) => {
+        peer.reply({ taskId: id, seq, payload });
+    });
+});
+```
+
+`peer.taskSync({ flag, payload }, buffer)` 的第二个参数可省略。容量足够时，`reply.payload` 引用 `buffer` 的有效区间，复用前应先处理本次结果。未提供缓冲区或容量不足时返回独立的完整回复，请求只执行一次。嵌套反调时使用不同的缓冲区。业务错误仍通过 `reply.ctrl` 判断。
+
 > 包内同时导出 `RuntimeHost` 类与默认单例 `runtimeHost`，与其他宿主语言的 `RuntimeHost` 接口保持对称。
 
 ## 构建与测试
@@ -74,6 +88,8 @@ npm run test:pack
 ```
 
 在源码仓库中按目标平台选择 `native:*` 脚本。Windows x64 和 ARM64 分别使用 `native:win:x64` 和 `native:win:arm64`，需准备匹配的 Node 头文件和对应架构的 `node.lib`。在 macOS 或 Windows 上可通过 Zig 运行 `native:linux:x64`、`native:linux:arm64` 或 `native:linux:x86`，Windows 还需要 Ninja。
+
+发布前用 `RAPIDLINK_PACKAGE_TARGETS` 声明支持的平台和架构，例如 `macos-arm64,win-x64`。安装包检查会核对文件名和实际二进制架构。
 
 加载器按进程架构选择 `prebuilds/node_host_<platform>_<arch>_v1.0.0.node`。运行时首次加载会校验 ABI 1 和 Envelope 1，版本不符时需要重新构建对应的原生扩展。
 

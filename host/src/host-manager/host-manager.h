@@ -14,7 +14,7 @@ namespace rapidlink
     /** 维护宿主信息，监听端口就绪后发布注册记录并响应宿主发现请求。 */
     class FHostManager
     {
-    public:
+      public:
         FHostManager();
         ~FHostManager();
 
@@ -31,7 +31,7 @@ namespace rapidlink
         /** 按端口列出存活的宿主，必要时补写自身的注册记录。 */
         std::vector<HostRecord> listHosts();
 
-    private:
+      private:
         static void onListeningEvent(void *userData, int boundPort);
         static void onHttpMsgEvent(void *userData, const FHttpRequest *req, FHttpResponse *resp);
         void handleHttpMsg(const FHttpRequest &req, FHttpResponse &resp);

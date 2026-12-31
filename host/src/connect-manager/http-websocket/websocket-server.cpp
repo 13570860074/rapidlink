@@ -131,8 +131,7 @@ namespace rapidlink
         return open;
     }
 
-    FWebSocketServer::FWebSocketServer()
-        : m_port(0U), m_open(false)
+    FWebSocketServer::FWebSocketServer() : m_port(0U), m_open(false)
     {
         this->m_endpoint.clear_access_channels(websocketpp::log::alevel::all);
         this->m_endpoint.set_error_channels(websocketpp::log::elevel::none);
@@ -144,17 +143,12 @@ namespace rapidlink
         /** Windows 在绑定前请求独占地址，避免其他套接字复用同一监听端口。 */
         this->m_endpoint.set_reuse_addr(false);
         this->m_endpoint.set_tcp_pre_bind_handler(
-            [](websocketpp::lib::shared_ptr<asio::ip::tcp::acceptor> acceptor) -> websocketpp::lib::error_code
-            {
+            [](websocketpp::lib::shared_ptr<asio::ip::tcp::acceptor> acceptor) -> websocketpp::lib::error_code {
                 if (acceptor && acceptor->is_open())
                 {
                     BOOL exclusive = TRUE;
-                    (void)::setsockopt(
-                        acceptor->native_handle(),
-                        SOL_SOCKET,
-                        SO_EXCLUSIVEADDRUSE,
-                        reinterpret_cast<const char *>(&exclusive),
-                        static_cast<int>(sizeof(exclusive)));
+                    (void)::setsockopt(acceptor->native_handle(), SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                                       reinterpret_cast<const char *>(&exclusive), static_cast<int>(sizeof(exclusive)));
                 }
                 return websocketpp::lib::error_code();
             });
@@ -164,7 +158,8 @@ namespace rapidlink
 #endif
 
         this->m_endpoint.set_open_handler(std::bind(&FWebSocketServer::onOpen, this, std::placeholders::_1));
-        this->m_endpoint.set_message_handler(std::bind(&FWebSocketServer::onMsg, this, std::placeholders::_1, std::placeholders::_2));
+        this->m_endpoint.set_message_handler(
+            std::bind(&FWebSocketServer::onMsg, this, std::placeholders::_1, std::placeholders::_2));
         this->m_endpoint.set_close_handler(std::bind(&FWebSocketServer::onClose, this, std::placeholders::_1));
         this->m_endpoint.set_http_handler(std::bind(&FWebSocketServer::onHttp, this, std::placeholders::_1));
     }
@@ -180,7 +175,8 @@ namespace rapidlink
         std::lock_guard<std::mutex> lock(this->m_mutex);
         for (const auto &session : this->m_sessions)
         {
-            if (session.clientId == clientId) return session.hdl;
+            if (session.clientId == clientId)
+                return session.hdl;
         }
         return {};
     }
@@ -195,7 +191,8 @@ namespace rapidlink
         std::lock_guard<std::mutex> lock(this->m_mutex);
         for (const auto &session : this->m_sessions)
         {
-            if (session.hdl.lock().get() == raw) return session.clientId;
+            if (session.hdl.lock().get() == raw)
+                return session.clientId;
         }
         return 0U;
     }
@@ -242,9 +239,8 @@ namespace rapidlink
         }
     }
 
-    void FWebSocketServer::applyHttpResponse(
-        const websocketpp::server<websocketpp::config::asio>::connection_ptr &con,
-        const FHttpResponse &resp)
+    void FWebSocketServer::applyHttpResponse(const websocketpp::server<websocketpp::config::asio>::connection_ptr &con,
+                                             const FHttpResponse &resp)
     {
         for (size_t i = 0U; i < resp.headers.size(); ++i)
         {
@@ -302,41 +298,36 @@ namespace rapidlink
             uint32_t wheelClientId = 0U;
 
             /** 下行帧可能来自其他线程，将定时器取消和 HTTP 回写统一投递到 Asio 事件循环。 */
-            auto deferFn = [this, con, reqOrigin, timer](uint16_t statusCode, std::string &&body)
-            {
+            auto deferFn = [this, con, reqOrigin, timer](uint16_t statusCode, std::string &&body) {
                 std::shared_ptr<std::string> bodyPtr = std::make_shared<std::string>(std::move(body));
-                this->m_endpoint.get_io_service().post(
-                    [this, con, reqOrigin, timer, statusCode, bodyPtr]()
-                    {
-                        asio::error_code cancelEc;
-                        timer->cancel(cancelEc);
+                this->m_endpoint.get_io_service().post([this, con, reqOrigin, timer, statusCode, bodyPtr]() {
+                    asio::error_code cancelEc;
+                    timer->cancel(cancelEc);
 
-                        FHttpResponse deferredResp;
-                        FHttpWheelServer::attachCorsHeaders(reqOrigin, deferredResp);
-                        deferredResp.statusCode = statusCode;
-                        deferredResp.contentType = (statusCode == 200U)
-                                                       ? "text/plain; charset=x-user-defined"
-                                                       : "text/plain; charset=utf-8";
-                        deferredResp.body = std::move(*bodyPtr);
-                        this->applyHttpResponse(con, deferredResp);
-                        websocketpp::lib::error_code connEc;
-                        con->send_http_response(connEc);
-                    });
+                    FHttpResponse deferredResp;
+                    FHttpWheelServer::attachCorsHeaders(reqOrigin, deferredResp);
+                    deferredResp.statusCode = statusCode;
+                    deferredResp.contentType =
+                        (statusCode == 200U) ? "text/plain; charset=x-user-defined" : "text/plain; charset=utf-8";
+                    deferredResp.body = std::move(*bodyPtr);
+                    this->applyHttpResponse(con, deferredResp);
+                    websocketpp::lib::error_code connEc;
+                    con->send_http_response(connEc);
+                });
             };
 
-            if (this->m_httpWheel.handleHttp(req, resp, std::move(deferFn), deferToken, wheelClientId, this->m_onRecvBinaryMsg))
+            if (this->m_httpWheel.handleHttp(req, resp, std::move(deferFn), deferToken, wheelClientId,
+                                             this->m_onRecvBinaryMsg))
             {
                 con->defer_http_response();
                 /** 10 秒只限定单轮 HTTP 挂起时间。浏览器续轮询时，同步调用仍在等待。 */
                 timer->expires_after(std::chrono::seconds(10));
-                timer->async_wait(
-                    [this, wheelClientId, deferToken](const asio::error_code &waitEc)
+                timer->async_wait([this, wheelClientId, deferToken](const asio::error_code &waitEc) {
+                    if (!waitEc)
                     {
-                        if (!waitEc)
-                        {
-                            this->m_httpWheel.expireDeferred(wheelClientId, deferToken);
-                        }
-                    });
+                        this->m_httpWheel.expireDeferred(wheelClientId, deferToken);
+                    }
+                });
                 return;
             }
 
@@ -351,7 +342,8 @@ namespace rapidlink
         this->applyHttpResponse(con, resp);
     }
 
-    void FWebSocketServer::onMsg(websocketpp::connection_hdl hdl, websocketpp::server<websocketpp::config::asio>::message_ptr msg)
+    void FWebSocketServer::onMsg(websocketpp::connection_hdl hdl,
+                                 websocketpp::server<websocketpp::config::asio>::message_ptr msg)
     {
         if (msg->get_opcode() != websocketpp::frame::opcode::value::BINARY || !this->m_onRecvBinaryMsg)
         {
@@ -363,7 +355,8 @@ namespace rapidlink
             return;
         }
         const std::string &payload = msg->get_payload();
-        this->m_onRecvBinaryMsg(clientId, reinterpret_cast<const uint8_t *>(payload.data()), static_cast<uint32_t>(payload.size()));
+        this->m_onRecvBinaryMsg(clientId, reinterpret_cast<const uint8_t *>(payload.data()),
+                                static_cast<uint32_t>(payload.size()));
     }
 
     uint32_t FWebSocketServer::port() const

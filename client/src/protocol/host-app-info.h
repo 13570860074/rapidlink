@@ -6,9 +6,9 @@
 /** 初始化前尚未协商 Envelope 版本，syncFlag 只属于当前连接。 */
 struct HostAppInfo : rapidlink::HostRecord
 {
-	HostAppInfo() { envelopeProtoVersion = 0U; }
+    HostAppInfo() { envelopeProtoVersion = 0U; }
 
-	bool syncFlag = false;
+    bool syncFlag = false;
 };
 
 #endif

@@ -33,7 +33,8 @@
     "test": "npm run test:native && npm run test:typescript",
     "test:native": "node scripts/build-native.mjs --test",
     "test:typescript": "npm --prefix envelope/typescript test && npm --prefix host/typescript test && node --test tests/envelope-interop.mjs && npm --prefix client/typescript run test:integration",
-    "test:pack": "npm --prefix host/typescript run test:pack && npm --prefix client/typescript run test:pack",
+    "test:pack": "npm --prefix envelope/typescript run test:pack && npm --prefix host/typescript run test:pack && npm --prefix client/typescript run test:pack",
+    "pack:release": "node scripts/pack-release.mjs",
     "pack:check": "npm --prefix envelope/typescript run pack:check && npm --prefix host/typescript run pack:check && npm --prefix client/typescript run pack:check"
   }
 }

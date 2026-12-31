@@ -1,6 +1,6 @@
 /** RapidLink Host Node.js / Electron 宿主端公开导出入口 */
 export { loadNativeRuntimeBinding } from "./native-binding.js";
-export { RuntimeHost, runtimeHost } from "./runtime.js";
+export { RuntimeAdapter, RuntimeHost, runtimeHost } from "./runtime.js";
 export {
     RuntimeEnvelopeCtrl,
     RuntimeMessageType,

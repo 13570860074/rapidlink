@@ -94,7 +94,8 @@ namespace rapidlink
             {
                 return std::string();
             }
-            const int needed = ::WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), NULL, 0, NULL, NULL);
+            const int needed =
+                ::WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), NULL, 0, NULL, NULL);
             if (needed <= 0)
             {
                 return std::string();
@@ -251,14 +252,9 @@ namespace rapidlink
                 continue;
             }
             const std::wstring fullWide = detail::utf8ToWide(dirPath + "\\" + fileName);
-            HANDLE hFile = ::CreateFileW(
-                fullWide.c_str(),
-                GENERIC_READ,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                NULL,
-                OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL,
-                NULL);
+            HANDLE hFile =
+                ::CreateFileW(fullWide.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
             if (hFile == INVALID_HANDLE_VALUE)
             {
                 continue;

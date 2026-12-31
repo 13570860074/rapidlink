@@ -22,7 +22,7 @@ namespace rapidlink
      */
     class FHttpWheelServer
     {
-    public:
+      public:
         /** 逐帧投递入站信封，data 仅在本次回调期间有效。 */
         using BinaryMessageHandler = std::function<void(uint32_t clientId, const uint8_t *data, uint32_t len)>;
         /** 完成本轮挂起的 HTTP 响应，在释放会话锁后调用。 */
@@ -59,7 +59,8 @@ namespace rapidlink
          * 返回 true 时已保存 deferFn，调用方需挂起响应并用 outClientId 和 outDeferToken 安排续期。
          * 返回 false 时 resp 已填好，可立即发送。
          */
-        bool handleHttp(const FHttpRequest &req, FHttpResponse &resp, DeferredReplyFn deferFn, uint64_t &outDeferToken, uint32_t &outClientId, const BinaryMessageHandler &onRecvMsg);
+        bool handleHttp(const FHttpRequest &req, FHttpResponse &resp, DeferredReplyFn deferFn, uint64_t &outDeferToken,
+                        uint32_t &outClientId, const BinaryMessageHandler &onRecvMsg);
 
         /** 仅结束令牌匹配的本轮 HTTP 请求，保留同步等待项，供浏览器继续轮询。 */
         void expireDeferred(uint32_t clientId, uint64_t deferToken);
@@ -70,7 +71,7 @@ namespace rapidlink
          */
         bool tryEnqueueOutbound(uint32_t clientId, const uint8_t *msg, uint32_t len);
 
-    private:
+      private:
         /** 同一 WebSocket 连接上的多轮 XHR 共享这份状态。 */
         struct FClientSession
         {
@@ -92,7 +93,7 @@ namespace rapidlink
         /** 调用方持有 m_mutex，按入队顺序拼接信封并清空队列。 */
         static std::string drainQueueLocked(std::vector<std::string> &queue);
 
-    private:
+      private:
         /** 保护会话表、会话内部状态和令牌分配，外部回调均在锁外执行。 */
         mutable std::mutex m_mutex;
         /** 所有会话共用的轮询令牌计数器，与信封 ID 独立。 */

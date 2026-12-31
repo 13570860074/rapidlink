@@ -11,14 +11,19 @@
 #endif
 
 #include <stddef.h>
+#include "runtime-adapter.hpp"
 
 namespace rapidlink
 {
     /** Runtime 宿主侧 C++ 面向对象薄封装（1:1 内联转发 C ABI 接口） */
     class RuntimeHost
     {
-    public:
+      public:
         RuntimeHost() {}
+        typedef RuntimeAdapter<RuntimeHost> Adapter;
+        /** 绑定本次连接的本地 ID。断连后丢弃该视图，重连时重新获取。 */
+        Adapter adapter(uint32_t id) const { return Adapter(id); }
+        bool isFastChannel(uint32_t id) const { return ::runtime_is_fast_channel(id) != 0; }
 
         /** 获取当前 Runtime C ABI 版本号 */
         uint32_t abiVersion() const { return ::runtime_abi_version(); }
@@ -34,10 +39,7 @@ namespace rapidlink
         }
 
         /** 查询当前宿主的运行信息快照（*outInfo 非 NULL 时用完须调用 free 释放） */
-        bool hostInfo(runtime_host_info_t **outInfo) const
-        {
-            return ::runtime_host_info(outInfo) == RUNTIME_SDK_TRUE;
-        }
+        bool hostInfo(runtime_host_info_t **outInfo) const { return ::runtime_host_info(outInfo) == RUNTIME_SDK_TRUE; }
 
         /** 查询本机所有存活宿主列表（outHosts 非空时用完须调用 free 释放） */
         bool listHosts(runtime_host_info_t **outHosts, uint32_t *outCount) const
@@ -65,19 +67,13 @@ namespace rapidlink
         }
 
         /** 主动断开指定客户端连接并触发内部清理与 onClose 通知（原生平台支持跨线程调用以唤醒阻塞中的主线程同步等待） */
-        bool closeClient(uint32_t clientId) const
-        {
-            return ::runtime_close_client(clientId) == RUNTIME_SDK_TRUE;
-        }
+        bool closeClient(uint32_t clientId) const { return ::runtime_close_client(clientId) == RUNTIME_SDK_TRUE; }
 
         /** 启动运行时服务（接入平台原生主循环：Windows HWND_MESSAGE / macOS CFRunLoop） */
         bool init() const { return ::runtime_init(NULL) == RUNTIME_SDK_TRUE; }
 
         /** 按指定宿主信息启动运行时服务（接入平台原生主循环） */
-        bool init(const runtime_init_options_t &options) const
-        {
-            return ::runtime_init(&options) == RUNTIME_SDK_TRUE;
-        }
+        bool init(const runtime_init_options_t &options) const { return ::runtime_init(&options) == RUNTIME_SDK_TRUE; }
 
         /** 以【外部主循环托管模式】启动运行时服务（由宿主主线程调用 poll() 排空） */
         bool initExternal(runtime_wakeup_callback_t onWakeup = NULL, void *userData = NULL) const
@@ -86,7 +82,8 @@ namespace rapidlink
         }
 
         /** 按指定宿主信息以【外部主循环托管模式】启动运行时服务（由宿主主线程调用 poll() 排空） */
-        bool initExternal(const runtime_init_options_t &options, runtime_wakeup_callback_t onWakeup = NULL, void *userData = NULL) const
+        bool initExternal(const runtime_init_options_t &options, runtime_wakeup_callback_t onWakeup = NULL,
+                          void *userData = NULL) const
         {
             return ::runtime_init_external(&options, onWakeup, userData) == RUNTIME_SDK_TRUE;
         }
@@ -107,31 +104,33 @@ namespace rapidlink
         uint64_t task(const runtime_task_options_t &options) const { return ::runtime_task(&options); }
 
         /** 异步发送任务并通过 callback 接收回复（callback 为 NULL 时落入 onReply）；成功返回非零任务 id，失败返回 0 */
-        uint64_t taskAsync(const runtime_task_options_t &options, runtime_task_callback_t callback = NULL, void *userData = NULL) const
+        uint64_t taskAsync(const runtime_task_options_t &options, runtime_task_callback_t callback = NULL,
+                           void *userData = NULL) const
         {
-            return ::runtime_async_task(&options, callback != NULL ? &callback : NULL, userData);
+            return ::runtime_async_task(&options, callback, userData);
         }
 
-        /** 同步发送任务并等待回复（仅主线程调用；返回值非 NULL 时用完须调用 free 释放） */
+        /** out 清零时接收独立回复，也可提供 data 和 capacity。读完用 free 释放非空的 overflow。 */
+        bool taskSync(const runtime_task_options_t &options, runtime_reply_buffer_t &out) const
+        {
+            return ::runtime_sync_task(&options, &out) == RUNTIME_SDK_TRUE;
+        }
+
+        /** 不传缓冲区时返回独立回复，调用方读完后用 free 释放。 */
         runtime_envelope_t *taskSync(const runtime_task_options_t &options) const
         {
-            runtime_envelope_t *reply = NULL;
-            return ::runtime_sync_task(&options, &reply) == RUNTIME_SDK_TRUE ? reply : NULL;
-        }
-
-        /** 同步发送任务并等待回复（仅主线程调用；outReply 可为 NULL，*outReply 非 NULL 时用完须调用 free 释放） */
-        bool taskSync(const runtime_task_options_t &options, runtime_envelope_t **outReply) const
-        {
-            return ::runtime_sync_task(&options, outReply) == RUNTIME_SDK_TRUE;
+            runtime_reply_buffer_t out = {};
+            return taskSync(options, out) ? out.overflow : NULL;
         }
 
         /** 发送流消息（不等待回复），成功返回流 id，失败返回 0 */
         uint64_t stream(const runtime_stream_options_t &options) const { return ::runtime_stream(&options); }
 
         /** 异步发送流消息并通过 callback 接收回复（callback 为 NULL 时落入 onReply） */
-        bool streamAsync(const runtime_stream_options_t &options, runtime_stream_callback_t callback = NULL, void *userData = NULL) const
+        bool streamAsync(const runtime_stream_options_t &options, runtime_stream_callback_t callback = NULL,
+                         void *userData = NULL) const
         {
-            return ::runtime_async_stream(&options, callback != NULL ? &callback : NULL, userData) == RUNTIME_SDK_TRUE;
+            return ::runtime_async_stream(&options, callback, userData) == RUNTIME_SDK_TRUE;
         }
 
         /** 同步发送流消息并等待回复（仅主线程调用；返回值非 NULL 时用完须调用 free 释放） */
@@ -148,12 +147,16 @@ namespace rapidlink
         }
 
         /** 单向触发指定事件订阅（不等待回复） */
-        bool event(const runtime_event_options_t &options) const { return ::runtime_event(&options) == RUNTIME_SDK_TRUE; }
+        bool event(const runtime_event_options_t &options) const
+        {
+            return ::runtime_event(&options) == RUNTIME_SDK_TRUE;
+        }
 
         /** 异步触发指定事件订阅并通过 callback 接收回复（callback 为 NULL 时落入 onReply） */
-        bool eventAsync(const runtime_event_options_t &options, runtime_event_callback_t callback = NULL, void *userData = NULL) const
+        bool eventAsync(const runtime_event_options_t &options, runtime_event_callback_t callback = NULL,
+                        void *userData = NULL) const
         {
-            return ::runtime_async_event(&options, callback != NULL ? &callback : NULL, userData) == RUNTIME_SDK_TRUE;
+            return ::runtime_async_event(&options, callback, userData) == RUNTIME_SDK_TRUE;
         }
 
         /** 同步触发指定事件订阅并等待回复（仅主线程调用；返回值非 NULL 时用完须调用 free 释放） */
@@ -163,7 +166,8 @@ namespace rapidlink
             return ::runtime_sync_event(&options, &reply) == RUNTIME_SDK_TRUE ? reply : NULL;
         }
 
-        /** 同步触发指定事件订阅并等待回复（仅主线程调用；outReply 可为 NULL，*outReply 非 NULL 时用完须调用 free 释放） */
+        /** 同步触发指定事件订阅并等待回复（仅主线程调用；outReply 可为 NULL，*outReply 非 NULL 时用完须调用 free 释放）
+         */
         bool eventSync(const runtime_event_options_t &options, runtime_envelope_t **outReply) const
         {
             return ::runtime_sync_event(&options, outReply) == RUNTIME_SDK_TRUE;
@@ -179,13 +183,22 @@ namespace rapidlink
         }
 
         /** 回复客户端发来的任务、流或事件消息 */
-        bool reply(const runtime_reply_options_t &options) const { return ::runtime_reply(&options) == RUNTIME_SDK_TRUE; }
+        bool reply(const runtime_reply_options_t &options) const
+        {
+            return ::runtime_reply(&options) == RUNTIME_SDK_TRUE;
+        }
 
         /** 以 ERROR 控制位回复客户端发来的任务、流或事件消息 */
-        bool replyError(const runtime_reply_options_t &options) const { return ::runtime_reply_error(&options) == RUNTIME_SDK_TRUE; }
+        bool replyError(const runtime_reply_options_t &options) const
+        {
+            return ::runtime_reply_error(&options) == RUNTIME_SDK_TRUE;
+        }
 
         /** 取消正在进行的任务或流 */
-        bool cancel(const runtime_cancel_options_t &options) const { return ::runtime_cancel(&options) == RUNTIME_SDK_TRUE; }
+        bool cancel(const runtime_cancel_options_t &options) const
+        {
+            return ::runtime_cancel(&options) == RUNTIME_SDK_TRUE;
+        }
 
         /** 注册监听回调表，成功返回非零监听 id，失败返回 0 */
         uint32_t on(const runtime_callbacks_t &callbacks) const { return ::runtime_on(&callbacks); }
@@ -203,6 +216,6 @@ namespace rapidlink
         static const RuntimeHost s_instance;
         return s_instance;
     }
-}
+} // namespace rapidlink
 
 #endif
