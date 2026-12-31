@@ -4,6 +4,8 @@
 
 客户端仅支持 Envelope v1。原生扩展和 TypeScript 编解码器均使用 48 字节定长包头。
 
+npm 包内置 Windows ARM64 原生扩展。在 Windows ARM 设备上，ARM64 版 Node.js 或 Electron 加载 ARM64 扩展，x64 进程加载 x64 扩展。
+
 ## 双入口条件导出
 
 - **Node.js / Electron 入口（`"import"` -> `./dist/index.js`）**：自动按平台架构加载 `prebuilds/node_client_<platform>_<arch>_v1.0.0.node`（直接通过本地 OS 文件锁宿主表零网络探测发现本机在线宿主、自动升级每连接独占 Fast Track 共享内存通道、支持原生 `sendSync` / `sendRequestSync` 同步 RPC）。只有缺少本平台预构建文件时，运行时才会回退到 HTTP 发现和 WebSocket。
@@ -195,9 +197,9 @@ SAB 头部索引 8 用于协调多个 Worker 的连接编号。槽位索引 6 �
 
 ## 构建与测试
 
-在 `client/typescript` 目录运行 `npm ci`。默认开发环境从 npm 安装 `@rapidlink/envelope`，锁文件记录 1.1.0。联合验收时，`RAPIDLINK_TEST_PACKAGES` 指定同一批次的三个 npm 归档，覆盖本地 Envelope 1.2.0。跨进程测试还需要双方的原生扩展和 Host 的 TypeScript 包。
+在 `client/typescript` 目录运行 `npm ci`。锁文件指定从 npm 安装 `@rapidlink/envelope@1.2.0`。联合验收时，通过 `RAPIDLINK_TEST_PACKAGES` 指定同一批次的三个 npm 归档。跨进程测试还需要双方的原生扩展和 Host 的 TypeScript 包。
 
-在源码仓库中可运行 `npm run native:win:arm64` 构建 Windows ARM64 扩展，需要 VS 2022 的 ARM64 工具和 `arm64/node.lib`。在 macOS 或 Windows 上可通过 Zig 运行 `native:linux:x64`、`native:linux:arm64` 或 `native:linux:x86` 构建 glibc Linux 扩展，Windows 还需要 Ninja。
+在源码仓库中可运行 `npm run native:win:arm64` 构建 Windows ARM64 扩展，需要 Visual Studio 的 C++ ARM64 构建工具和 `arm64/node.lib`。在 macOS 或 Windows 上可通过 Zig 运行 `native:linux:x64`、`native:linux:arm64` 或 `native:linux:x86` 构建 glibc Linux 扩展，Windows 还需要 Ninja。
 
 | 命令 | 检查内容 |
 | --- | --- |
@@ -208,4 +210,4 @@ SAB 头部索引 8 用于协调多个 Worker 的连接编号。槽位索引 6 �
 | `node test/sync-async.stress.mjs wakeup 10000` | Host 退出同步等待后，由 Client 的下一条延期请求唤醒，不发额外的探测消息。 |
 | `node test/sync-async.stress.mjs reply-wakeup 10000` | Client 退出同步等待后，由 Host 的下一条延期请求唤醒，检查反向通道。 |
 
-`npm pack` 会重建 TypeScript 产物。要分发的各平台原生文件需提前放入 `prebuilds/`。`npm publish` 前需设置 `RAPIDLINK_PACKAGE_TARGETS`。清单须与包内平台完全一致，首版包含 macOS 和 Linux 的 x64、ARM64 扩展，以及 Windows 的 x64、x86 扩展。安装测试加载当前 Node.js 进程架构的原生代码。
+`npm pack` 会重建 TypeScript 产物。要分发的各平台原生文件需提前放入 `prebuilds/`。`npm publish` 前需设置 `RAPIDLINK_PACKAGE_TARGETS`。清单须与包内平台完全一致，首版包含 macOS 和 Linux 的 x64、ARM64 扩展，以及 Windows 的 x64、x86、ARM64 扩展。安装测试加载当前 Node.js 进程架构的原生代码。

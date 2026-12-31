@@ -55,7 +55,7 @@
     "pack:check": "node ../../scripts/check-package.mjs"
   },
   "dependencies": {
-    "@rapidlink/envelope": "^1.1.0"
+    "@rapidlink/envelope": "^1.2.0"
   },
   "devDependencies": {
     "@types/node": "^22.15.18",

@@ -4,6 +4,8 @@
 
 宿主仅支持 Envelope v1。运行时负责读写 48 字节定长包头，业务回调通过 `IRuntimeEnvelope` 接收消息。
 
+npm 包内置 Windows ARM64 原生扩展。在 Windows ARM 设备上，ARM64 版 Node.js 或 Electron 加载 ARM64 扩展，x64 进程加载 x64 扩展。
+
 ## 业务消息
 
 `IRuntimeEnvelope` 只交付 `type`、`ctrl`、`id`、`seq`、`flag` 和 `payload`。事件订阅快照还包含 `clientId`。从 `runtimeHost.envelopeVersion()` 或 `runtimeHost.clientInfo(clientId)?.envelopeProtoVersion` 查询协议版本。用 `RuntimeEnvelopeCtrl.ExpectReply` 判断是否需要回复，用 `runtimeHost.isInSyncWait()` 判断本次反调是否必须在返回前完成。运行时负责传递同步标志和调用链。
@@ -91,7 +93,7 @@ npm run test:pack
 
 在源码仓库中按目标平台选择 `native:*` 脚本。Windows x64 和 x86 分别使用 `native:win:x64` 和 `native:win:x86`，需准备匹配的 Node 头文件和对应架构的 `node.lib`。Windows ARM64 可通过 `native:win:arm64` 单独构建。在 macOS 或 Windows 上可通过 Zig 运行 `native:linux:x64`、`native:linux:arm64` 或 `native:linux:x86`，Windows 还需要 Ninja。
 
-首版 npm 包提供 macOS 和 Linux 的 x64、ARM64 扩展，以及 Windows 的 x64、x86 扩展。发布前设置 `RAPIDLINK_PACKAGE_TARGETS`，检查会核对文件名、实际二进制架构和完整平台清单，拒绝缺失或多余的扩展。
+首版 npm 包提供 macOS 和 Linux 的 x64、ARM64 扩展，以及 Windows 的 x64、x86、ARM64 扩展。发布前设置 `RAPIDLINK_PACKAGE_TARGETS`，检查会核对文件名、实际二进制架构和完整平台清单，拒绝缺失或多余的扩展。
 
 加载器按进程架构选择 `prebuilds/node_host_<platform>_<arch>_v1.0.0.node`。运行时首次加载会校验 ABI 1 和 Envelope 1，版本不符时需要重新构建对应的原生扩展。
 

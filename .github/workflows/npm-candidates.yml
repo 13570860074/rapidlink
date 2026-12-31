@@ -16,6 +16,7 @@ jobs:
           - { runner: ubuntu-24.04, platform: linux, arch: x64, node: 24 }
           - { runner: ubuntu-24.04-arm, platform: linux, arch: arm64, node: 24 }
           - { runner: windows-2022, platform: win, arch: x64, node: 24 }
+          - { runner: windows-11-arm, platform: win, arch: arm64, node: 24 }
           # 使用 32 位 Node 22 构建并加载 Win32 扩展。
           - { runner: windows-2022, platform: win, arch: x86, node: 22 }
     runs-on: ${{ matrix.runner }}
@@ -59,7 +60,7 @@ jobs:
           merge-multiple: true
       - name: Build a single set of archives
         env:
-          RAPIDLINK_PACKAGE_TARGETS: macos-arm64,macos-x64,linux-x64,linux-arm64,win-x64,win-x86
+          RAPIDLINK_PACKAGE_TARGETS: macos-arm64,macos-x64,linux-x64,linux-arm64,win-x64,win-x86,win-arm64
         run: |
           npm --prefix envelope/typescript ci
           npm --prefix host/typescript ci

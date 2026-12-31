@@ -2,7 +2,7 @@
 
 各包独立版本化。以下版本均使用 Envelope v1 的 48 字节包头，Host 和 Client 的 C ABI 均为 v1。
 
-## 未发布
+## 2026-12-31 · npm（UTC）
 
 ### @rapidlink/envelope 1.2.0
 
@@ -11,9 +11,13 @@
 
 ### @rapidlink/host 1.0.0 和 @rapidlink/client 1.0.0
 
+- 两个 npm 包均内置七个原生扩展，覆盖 Windows x64、x86、ARM64 以及 macOS 和 Linux 的 x64、ARM64。
+- Client 依赖 `@rapidlink/envelope@^1.2.0`。
 - Host 与 Client 共用 C++ 通信核心。订阅同一事件时复用底层订阅，通过 `subscribe` 和 `unsubscribe` 管理业务回调。
 - 修复 WASM Host 内联 JavaScript 的严格比较运算符，保留元数据回调依赖的 UTF-8 转换函数。Worker 生成器会检查自定义导出名。
 - 两个 npm 包均在根目录提供许可证和第三方声明，并附带未压缩的 JavaScript 与源映射。
+
+## 未发布
 
 ### RapidLink.Envelope 1.0.0 （NuGet）
 

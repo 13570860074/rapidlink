@@ -209,11 +209,11 @@ Linux 同架构构建沿用本机编译器。跨系统或跨架构时使用 [Zig
 
 交叉编译目标为 glibc Linux，扩展引用的 glibc 版本以 2.17 为上限。Node 本身仍有独立的系统要求。Alpine 等 musl 环境需要单独构建。Linux x86 需要 32 位 Node，未纳入默认组合。只构建单个扩展时，在 `host/typescript` 或 `client/typescript` 中运行相同的 `native:linux:*` 脚本。
 
-#### Windows ARM64（可选构建）
+#### Windows ARM64
 
-首版 npm 包不含 Windows ARM64 原生扩展。需要原生 ARM64 支持时可单独构建。
+Host 和 Client 的 npm 包均内置 Windows ARM64 扩展。使用 ARM64 版 Node.js 或 Electron 时，加载器会自动选择该扩展。
 
-在 Windows x64 或 ARM64 上安装 VS 2022 的 C++ ARM64 构建工具和 Windows SDK，然后在仓库根目录运行
+从源码构建时，在 Windows x64 或 ARM64 上安装 Visual Studio 的 C++ ARM64 构建工具和 Windows SDK。构建脚本会检测本机 CMake 和 Visual Studio 支持的工具集。在仓库根目录运行
 
 ```powershell
 npm run setup:headers -- --arch=arm64
@@ -247,16 +247,16 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DRAPIDLINK_BUILD_HOST_NODE=ON -D
 cmake --build build --parallel
 ```
 
-首版 Host 和 Client 的 npm 包各包含六个原生扩展。macOS 和 Linux 提供 x64、ARM64，Windows 提供 x64、x86。加载器按 Node.js 或 Electron 进程的架构选择文件。
+首版 Host 和 Client 的 npm 包各包含七个原生扩展。macOS 和 Linux 提供 x64、ARM64，Windows 提供 x64、x86、ARM64。加载器按 Node.js 或 Electron 进程的架构选择文件。
 
-仓库保留两端 `typescript/prebuilds/` 中的预编译文件供本地使用。[npm 候选包工作流](.github/workflows/npm-candidates.yml) 由手动触发，检出源码时会排除这些文件。每个任务只上传为当前架构新编译的 Host 和 Client 扩展。CI 将汇总后生成的同一套归档分发给六个目标环境安装验收，不会发布到 npm。
+仓库保留两端 `typescript/prebuilds/` 中的预编译文件供本地使用。[npm 候选包工作流](.github/workflows/npm-candidates.yml) 由手动触发，检出源码时会排除这些文件。每个任务只上传为当前架构新编译的 Host 和 Client 扩展。CI 将汇总后生成的同一套归档分发给七个目标环境安装验收，不会发布到 npm。
 
 本地运行 `npm run pack:check` 默认检查当前平台是否可用。显式设置 `RAPIDLINK_PACKAGE_TARGETS` 后，两个包的实际平台必须与清单完全一致，缺失或多余的架构都会报错。检查还会核对加载器版本、文件名和二进制架构。
 
-`npm run pack:release` 和 Host、Client 的 `prepublishOnly` 都要求显式提供清单。以下命令适用于仓库中的六平台组合。测试归档时请使用打包命令输出的绝对目录。
+`npm run pack:release` 和 Host、Client 的 `prepublishOnly` 都要求显式提供清单。以下命令适用于仓库中的七个平台和架构组合。测试归档时请使用打包命令输出的绝对目录。
 
 ```sh
-export RAPIDLINK_PACKAGE_TARGETS=macos-arm64,macos-x64,linux-x64,linux-arm64,win-x64,win-x86
+export RAPIDLINK_PACKAGE_TARGETS=macos-arm64,macos-x64,linux-x64,linux-arm64,win-x64,win-x86,win-arm64
 npm run pack:check
 npm run pack:release
 RAPIDLINK_TEST_PACKAGES=/path/to/build/npm-candidate-xxxxxx npm run test:pack
@@ -276,9 +276,9 @@ Host 和 Client 包在根目录包含 `LICENSE` 和 `THIRD-PARTY-NOTICES.txt`。
 
 ### 2. TypeScript 包构建与端到端测试
 
-Client 开发环境从 npm 安装 `@rapidlink/envelope`，锁文件记录 1.1.0。CI 用 `node --test tests/envelope-interop.mjs` 验证它和仓库中 1.2.0 的双向兼容性。联合验收通过 `RAPIDLINK_TEST_PACKAGES` 安装同一批次的三个候选包。
+Client 依赖 `@rapidlink/envelope@^1.2.0`，锁文件记录 1.2.0。CI 用 `node --test tests/envelope-interop.mjs` 验证 npm 上的版本和仓库源码能相互编解码。联合验收通过 `RAPIDLINK_TEST_PACKAGES` 安装同一批次的三个候选包。
 
-发包顺序为先发布 `@rapidlink/envelope@1.2.0`。确认 npm 可以安装后，执行 `npm --prefix client/typescript install "@rapidlink/envelope@^1.2.0"`，同步更新清单和锁文件，重新运行集成测试及打包检查后再发布 Client。
+更新 Envelope 依赖时，先发布 Envelope，确认 npm 可以安装新版本后，再更新 Client 的依赖清单和锁文件。重新运行集成测试和打包检查后再发布 Client。
 
 ```bash
 # 1. @rapidlink/host（如需重建当前平台原生扩展，可执行对应 native:* 脚本，如 npm --prefix host/typescript run native:macos:arm64）
