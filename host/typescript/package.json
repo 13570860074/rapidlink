@@ -36,7 +36,8 @@
     "prebuilds/node_host_*.node",
     "LICENSE",
     "THIRD-PARTY-NOTICES.txt",
-    "README.md"
+    "README.md",
+    "README.zh-CN.md"
   ],
   "engines": {
     "node": ">=22"

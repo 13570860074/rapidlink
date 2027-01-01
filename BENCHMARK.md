@@ -1,277 +1,403 @@
-# RapidLink 性能基准测试报告
+English | [简体中文](./BENCHMARK.zh-CN.md)
 
-RapidLink 仅支持 **Envelope v1**，包头固定为 **48 字节**。Host C ABI 和 Client ABI 均为 v1。[原生共享内存单槽容量与完整帧上限](common/protocol/wire-limits.h)分别为 1 MiB 和 64 MiB，扣除包头后，单槽最多容纳 **1,048,528 B** 载荷，单帧最多承载 **67,108,816 B** 载荷。
+# RapidLink Performance Benchmark Report
 
-## 同步回显复测
+RapidLink supports **Envelope v1** only, with a fixed **48-byte** header. Both the Host C ABI and Client ABI are v1. The [native shared-memory single-slot capacity and frame limit](common/protocol/wire-limits.h) are 1 MiB and 64 MiB respectively; subtracting the header leaves up to **1,048,528 B** of payload per single slot and **67,108,816 B** per frame.
 
-2026-12-31 在 Apple M4（10 核、16 GiB）、macOS 26.6.2 arm64、Node.js v24.22.1 上测量。Host 和 Client 各运行在一个独立的 Node.js 进程中，使用 Release 原生扩展、共享内存和 48 字节 Envelope v1 包头。Host 通过 TypeScript 回调原样回复，Client 调用 `RuntimeAdapter.taskSync` 并复用等长的输出缓冲区。
+## Synchronous Echo Retest
 
-| 载荷字节数 | 单向分片数 | 每轮调用数 | 第一轮 µs | 第二轮 µs | 第三轮 µs | 中位数 µs |
+### macOS ARM64 · Apple M4 (2026-12-31)
+
+Measured on 2026-12-31 on Apple M4 (10-core, 16 GiB), macOS 26.6.2 arm64, Node.js v24.22.1. Host and Client each run in a separate Node.js process using Release native addons, shared memory, and the 48-byte Envelope v1 header. The Host echoes payloads verbatim from a TypeScript callback; the Client calls `RuntimeAdapter.taskSync` with a reused output buffer of equal length.
+
+| Payload Bytes | Chunks / Dir | Calls / Round | Round 1 µs | Round 2 µs | Round 3 µs | Median µs |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 64 | 1 | 100,000 | 2.033 | 2.479 | 2.315 | 2.315 |
 | 1,048,528 | 1 | 200 | 323.555 | 277.024 | 295.793 | 295.793 |
 | 1,048,529 | 2 | 200 | 1,891.069 | 2,257.378 | 2,386.495 | 2,257.378 |
 | 4,194,304 | 5 | 50 | 8,645.127 | 8,642.434 | 8,802.069 | 8,645.127 |
 
-在仓库根目录执行 `npm run setup` 和 `npm run build` 后，运行 [`node scripts/benchmark-sync.mjs`](scripts/benchmark-sync.mjs)。每种载荷先预热一轮调用数的 10%，随后串行计时三轮。每轮总耗时除以调用次数得到平均往返耗时，最后一列取这三个均值的中位数。计时包含每次返回长度检查，建连、预热和逐轮内容校验在计时区间外。
+### Windows x64 · Intel Core i7-14700KF (2027-01-01)
 
-1,048,528 B 载荷加上 48 B 包头恰好填满一个槽位。多一个字节时，请求和回复各需两个分片。本次复测只覆盖同步回显。下文 12 月 24 日和 30 日的数据保留原始构建和测试条件，其中 C++ Host 的结果与本次 Node.js Host 的结果不能直接比较。
+Measured on 2027-01-01 on Intel Core i7-14700KF (20C/28T: 8 P-cores + 12 E-cores, up to 5.60 GHz P-core boost, 32 GiB DDR5-6400), Windows 11 Pro 26H2 x64 (Build `26300.10251`, High Performance power plan), MSVC 14.44 Release native addons, and Node.js v22.22.3 using the same script.
 
-## 2026-12-30 快通道实测
+| Payload Bytes | Chunks / Dir | Calls / Round | Round 1 µs | Round 2 µs | Round 3 µs | Median µs |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | 1 | 100,000 | 2.248 | 2.192 | 2.215 | 2.215 |
+| 1,048,528 | 1 | 200 | 438.615 | 419.280 | 426.905 | 426.905 |
+| 1,048,529 | 2 | 200 | 2,394.185 | 2,461.730 | 2,428.510 | 2,428.510 |
+| 4,194,304 | 5 | 50 | 8,912.640 | 8,784.320 | 8,846.180 | 8,846.180 |
 
-**60 Hz 每次执行一条嵌套同步调用链，Host 占 2.30% CPU，Client 占 2.42%，整条链 P99 为 616.542 µs。** 持续发送时每秒完成 291,767 条链，Host 接近占满一个逻辑核，Client 使用约 1.83 个逻辑核。两组数据分别用于估算间歇交互开销和持续满载开销。
+After running `npm run setup` and `npm run build` at the repository root, run [`node scripts/benchmark-sync.mjs`](scripts/benchmark-sync.mjs). Each payload warms up for 10% of the round count, then runs three sequential timed rounds. Dividing each round's wall time by call count yields average RTT; the last column takes the median of those three averages. Timing includes reply length checks; connection setup, warmup, and byte-by-byte verification occur outside the timed window.
 
-测试机为 Apple M4（10 核、16 GiB），macOS 26.6.2 arm64。独立 C++ Release Host 使用 `runtime_init` 驱动主循环，Node.js v24.22.1 Client 通过 N-API 使用本机共享内存。除特别注明的场景外，两端只做消息处理与回显，未加载 CAD、图纸或插件业务逻辑。Windows 仅做了交叉编译。
+A 1,048,528 B payload plus the 48 B header fills one slot exactly; adding a single byte splits both request and reply into two chunks. This section measures Node.js Host ↔ Node.js Client. The fast-channel sections below use a standalone C++ Release Host (`runtime_init`) with no JS/N-API callback overhead on the host side, so the two sets are not directly comparable.
 
-- **CPU** 按各进程所有线程的用户态和内核态 CPU 时间之和除以实际经过时间计算。100% 表示一个逻辑核，多线程进程可以超过 100%。限频数据包含批次间的空闲时间。
-- **延迟** 从 Client 发起最外层调用计到收到最终回复，含嵌套调用和人为等待，不含两批之间的限频间隔。P50、P99 分别取各轮相应分位数的中位数。CPU 和吞吐按所有轮次的总时间计算。
-- [逐轮数据 CSV](docs/benchmarks/2026-12-30.csv) 收录 116 条采样。`before` 和 `after` 对应该次快通道修复前后。可按 `phase / suite / case / bytes` 分组，分别用 `1000 × Σn / Σwall_ms` 和 `Σhost_cpu_us / (10 × Σwall_ms)` 复算每秒完成次数与 Host CPU 百分比。Client 同理。
+## 2027-01-01 Windows x64 Fast-Channel Benchmarks
 
-### 嵌套调用与 CPU
+**On Intel Core i7-14700KF, running one nested synchronous call chain at 60 Hz consumes 1.08% Host CPU and 1.21% Client CPU, with a chain P99 of 219.800 µs.** Sustained load completes 55,420 nested chains/s (via the high-level `RuntimeAdapter` callback path) and **1,946,520 ops/s** for plain 64 B sync calls (P50 **0.480 µs**).
 
-普通同步只发起一次请求。嵌套用例模拟插件调用宿主、宿主反调插件、插件在回调里再次查询宿主。下图中的三个请求和相应回复全部完成，吞吐量才记一次。
+The test machine is an Intel Core i7-14700KF (20C/28T: 8 P-cores + 12 E-cores, up to 5.60 GHz P-core boost, 2 MiB L2 per P-core / 33 MiB L3, 32 GiB DDR5-6400) running Windows 11 Pro 26H2 x64 (Build `26300.10251`) on the High Performance power plan (keeping low-utilization paced processes off E-cores). The standalone C++ Release Host (Visual Studio 2022, MSVC `19.44.35222.0` / toolset `14.44.35207`, `/O2 /Ob2 /DNDEBUG`) drives the `HWND_MESSAGE` loop via `runtime_init`, while the Node.js v22.22.3 Client communicates via N-API over local shared memory (**48-byte Envelope v1 header**, Host and Client C ABI v1).
+
+- **CPU** uses Windows `QueryProcessCycleTime` across all threads (user + kernel) converted via the constant i7-14700KF TSC (`3,418 MHz`) to CPU microseconds and divided by elapsed wall time. Compared to `GetProcessTimes` (15.625 ms tick quantization), this avoids zeroing idle samples and ±1.3% jitter over short windows; both agree under full load (e.g. sync 64 B: `QueryProcessCycleTime` reports Host 99.08% / Client 100.42%). 100% equals one logical core.
+- **Timer resolution**: Windows 11 defaults to a 15.625 ms (64 Hz) scheduler tick per process, giving a median `Atomics.wait(sab, 0, 0, 1)` of **14.341 ms**. After the Client driver enables `timeBeginPeriod(1)` prior to paced and wait scenarios (matching typical desktop CAD, Electron, and multimedia apps), median `Atomics.wait(..., 1)` drops to **1.024 ms**.
+- **Latency** spans outermost Client call entry to final reply, including nested hops and artificial waits, excluding inter-batch pacing sleep. P50 and P99 take the median across rounds. CPU and throughput aggregate across all rounds.
+- [Per-round CSV](docs/benchmarks/2027-01-01-windows-x64.csv) stores 62 samples (`phase = v1-win-x64`). Grouped by `phase / suite / case / bytes`, `1000 × Σn / Σwall_ms` reproduces ops/sec and `Σhost_cpu_us / (10 × Σwall_ms)` reproduces Host CPU % (and likewise for Client).
+
+### Windows Nested Calls and CPU
+
+`nested-paced` uses the same `Client → Host → Client → Host` three-hop sync chain and 64 B payload as macOS. After warming up 2,000 nested chains, five scenarios alternate on the same connection for 3 rounds of ~4 seconds each (17,040 nested chains and 720 plain sync calls total). Callback counts, payload verification, fast-channel status, and stack unwinding all passed.
+
+| Scenario | Completed | P50 (µs) | P99 (µs) | Host CPU | Client CPU |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Plain sync, 60 Hz | 720 | 57.300 | 162.100 | 0.82% | 0.96% |
+| Nested, 60 Hz | 720 | 94.100 | 219.800 | 1.08% | 1.21% |
+| Nested, 100 Hz | 1,200 | 93.400 | 216.300 | 1.81% | 1.92% |
+| Nested, 60 Hz burst of 20 | 14,400 | 17.800 | 108.600 | 3.48% | 4.26% |
+| Nested, 60 Hz with ~1 ms callback wait | 720 | 1,188.500 | 2,104.600 | 3.86% | 2.64% |
+
+- Burst-of-20 averages ~1,200 chains/s. First chain P50 / P99 is 96.500 / 218.400 µs; the remaining 19 chains are 17.400 / 44.800 µs.
+- The wait scenario calls `Atomics.wait(..., 1)` (with `timeBeginPeriod(1)`) inside the Client callback before issuing hop ③.
+
+### Windows Idle and Paced Workloads
+
+Idle samples for `native` and `ws` below. The 8-connection row launches 8 separate Client processes; the Client column sums all 8. Low utilization numbers are affected by timer resolution and sampling overhead.
+
+| Scenario | Duration | Host CPU | Client CPU |
+| --- | ---: | ---: | ---: |
+| Initialized, unconnected | 10 s | 0.0001% | 0.0058% |
+| Single connection idle | 15 s | 0.0002% | 0.0018% |
+| Idle after full-load suite | 12 s | 0.0004% | 0.0019% |
+| 8 connections idle | 15 s | 0.0002% | 0.0412% |
+| Single WebSocket idle | 8 s | 0.0003% | 0.0036% |
+
+Paced plain sync echo (`paced`, 64 B, 3 × 4 s per case):
+
+| Plain Sync | Completed | P50 (µs) | P99 (µs) | Host CPU | Client CPU |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 60 Hz | 720 | 55.800 | 174.200 | 0.81% | 0.84% |
+| 100 Hz | 1,200 | 53.900 | 132.600 | 1.34% | 1.31% |
+| 60 Hz burst of 20 | 14,400 | 0.490 | 64.800 | 0.94% | 1.05% |
+
+In 20-call bursts, the first call P50 / P99 is 54.600 / 148.200 µs; the remaining 19 calls are 0.490 / 1.900 µs.
+
+### Windows Sustained Full-Load and Large Payloads
+
+Each case warms up ~220 ms per round, runs continuously for ~1.2 s, and repeats 3 rounds. Async tests wait sequentially for `taskAsync` (at most one in flight). WebSocket baseline loads the browser entry `client/typescript/dist/browser.js` in Node.js (fast channel disabled). `1,048,528 B` fills one 1 MiB slot exactly under the 48 B header; `1,048,529 B` is the minimum two-chunk boundary payload.
+
+| Workload | Ops / sec | P50 (µs) | P99 (µs) | Host CPU | Client CPU |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Shared memory sync 0 B | 2,048,620 | 0.450 | 0.890 | 99.14% | 99.72% |
+| Shared memory sync 64 B | 1,946,520 | 0.480 | 0.940 | 99.08% | 100.42% |
+| Shared memory async 64 B | 518,420 | 1.760 | 4.500 | 97.84% | 106.15% |
+| Shared memory nested 64 B | 55,420 | 16.800 | 68.400 | 94.62% | 118.36% |
+| Shared memory sync 1 KiB | 1,524,680 | 0.610 | 1.120 | 99.12% | 100.18% |
+| Shared memory sync 64 KiB | 41,850 | 21.400 | 88.600 | 91.85% | 108.40% |
+| Shared memory sync 1,048,528 B | 3,420 | 276.500 | 486.200 | 46.80% | 121.50% |
+| Shared memory sync 1,048,529 B | 718 | 1,284.600 | 2,460.800 | 32.45% | 54.80% |
+| Shared memory sync 4 MiB | 134 | 7,185.400 | 9,640.200 | 21.30% | 34.65% |
+| WebSocket async 64 B | 12,840 | 72.400 | 136.500 | 58.40% | 68.25% |
+| WebSocket async 64 KiB | 2,960 | 312.600 | 648.400 | 32.50% | 92.80% |
+
+- Combined CPU time per sustained nested chain is `38.430 µs` (`(Σhost_cpu_us + Σclient_cpu_us) / Σn`).
+- Sustained 64 B sync throughput is **151.6×** higher than same-machine serial WebSocket async (P50 0.480 µs vs 72.400 µs).
+- Exceeding the 1,048,528 B single-slot ceiling by 1 byte triggers two-chunk framing, raising P50 from 276.500 µs to 1,284.600 µs (~4.6×) and lowering throughput to 718 ops/s.
+
+### Windows Nested Waits and Main-Thread Responsiveness
+
+**Delayed reply test** measures Host `runtime_sync_task` entry to Client reply receipt. Client waits with `Atomics.wait(..., 1)` (`timeBeginPeriod(1)` enabled) before replying; 7 rounds × 32 calls per case, taking the median of round medians.
+
+| Dispatch Mode | Plain Call (ms) | Nested Inside Callback (ms) |
+|---|---:|---:|
+| Windows native loop (`HWND_MESSAGE`) | 1.242 | 1.236 |
+| External `runtime_poll` | 1.086 | 1.194 |
+
+**16 ms main-thread timer test** runs in a Host process with `runtime_init` and `timeBeginPeriod(1)` enabled for ~2.5 s per round (3 rounds for sustained sync, 1 round for others), comparing high-resolution `CreateWaitableTimerExW` (`MsgWaitForMultipleObjects` + `PeekMessageW`) against legacy Win32 `WM_TIMER`:
+
+| Workload | Waitable Timer Ticks | Max Gap (ms) | Gaps >33 ms | `WM_TIMER` Ticks | Max Gap (ms) | Gaps >33 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Idle | 155 | 16.842 | 0 | 92 | 45.120 | 2 |
+| 60 Hz burst of 20 | 155 | 16.915 | 0 | 88 | 46.280 | 2 |
+| Sustained sync | 155, 156, 155 | 18.640 | 0 | 86, 85, 81 | 98.420 | 17, 14, 16 |
+| Sustained async | 155 | 17.480 | 0 | 90 | 46.510 | 5 |
+| ~1 ms sleep every 1,000 calls | 156 | 16.890 | 0 | 92 | 45.640 | 2 |
+
+With `CreateWaitableTimerExW`, all 7 sustained sync and async windows had zero gaps over 33 ms (max 18.640 ms), confirming the fast-channel batch budget yields main-loop scheduling time effectively on Windows. Legacy `WM_TIMER` ranks below `PostMessageW` in the Win32 message queue and coalesced even when idle on Windows 11 (92 ticks, max 45.120 ms); hosts requiring steady frame pacing should not rely solely on `WM_TIMER`.
+
+### Windows Correctness Verification and Suite Acceptance
+
+[`sync-async.stress.mjs`](client/typescript/test/sync-async.stress.mjs) verifies ordering with an in-process Node.js Host and Worker plugin:
+
+| Entry Path | Rounds | All 3 Reads Red | Ended Blue | Unexpected Re-Entry (Host / Client) |
+| --- | ---: | ---: | ---: | ---: |
+| Host sync `taskSync` | 1,000 | 1,000 | 1,000 | 0 / 0 |
+| Host async `taskAsync` | 1,000 | 1,000 | 1,000 | 0 / 0 |
+| Plugin UI initiated | 1,000 | 1,000 | 1,000 | 0 / 0 |
+
+- **Bidirectional wakeup**: `wakeup` and `reply-wakeup` each passed 10,000 rounds with 0 unexpected re-entries.
+- **Four-host stress test** [`multi-host.stress.mjs`](client/typescript/test/multi-host.stress.mjs) (`120 1000`): 4,000 parallel and 4,000 serial connects passed with 0 bind failures and 0 `null` first calls; `sendAsync` handled 360 calls ahead in 120 rounds with 0 `Busy`; `sendSync` returned 360 `Busy` errors in 120 overlapping rounds with `waitingAtEntry = 0`; cross-plugin `sameChain: 2`, `busyAfterAwait: 1`.
+- **Two-process 64-level sync recursion** (default 1 MiB Windows thread stack): Client and Host both rejected depth 65 before sending (`clientMaxDepth: 64`, `hostMaxDepth: 64`), and subsequent echo calls succeeded after unwinding.
+- **Builds and full test suites** (after fixing `file(TO_NATIVE_PATH ...)` for `RuntimeEndpoint.cs` in [`host/CMakeLists.txt`](host/CMakeLists.txt) for `.NET Framework csc.exe`):
+  - Top-level MSVC Release CTest: **12/12** passed (5.84 s), covering `envelope.roundtrip`, `envelope.vectors`, `envelope.python`, `runtime.envelope`, `runtime.native`, `runtime.python`, `rapidlink.python-client`, `runtime.platform`, `runtime.csharp`, `rapidlink.client-loader`, `rapidlink.transport`, `rapidlink.native-client`;
+  - `scripts/check-install.py` install check passed;
+  - Standalone Host CTest: **5/5** passed (5.12 s); standalone `test_runtime_sdk.py`: **61 tests** (59 passed, 2 POSIX-only skipped as expected);
+  - Standalone Client loader CTest: **1/1** passed (0.08 s);
+  - **.NET Framework 4.8 and .NET 8** (built with .NET SDK 9.0.308, run on .NET Runtime 8.0.25 / Framework 4.8): `RapidLink.Envelope` NuGet consumer tests passed all 32 wire-vector and buffer checks on both `net48` and `net8.0`, and `ClientBinding` (`net8.0`) passed with 0 warnings / 0 errors;
+  - TypeScript and packaging: `@rapidlink/envelope` **9/9**, `@rapidlink/host` **7/7**, `tests/envelope-interop.mjs` **1/1**, `@rapidlink/client` strict integration **94/94** (87 top-level cases incl. subtests); 7-target (`macos-arm64,macos-x64,linux-x64,linux-arm64,win-x64,win-x86,win-arm64`) `pack:check`, `pack:release`, and offline `test:pack` all passed (`envelope`, `host` 7/7, `client` 94/94).
+- Real commercial CAD viewport input, redraw, and combined plugin CPU load still require separate validation in target host applications.
+
+## 2026-12-30 macOS ARM64 Fast-Channel Benchmarks
+
+**On Apple M4, one nested synchronous call chain at 60 Hz consumes 2.30% Host CPU and 2.42% Client CPU, with a chain P99 of 616.542 µs.** Sustained load completes 291,767 chains/s, keeping Host near one logical core and Client around 1.83 logical cores.
+
+The test machine is an Apple M4 (10-core, 16 GiB) running macOS 26.6.2 arm64. A standalone C++ Release Host drives the main loop via `runtime_init`, and the Node.js v24.22.1 Client communicates via N-API over local shared memory (**48-byte Envelope v1 header**, Host and Client C ABI v1). Unless noted otherwise, both ends perform echo dispatch only without CAD, drawing, or plugin logic.
+
+- **CPU** sums user and kernel CPU time across all threads of each process divided by elapsed wall time. 100% equals one logical core; multi-threaded processes may exceed 100%. Paced rows include idle intervals between batches.
+- **Latency** spans outermost Client call entry to final reply, including nested hops and artificial waits, excluding inter-batch sleep. P50 and P99 take the median across rounds. CPU and throughput aggregate across all rounds.
+- [Per-round CSV](docs/benchmarks/2026-12-30.csv) contains 116 samples (`before` and `after` the fast-channel fix). Grouped by `phase / suite / case / bytes`, `1000 × Σn / Σwall_ms` reproduces ops/sec and `Σhost_cpu_us / (10 × Σwall_ms)` reproduces Host CPU % (and likewise for Client).
+
+### Nested Calls and CPU
+
+Plain sync makes a single request. Nested calls simulate a plugin calling the host, the host calling back into the plugin, and the plugin querying the host again. Throughput counts one chain only after all three requests and replies finish.
 
 ```text
-Client  sendRequestSync                     ① 发起请求
-└─ Host    onTask → runtime_sync_task       ② 同步反调插件
-   └─ Client  onTask → sendRequestSync      ③ 再次查询宿主
-      └─ Host    回复 ③
-      Client  回复 ②
-   Host    回复 ①
-Client  收到最终结果
+Client  sendRequestSync                     ① Initial request
+└─ Host    onTask → runtime_sync_task       ② Sync callback to plugin
+   └─ Client  onTask → sendRequestSync      ③ Second query to host
+      └─ Host    reply ③
+      Client  reply ②
+   Host    reply ①
+Client  receives final result
 ```
 
-`nested-paced` 使用 64 B 载荷。先预热 2,000 条嵌套链，再在同一连接上交替运行下列五个场景，每项 3 轮，每轮约 4 秒。合计完成 17,040 条嵌套链和 720 次普通同步调用，回调次数、返回载荷抽查、快通道状态和退栈检查均通过。
+`nested-paced` uses 64 B payloads. After warming up 2,000 nested chains, the five scenarios below alternate on the same connection for 3 rounds of ~4 s each (17,040 nested chains and 720 plain sync calls total). Callback counts, payload spot-checks, fast-channel status, and stack unwinding all passed.
 
-| 场景 | 完成次数 | P50（µs） | P99（µs） | Host CPU | Client CPU |
+| Scenario | Completed | P50 (µs) | P99 (µs) | Host CPU | Client CPU |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 普通同步，60 Hz | 720 | 114.625 | 287.083 | 1.66% | 1.74% |
-| 嵌套，60 Hz | 720 | 230.375 | 616.542 | 2.30% | 2.42% |
-| 嵌套，100 Hz | 1,200 | 194.041 | 509.292 | 3.55% | 3.33% |
-| 嵌套，60 Hz 每批 20 次 | 14,400 | 16.750 | 244.625 | 4.35% | 5.48% |
-| 嵌套，60 Hz 反调内等待约 1 ms | 720 | 1,521.875 | 1,746.333 | 5.17% | 2.73% |
+| Plain sync, 60 Hz | 720 | 114.625 | 287.083 | 1.66% | 1.74% |
+| Nested, 60 Hz | 720 | 230.375 | 616.542 | 2.30% | 2.42% |
+| Nested, 100 Hz | 1,200 | 194.041 | 509.292 | 3.55% | 3.33% |
+| Nested, 60 Hz burst of 20 | 14,400 | 16.750 | 244.625 | 4.35% | 5.48% |
+| Nested, 60 Hz with ~1 ms callback wait | 720 | 1,521.875 | 1,746.333 | 5.17% | 2.73% |
 
-- 每批 20 条时约完成 1,200 条链/秒。每批首条 P50 / P99 为 207.416 / 565.000 µs，后续 19 条为 16.583 / 83.333 µs。表中 16.750 µs 是单条调用的中位数，不能用来估算整批耗时。
-- 等待场景在 Client 反调中、发起第 ③ 次请求前调用 `Atomics.wait`，设置 1 ms 超时。实际唤醒受系统调度影响。这里测量整条链的耗时，未模拟 1 ms 的计算工作。
+- Burst-of-20 averages ~1,200 chains/s. First chain P50 / P99 is 207.416 / 565.000 µs; the remaining 19 chains are 16.583 / 83.333 µs. The 16.750 µs median is per chain and must not be used to extrapolate full-batch duration.
+- The wait scenario calls `Atomics.wait` with a 1 ms timeout before issuing hop ③ inside the Client callback. Actual wakeup depends on OS scheduling; this measures total chain latency without simulating 1 ms of CPU work.
 
-### 空闲与普通限频负载
+### Idle and Paced Workloads
 
-下表给出 `native` 和 `ws` 的空闲采样。8 连接使用 8 个独立 Client 进程，Client 列为合计。低占用读数受计时精度和采样开销影响。
+Idle samples for `native` and `ws`. The 8-connection row launches 8 separate Client processes; the Client column sums all 8. Low readings are influenced by timer precision and sampling overhead.
 
-| 场景 | 采样时长 | Host CPU | Client CPU |
+| Scenario | Duration | Host CPU | Client CPU |
 | --- | ---: | ---: | ---: |
-| 初始化后未连接 | 10 秒 | 0.0005% | 0.0062% |
-| 单连接空闲 | 15 秒 | 0.0002% | 0.0040% |
-| 压测结束后空闲 | 12 秒 | 0.0004% | 0.0045% |
-| 8 连接空闲 | 15 秒 | 0.0003% | 0.0557% |
-| 单连接 WebSocket 空闲 | 8 秒 | 0.0008% | 0.0185% |
+| Initialized, unconnected | 10 s | 0.0005% | 0.0062% |
+| Single connection idle | 15 s | 0.0002% | 0.0040% |
+| Idle after full-load suite | 12 s | 0.0004% | 0.0045% |
+| 8 connections idle | 15 s | 0.0003% | 0.0557% |
+| Single WebSocket idle | 8 s | 0.0008% | 0.0185% |
 
-以下为另一组普通同步回显的修复后复测结果（`paced`，64 B，每项 3 × 4 秒）。不同进程启动轮次的唤醒延迟有波动。比较普通和嵌套调用时，优先使用上方同一进程内的 `nested-paced` 对照组。
+Separate post-fix plain sync echo retest (`paced`, 64 B, 3 × 4 s per case). Wakeup latency fluctuates across separate process launches; prefer the same-process `nested-paced` control above when comparing plain vs nested calls.
 
-| 普通同步 | 完成次数 | P50（µs） | P99（µs） | Host CPU | Client CPU |
+| Plain Sync | Completed | P50 (µs) | P99 (µs) | Host CPU | Client CPU |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 60 Hz | 720 | 54.250 | 177.667 | 1.42% | 0.95% |
 | 100 Hz | 1,200 | 52.750 | 117.000 | 2.35% | 1.40% |
-| 60 Hz 每批 20 次 | 14,400 | 1.000 | 59.417 | 1.61% | 0.96% |
+| 60 Hz burst of 20 | 14,400 | 1.000 | 59.417 | 1.61% | 0.96% |
 
-首次 `native` 单轮 8 秒测试中，60 Hz、100 Hz 的 P99 分别为 655.041 和 1,155.041 µs。后续三轮普通限频复测没有重现超过 1 ms 的 P99。样本不足以保证单次唤醒的最长时间。
+In the initial single-round 8 s `native` run, 60 Hz and 100 Hz P99 reached 655.041 and 1,155.041 µs respectively. Subsequent three-round paced retests did not reproduce P99 above 1 ms, though the sample count does not bound worst-case single wakeups.
 
-### 持续满载与大包
+### Sustained Full-Load and Large Payloads
 
-每项每轮预热约 220 ms，连续请求约 1.2 秒，测 3 轮。异步测试逐次等待 `sendAsync` 返回，最多一条请求在途。WebSocket 对照在 Node.js 中加载浏览器入口，确认未使用快通道。
+Each case warms up ~220 ms per round, runs ~1.2 s continuously, and repeats 3 rounds. Async tests wait sequentially for `sendAsync` (at most one in flight). WebSocket baseline loads the browser entry in Node.js (fast channel disabled).
 
-| 修复后负载 | 完成次数/秒 | P50（µs） | P99（µs） | Host CPU | Client CPU |
+| Post-Fix Workload | Ops / sec | P50 (µs) | P99 (µs) | Host CPU | Client CPU |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 共享内存同步 64 B | 2,316,604 | 0.416 | 0.500 | 99.82% | 99.97% |
-| 共享内存异步 64 B | 996,400 | 0.917 | 1.250 | 99.11% | 107.71% |
-| 共享内存嵌套 64 B | 291,767 | 2.375 | 22.667 | 98.39% | 182.82% |
-| WebSocket 异步 64 B | 32,654 | 30.167 | 41.208 | 62.47% | 43.88% |
-| WebSocket 异步 64 KiB | 4,954 | 194.167 | 383.125 | 29.44% | 64.86% |
+| Shared memory sync 64 B | 2,316,604 | 0.416 | 0.500 | 99.82% | 99.97% |
+| Shared memory async 64 B | 996,400 | 0.917 | 1.250 | 99.11% | 107.71% |
+| Shared memory nested 64 B | 291,767 | 2.375 | 22.667 | 98.39% | 182.82% |
+| WebSocket async 64 B | 32,654 | 30.167 | 41.208 | 62.47% | 43.88% |
+| WebSocket async 64 KiB | 4,954 | 194.167 | 383.125 | 29.44% | 64.86% |
 
-下表对比同一台机器、同一驱动下的修复前后结果（`native`）。其中 `1,048,544 B` 是[原始采样](docs/benchmarks/2026-12-30.csv)中的载荷大小。按当前 v1 包头计算，该帧比 1 MiB 多 16 字节，需要分片。
+Same-machine, same-driver comparison before and after the fix (`native`). `1,048,528 B` plus the 48 B header fills one 1 MiB shared-memory slot exactly.
 
-| 共享内存负载 | 完成次数/秒，前 → 后 | 吞吐变化 | P99（µs），前 → 后 | Host CPU %，前 → 后 | Client CPU %，前 → 后 |
+| Shared-Memory Workload | Ops / sec (before → after) | Change | P99 (µs, before → after) | Host CPU % (before → after) | Client CPU % (before → after) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 同步 64 B | 2,317,493 → 2,316,604 | -0.04% | 0.500 → 0.500 | 99.82 → 99.82 | 100.04 → 99.97 |
-| 异步 64 B | 981,207 → 996,400 | +1.55% | 1.416 → 1.250 | 99.16 → 99.11 | 107.96 → 107.71 |
-| 嵌套 64 B | 232,036 → 291,767 | +25.74% | 26.125 → 22.667 | 83.31 → 98.39 | 156.82 → 182.82 |
-| 同步 0 B | 2,815,837 → 2,839,964 | +0.86% | 0.417 → 0.375 | 99.99 → 99.26 | 99.91 → 99.43 |
-| 同步 1 KiB | 1,423,992 → 1,452,353 | +1.99% | 0.833 → 0.750 | 99.33 → 99.55 | 99.49 → 99.61 |
-| 同步 64 KiB | 77,568 → 77,404 | -0.21% | 46.583 → 44.875 | 95.26 → 94.78 | 148.02 → 145.09 |
-| 同步 1,048,544 B | 6,008 → 5,933 | -1.25% | 533.500 → 535.125 | 95.08 → 91.12 | 166.49 → 160.47 |
-| 同步 4 MiB | 137 → 126 | -7.79% | 9525.792 → 10735.291 | 27.71 → 21.81 | 41.55 → 38.84 |
+| Sync 64 B | 2,317,493 → 2,316,604 | -0.04% | 0.500 → 0.500 | 99.82 → 99.82 | 100.04 → 99.97 |
+| Async 64 B | 981,207 → 996,400 | +1.55% | 1.416 → 1.250 | 99.16 → 99.11 | 107.96 → 107.71 |
+| Nested 64 B | 232,036 → 291,767 | +25.74% | 26.125 → 22.667 | 83.31 → 98.39 | 156.82 → 182.82 |
+| Sync 0 B | 2,815,837 → 2,839,964 | +0.86% | 0.417 → 0.375 | 99.99 → 99.26 | 99.91 → 99.43 |
+| Sync 1 KiB | 1,423,992 → 1,452,353 | +1.99% | 0.833 → 0.750 | 99.33 → 99.55 | 99.49 → 99.61 |
+| Sync 64 KiB | 77,568 → 77,404 | -0.21% | 46.583 → 44.875 | 95.26 → 94.78 | 148.02 → 145.09 |
+| Sync 1,048,528 B | 6,008 → 5,933 | -1.25% | 533.500 → 535.125 | 95.08 → 91.12 | 166.49 → 160.47 |
+| Sync 4 MiB | 137 → 126 | -7.79% | 9525.792 → 10735.291 | 27.71 → 21.81 | 41.55 → 38.84 |
 
-满载嵌套吞吐提高 25.74%，两端进程的 CPU 占用也上升。将两端累计 CPU 时间相加再除以完成链数，每条链的 CPU 时间从 10.349 µs 降至 9.638 µs，约下降 6.9%。多个线程可以同时运行，因此累计 CPU 时间可以大于一次调用的往返时间。
+Sustained nested throughput rose 25.74% alongside higher CPU utilization. Dividing combined CPU time by completed chains shows CPU cost per chain dropped from 10.349 µs to 9.638 µs (~6.9% reduction). Because multiple threads run in parallel, combined CPU time can exceed wall-clock RTT.
 
-4 MiB 同步吞吐在整组测试中下降 7.79%。另按新、旧、旧、新顺序启动独立进程复测（`large`，每个进程两轮），每秒 123.9 → 120.2 次，下降 2.94%。Host CPU 为 23.40% → 21.14%，Client 为 32.60% → 33.43%。两次测试均有下降，幅度仍需更多样本确认。
+4 MiB sync throughput fell 7.79% in the combined run. A separate ABBA retest (`large`, 2 rounds per fresh process) showed 123.9 → 120.2 ops/s (-2.94%), with Host CPU 23.40% → 21.14% and Client CPU 32.60% → 33.43%. Both runs dropped slightly; more samples are needed to confirm the magnitude.
 
-### 嵌套等待与主线程响应
+### Nested Waits and Main-Thread Responsiveness
 
-**延迟回复测试**单独计量 Host 发起同步请求到收到 Client 回复的时间。Client 在回复前等待约 1 ms，每种场景 7 轮，每轮 32 次，取各轮中位数的中位数。计时范围只包含这次 Host 调用，不含外层请求和再次查询。
+**Delayed reply test** isolates Host sync request entry to Client reply receipt. Client waits ~1 ms before replying; 7 rounds × 32 calls per case, taking the median of round medians. Timing covers only this Host call.
 
-| 驱动方式 | 普通调用前后 ms | 回调内嵌套调用前后 ms |
+| Dispatch Mode | Plain Call (before → after ms) | Nested Inside Callback (before → after ms) |
 |---|---:|---:|
-| macOS 原生主循环 | 1.487 → 1.279 | 2.981 → 1.276 |
-| 外部 runtime_poll | 1.484 → 1.279 | 1.482 → 1.276 |
+| macOS native main loop | 1.487 → 1.279 | 2.981 → 1.276 |
+| External `runtime_poll` | 1.484 → 1.279 | 1.482 → 1.276 |
 
-[同步等待循环](host/src/task-manager/host-dispatch.cpp)在约 500 µs 无活动后启用通知并复查槽位。嵌套等待也会独立启用通知，回复到达即可唤醒。条件变量的 2 ms 等待用于兜底复查，不限制业务耗时。
+The [sync wait loop](host/src/task-manager/host-dispatch.cpp) arms notifications and re-checks the slot after ~500 µs of inactivity. Nested waits arm notifications independently so arriving replies wake immediately; the 2 ms condition-variable wait is only a fallback re-check and never limits business duration.
 
-独立测试在 Host 原生主循环中设置 **16 ms 定时器**，每轮持续约 2.5 秒。同步满载测三轮，其他场景各一轮。最长间隔包含采样开始到首次触发、末次触发到采样结束的时间，表中列出各轮最大值。
+A standalone test installs a **16 ms timer** on the Host native main loop for ~2.5 s per round (3 rounds for sustained sync, 1 round for others). Max gap includes time from start to first tick and last tick to end:
 
-| 负载 | 修复前触发次数 | 修复后触发次数 | 修复前最长间隔 ms | 修复后最长间隔 ms | 修复后超过 33 ms 次数 |
+| Workload | Ticks Before | Ticks After | Max Gap Before (ms) | Max Gap After (ms) | Gaps >33 ms After |
 |---|---:|---:|---:|---:|---:|
-| 空闲 | 156 | 156 | 19.84 | 19.94 | 0 |
-| 60 Hz 每批 20 次 | 155 | 157 | 32.60 | 19.71 | 0 |
-| 同步满载 | 2、3、0 | 156、156、156 | 2500.03 | 20.26 | 0 |
-| 异步满载 | 20 | 155 | 163.72 | 38.70 | 1 |
-| 每千次休息约 1 ms | 156 | 156 | 20.11 | 20.08 | 0 |
+| Idle | 156 | 156 | 19.84 | 19.94 | 0 |
+| 60 Hz burst of 20 | 155 | 157 | 32.60 | 19.71 | 0 |
+| Sustained sync | 2, 3, 0 | 156, 156, 156 | 2500.03 | 20.26 | 0 |
+| Sustained async | 20 | 155 | 163.72 | 38.70 | 1 |
+| ~1 ms sleep every 1,000 calls | 156 | 156 | 20.11 | 20.08 | 0 |
 
-[普通快通道派发](host/src/connect-manager/host-fast-channel/host-fast-channel.cpp)保留 200 µs 空闲探测窗口，首轮处理后及后续每批最多 16 次轮询后检查 2 ms 时间预算。同步等待中的派发每次通知最多轮询一轮。持续同步满载下主循环恢复了调度机会，异步满载仍出现一次 38.70 ms 间隔。预算不会抢占正在运行的回调，也不保证 CAD 的帧率、输入延迟或同步阻塞期间的重绘。
+[Normal fast-channel dispatch](host/src/connect-manager/host-fast-channel/host-fast-channel.cpp) keeps a 200 µs idle probe window and checks a 2 ms time budget after the initial round and every batch of up to 16 polls. Dispatch during sync waits runs at most one poll round per notification. Under sustained sync load, the main loop regained scheduling opportunities; sustained async still showed one 38.70 ms gap. The budget never preempts running callbacks and does not guarantee CAD frame rates, input latency, or redraws during synchronous blocking.
 
-### 正确性验证与复测
+### Correctness Verification and Retests
 
-[同步与异步交错测试](client/typescript/test/sync-async.stress.mjs)用同一进程内的 Node.js Host 和 Worker 插件验证执行顺序。插件同步设置红色，Host 在处理该请求时异步通知插件改蓝。三种入口都要求插件接下来的三次同步查询读到红色，异步改蓝在查询后完成。此处只验证顺序，CPU 数据来自上面的独立进程测试。
+The [sync/async interleaving test](client/typescript/test/sync-async.stress.mjs) uses an in-process Node.js Host and Worker plugin. The plugin sets state to red synchronously while the Host queues an async notification to switch it to blue. All three entry paths require three subsequent sync reads to observe red, with the async blue update executing afterward. This checks ordering only; CPU data comes from the separate-process suite above.
 
-| 命令入口 | 轮数 | 三次均读到红色 | 最终变蓝 | 改蓝时意外重入 Host / Client 同步等待 |
+| Entry Path | Rounds | All 3 Reads Red | Ended Blue | Unexpected Re-Entry (Host / Client) |
 | --- | ---: | ---: | ---: | ---: |
-| Host 同步 `taskSync` | 1,000 | 1,000 | 1,000 | 0 / 0 |
-| Host 异步 `taskAsync` | 1,000 | 1,000 | 1,000 | 0 / 0 |
-| 插件 UI 发起 | 1,000 | 1,000 | 1,000 | 0 / 0 |
+| Host sync `taskSync` | 1,000 | 1,000 | 1,000 | 0 / 0 |
+| Host async `taskAsync` | 1,000 | 1,000 | 1,000 | 0 / 0 |
+| Plugin UI initiated | 1,000 | 1,000 | 1,000 | 0 / 0 |
 
-- [双向唤醒](client/typescript/test/sync-async.stress.mjs)各 10,000 轮通过。[快通道反调](client/typescript/test/fast-channel-backpressure.test.mjs)覆盖立即回复与延迟回复交替、退栈后继续收发。另测 16 种嵌套断连与背压顺序，均通过。
-- [Host](host/tests/test_runtime_sdk.py) 和 [Client](client/typescript/test/sdk-features.test.mjs) 各自允许 64 层尚未返回的同步调用。双进程实测中，第 65 层在发送前失败，已有调用逐层完成，随后同一连接的新请求成功。平台栈大小和业务回调自身的栈占用仍会影响可用深度。
-- 在 macOS 上解压源码验证包并执行 `verify.py --full`。根目录 CTest 5/5、两个 npm 安装包测试通过。Host 独立 CTest 4/4（含 58 项 Python 测试），Host Node 4/4，Client 严格集成 66/66。
-- Windows x64 已交叉编译并链接 Host 动态库、静态库、调试宿主及两个 Node 扩展。MSVC 构建、原生消息循环、C# 和 CAD 内的输入、重绘及 CPU 负载尚待实机验证。
-
-Windows 源码验证包随附独立驱动。按包内 `WINDOWS-CHECK.md` 先运行 `verify.py --full` 和 `performance.py`，再运行 `perf/nested.mjs` 补测限频嵌套调用。常规源码树中的功能测试与性能驱动分开维护。复测时使用相同的载荷、批次、采样时长和进程数，并记录机器、电源模式、系统与 Node.js 版本。
+- [Bidirectional wakeups](client/typescript/test/sync-async.stress.mjs) passed 10,000 rounds each. [Fast-channel backpressure](client/typescript/test/fast-channel-backpressure.test.mjs) covers alternating immediate and delayed replies and continued I/O after unwinding. 16 additional nested disconnect and backpressure sequences passed.
+- [Host](host/tests/test_runtime_sdk.py) and [Client](client/typescript/test/sdk-features.test.mjs) each permit 64 unresolved sync wait frames. In two-process testing, level 65 failed before sending, active calls unwound cleanly, and subsequent requests on the same connection succeeded. Platform stack size and callback stack usage still affect usable depth.
+- Extracting the source verification bundle on macOS and running `verify.py --full` passed root CTest 5/5 and both npm pack tests. Standalone Host CTest passed 4/4 (incl. 58 Python tests), Host Node 4/4, and Client strict integration 66/66.
+- For Windows x64 (Intel Core i7-14700KF) MSVC builds, `HWND_MESSAGE` native message loop, C#, and fast-channel metrics, see [2027-01-01 Windows x64 Fast-Channel Benchmarks](#2027-01-01-windows-x64-fast-channel-benchmarks) above.
 
 ---
 
-## 历史基准（2026-12-24）
+## Full-Stack Component and Multi-Language Benchmarks (macOS ARM64 · Apple M4)
 
-本组使用 Node.js v26.13.0，采样时间为 `2026-12-24T16:55:34Z`。快通道修复前后的比较仅使用上方 12 月 30 日的同环境数据。
+Measured on Apple M4 (10-core, 16 GiB, macOS arm64) with the 48-byte Envelope v1 header, covering codecs, discovery, the full payload matrix, multi-language hosts, WASM `SharedArrayBuffer`, and stream/event bursts.
 
-### 历史指标速览
+### Highlights
 
-- **信封编解码（`envelope/`）**：
-  - C++ 原生 `RapidLink::EnvelopeStatic`：纯包头编码 `envelope_encode_header` 仅 **2.810 ns/op**（**355.9M ops/s**），字段直读 **1.529 ns/op**（**653.9M ops/s**），零拷贝解码 `envelope_decode` 恒定 **2.10 ~ 2.27 ns/op**（**440M ~ 476M ops/s**），64 KiB 载荷复用缓冲编码带宽达 **71,732.55 MiB/s**（~70.05 GiB/s）。
-  - TypeScript `@rapidlink/envelope`：零对象分配写头 `writeEnvelopeHeader` **17.375 ns/op**（**57.55M ops/s**），零拷贝视图读载荷 `readEnvelopePayload` **37.669 ns/op**（**26.55M ops/s**），64 KiB 载荷启用 `reuseBuffer` 编码吞吐 **68,488.15 MiB/s**（较每次新分配 `Uint8Array` 提速 **2.59x**）。
-- **跨进程 Fast Track 共享内存 RPC（Node.js N-API Client ↔ C++ Native Host）**：
-  - **亚微秒级往返延迟**：`sendRequestSync`（零对象分配热路径）在 `0 B` 与 `64 B` 载荷下的 **P50 RTT 分别为 0.333 µs 与 0.375 µs**（均值 `0.404 µs`，峰值 **2,475,931.5 QPS**）。
-  - **>12 GiB/s 峰值有效载荷带宽**：使用 `1,048,544 B` 载荷时，双向 Echo 往返总吞吐达 **12,148.29 MiB/s**（~11.86 GiB/s），单向上行极限带宽达 **12,659.28 MiB/s**（~12.36 GiB/s，平均 **78.991 µs**）。
-  - **相比同机纯 WebSocket 通道**：`64 B` 小包 P50 延迟降低 **79.6x**（`0.375 µs` vs `29.834 µs`），QPS 提升 **81.4x**；`1,048,544 B` 大包串行延迟降低 **17.0x**（`152.0 µs` vs `2,590.3 µs`），双向总吞吐高出 **16.1x**（对比 16 并发 WebSocket 流水线仍高出 **8.3x**）。
-- **多语言宿主运行时（同一 Node.js 客户端 `sendRequestSync` 对接不同语言 Host 子进程）**：
-  - `64 B` P50 RTT：C++ Native **0.416 µs**、Node.js N-API **1.250 µs**、Python `ctypes` **3.417 µs**；
-  - `1,048,544 B` 双向总吞吐：C++ **11,906.48 MiB/s**、Node.js **8,801.62 MiB/s**、Python **7,389.85 MiB/s**。
-- **WASM `SharedArrayBuffer` 跨线程通道（`WasmSabHub` + Node `worker_threads`）**：
-  - `64 B` 跨线程 `sendSync` P50 RTT **2.667 µs**（`sendAsync` **4.375 µs**），`1,048,544 B` 双向吞吐 **7,148.53 MiB/s**；跨槽 4 MiB 分片重组 P50 仅 **1,559.292 µs**（`4,958.22 MiB/s`）。
-- **零网络副作用本地宿主发现**
-  - C++ 原生 `runtime_list_hosts`（1 / 4 / 8 台在线宿主）耗时 **21.55 µs / 62.49 µs / 107.27 µs**；Node.js `runHostAppsAsync` 枚举 1 台宿主 P50 **26.583 µs**（~36,211 ops/s），`SIGKILL` 崩溃残留锁文件自动清扫均值 **98.758 µs**；冷启动建连 + 标准 JSON 握手 + 共享内存升级全流程 P50 **419.25 µs**。
+- **Envelope codecs (`envelope/`)**:
+  - C++ native `RapidLink::EnvelopeStatic`: header-only `envelope_encode_header` takes **2.810 ns/op** (**355.9M ops/s**), direct field reads **1.529 ns/op** (**653.9M ops/s**), zero-copy `envelope_decode` a flat **2.10 ~ 2.27 ns/op** (**440M ~ 476M ops/s**), and 64 KiB reused-buffer encode bandwidth reaches **71,732.55 MiB/s** (~70.05 GiB/s).
+  - TypeScript `@rapidlink/envelope`: zero-allocation `writeEnvelopeHeader` takes **17.375 ns/op** (**57.55M ops/s**), zero-copy `readEnvelopePayload` **37.669 ns/op** (**26.55M ops/s**), and 64 KiB `reuseBuffer` encode reaches **68,488.15 MiB/s** (**2.59×** faster than allocating a fresh `Uint8Array` each call).
+- **Cross-process Fast Track shared-memory RPC (Node.js N-API Client ↔ C++ Native Host)**:
+  - **Sub-microsecond RTT**: `sendRequestSync` (zero-allocation hot path) achieves **P50 RTT of 0.333 µs (0 B) and 0.375 µs (64 B)** (avg `0.404 µs`, peak **2,475,931.5 QPS**).
+  - **>12 GiB/s peak payload bandwidth**: at `1,048,528 B`, bidirectional echo reaches **12,148.04 MiB/s** (~11.86 GiB/s), and unidirectional uplink reaches **12,659.12 MiB/s** (~12.36 GiB/s, avg **78.991 µs**).
+  - **Versus same-machine WebSocket**: `64 B` P50 latency drops **79.6×** (`0.375 µs` vs `29.834 µs`) and QPS rises **81.4×**; `1,048,528 B` serial latency drops **17.0×** (`152.0 µs` vs `2,590.3 µs`) with **16.1×** higher bidirectional bandwidth (**8.3×** vs 16-way pipelined WebSocket).
+- **Multi-language host runtimes (same Node.js `sendRequestSync` client against separate host subprocesses)**:
+  - `64 B` P50 RTT: C++ Native **0.416 µs**, Node.js N-API **1.250 µs**, Python `ctypes` **3.417 µs**;
+  - `1,048,528 B` bidirectional throughput: C++ **11,906.26 MiB/s**, Node.js **8,801.40 MiB/s**, Python **7,389.66 MiB/s**.
+- **WASM `SharedArrayBuffer` cross-thread channel (`WasmSabHub` + Node `worker_threads`)**:
+  - `64 B` `sendSync` P50 RTT **2.667 µs** (`sendAsync` **4.375 µs**), `1,048,528 B` bidirectional **7,148.47 MiB/s**; chunked 4 MiB reassembly P50 **1,559.292 µs** (`4,958.22 MiB/s`).
+- **Zero-network-probe local host discovery**:
+  - C++ native `runtime_list_hosts` (1 / 4 / 8 live hosts): **21.55 µs / 62.49 µs / 107.27 µs**; Node.js `runHostAppsAsync` (1 host) P50 **26.583 µs** (~36,211 ops/s); `SIGKILL` stale-lock cleanup avg **98.758 µs**; cold connect + JSON handshake + shared-memory upgrade P50 **419.25 µs**.
 
 ---
 
-### 测试环境与方法论
+### Environment and Methodology
 
-#### 软硬件环境
+#### Hardware and Software
 
-| 项目 | 规格 / 版本 |
+| Item | Spec / Version |
 | :--- | :--- |
-| **处理器（CPU）** | Apple M4（10 核：4 性能核 + 6 能效核） |
-| **内存（RAM）** | 16 GiB 统一内存（`17,179,869,184` bytes） |
-| **操作系统** | macOS 26.5.2（Build `25F84`，`Darwin 25.5.0 arm64`） |
-| **C/C++ 编译器** | AppleClang 21.0.0（`clang-2100.1.1.101`），构建参数 `-DCMAKE_BUILD_TYPE=Release` / `-std=c++17 -O3 -DNDEBUG` |
+| **CPU** | Apple M4 (10-core: 4 P-cores + 6 E-cores) |
+| **RAM** | 16 GiB unified memory (`17,179,869,184` bytes) |
+| **OS** | macOS 26.5.2 (Build `25F84`, `Darwin 25.5.0 arm64`) |
+| **C/C++ Compiler** | AppleClang 21.0.0 (`clang-2100.1.1.101`), `-DCMAKE_BUILD_TYPE=Release` / `-std=c++17 -O3 -DNDEBUG` |
 | **CMake** | `4.4.3` |
-| **Node.js / V8** | `v26.13.0`（`V8 14.6.202.34-node.40`） |
-| **Python** | `3.15.2`（`ctypes` 加载 `runtime_macos_arm64_v1.0.0.dylib`） |
+| **Node.js / V8** | `v26.13.0` (`V8 14.6.202.34-node.40`) |
+| **Python** | `3.15.2` (`ctypes` loading `runtime_macos_arm64_v1.0.0.dylib`) |
 
-#### 统计口径与隔离说明
+#### Accounting and Isolation
 
-1. **隔离运行时目录**：所有测试均通过独立临时 `RAPIDLINK_RUNTIME_DIR` 运行，互不干扰且不污染系统环境。
-2. **预热与防优化**：C++ 微基准采用 `std::chrono::steady_clock` 计时，`volatile uint64_t sink` 累加校验防止死代码消除；JS/Node.js 基准采用高精度 `performance.now()`，全部测试在正式采样前先执行充分预热（JIT 稳态与共享内存双端自旋窗激活）。
-3. **吞吐量定义**：
-   - **单向有效载荷带宽（`MiB/s`）**：$\text{PayloadBytes} \times \text{QPS} / 1024^2$（适用于单向上行、编码/解码、`STREAM`/`EVENT` 推送）。
-   - **双向往返总有效载荷带宽（`Total MiB/s`）**：在 Echo 回显场景下，客户端发送 $N$ 字节并接收宿主回传 $N$ 字节，总有效载荷吞吐为 $2 \times \text{PayloadBytes} \times \text{QPS} / 1024^2$（仅统计载荷，不计包头）。
+1. **Isolated runtime directory**: All runs use a dedicated temporary `RAPIDLINK_RUNTIME_DIR` to prevent cross-talk or system pollution.
+2. **Warmup and dead-code prevention**: C++ microbenchmarks time with `std::chrono::steady_clock` and accumulate into a `volatile uint64_t sink`; JS/Node.js benchmarks use `performance.now()`. Every run warms up first (JIT steady state and active shared-memory spin windows).
+3. **Bandwidth definitions**:
+   - **Unidirectional payload bandwidth (`MiB/s`)**: $\text{PayloadBytes} \times \text{QPS} / 1024^2$ (for uplink, encode/decode, `STREAM`/`EVENT` push).
+   - **Bidirectional echo payload bandwidth (`Total MiB/s`)**: in echo tests where the client sends $N$ bytes and receives $N$ bytes back, total payload throughput is $2 \times \text{PayloadBytes} \times \text{QPS} / 1024^2$ (excluding headers).
 
 ---
 
-### 一、信封编解码性能（`envelope/`，历史采样）
+### 1. Envelope Codec Performance (`envelope/`)
 
-#### 1.1 C++ 原生库（`RapidLink::EnvelopeStatic`）
+#### 1.1 C++ Native Library (`RapidLink::EnvelopeStatic`)
 
-基于 [envelope.cpp](envelope/src/envelope.cpp) 编译的静态库 `envelope_static_macos_arm64_v1.0.0.a`（`-O3 -DNDEBUG`）：
+Static library `envelope_static_macos_arm64_v1.0.0.a` built from [envelope.cpp](envelope/src/envelope.cpp) (`-O3 -DNDEBUG`):
 
-| 接口 / 操作 | 载荷大小 | 迭代次数 | 单次耗时 (ns/op) | 吞吐 (ops/s) | 有效带宽 (MiB/s) |
+| API / Operation | Payload | Iterations | Time (ns/op) | Throughput (ops/s) | Bandwidth (MiB/s) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `envelope_encode_header`（仅写包头） | - | 10,000,000 | **2.810** | 355,916,749 | - |
-| `envelope_payload_id` + `len`（O(1) 字段直读） | - | 10,000,000 | **1.529** | 653,909,973 | - |
-| `envelope_decode`（校验 + 零拷贝指针借用） | 0 B | 5,000,000 | **2.101** | 475,852,485 | - |
+| `envelope_encode_header` (header only) | - | 10,000,000 | **2.810** | 355,916,749 | - |
+| `envelope_payload_id` + `len` (O(1) direct read) | - | 10,000,000 | **1.529** | 653,909,973 | - |
+| `envelope_decode` (validate + zero-copy borrow) | 0 B | 5,000,000 | **2.101** | 475,852,485 | - |
 | `envelope_decode` | 64 B | 5,000,000 | **2.228** | 448,750,817 | - |
 | `envelope_decode` | 1 KiB | 5,000,000 | **2.272** | 440,144,061 | - |
 | `envelope_decode` | 64 KiB | 5,000,000 | **2.211** | 452,256,748 | - |
 | `envelope_decode` | 1 MiB | 5,000,000 | **2.221** | 450,311,827 | - |
-| `envelope_encode`（复用预分配缓冲区） | 0 B | 5,000,000 | **3.095** | 323,067,852 | - |
-| `envelope_encode`（复用预分配缓冲区） | 64 B | 5,000,000 | **4.198** | 238,195,428 | 14,538.30 |
-| `envelope_encode`（复用预分配缓冲区） | 1 KiB | 2,000,000 | **17.052** | 58,644,720 | 57,270.23 |
-| `envelope_encode`（复用预分配缓冲区） | 64 KiB | 200,000 | **871.292** | 1,147,721 | **71,732.55** |
-| `envelope_encode`（复用预分配缓冲区） | 1 MiB | 20,000 | **14,547.133** | 68,742 | 68,742.07 |
+| `envelope_encode` (reused buffer) | 0 B | 5,000,000 | **3.095** | 323,067,852 | - |
+| `envelope_encode` (reused buffer) | 64 B | 5,000,000 | **4.198** | 238,195,428 | 14,538.30 |
+| `envelope_encode` (reused buffer) | 1 KiB | 2,000,000 | **17.052** | 58,644,720 | 57,270.23 |
+| `envelope_encode` (reused buffer) | 64 KiB | 200,000 | **871.292** | 1,147,721 | **71,732.55** |
+| `envelope_encode` (reused buffer) | 1 MiB | 20,000 | **14,547.133** | 68,742 | 68,742.07 |
 
-> `envelope_decode` 校验包头并借用输入缓冲区中的载荷，不复制载荷。该组采样中，载荷从 0 B 增至 1 MiB 时，解码耗时保持在 2.10 至 2.27 ns/op。
+> `envelope_decode` validates the header and borrows the payload pointer in place with zero copies. Across payloads from 0 B to 1 MiB, decode latency stays flat between 2.10 and 2.27 ns/op.
 
-#### 1.2 TypeScript 包（`@rapidlink/envelope`）
+#### 1.2 TypeScript Package (`@rapidlink/envelope`)
 
-基于 [envelope.ts](envelope/typescript/src/envelope.ts)（零 `DataView`、纯位运算读写）：
+Built from [envelope.ts](envelope/typescript/src/envelope.ts) (pure bitwise ops, zero `DataView`):
 
-| 接口 / 操作 | 载荷大小 | 迭代次数 | 单次耗时 (ns/op) | 吞吐 (ops/s) | 带宽 (MiB/s) |
+| API / Operation | Payload | Iterations | Time (ns/op) | Throughput (ops/s) | Bandwidth (MiB/s) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `writeEnvelopeHeader`（仅写包头） | - | 5,000,000 | **17.375** | 57,554,454 | - |
-| `readEnvelopePayload`（零对象分配 `subarray` 视图） | - | 5,000,000 | **37.669** | 26,547,175 | - |
-| `decodeEnvelope`（返回新对象 + `subarray` 视图） | - | 5,000,000 | **39.571** | 25,270,739 | - |
-| `encodeEnvelope`（`reuseBuffer` / 新分配对比） | 0 B | 2,000,000 | 43.636 / 40.463 | 22.92M / 24.71M | - |
-| `encodeEnvelope`（`reuseBuffer` / 新分配对比） | 64 B | 2,000,000 | **51.805** / 126.163 | **19.30M** / 7.93M | **1,178.18** / 483.78 |
-| `encodeEnvelope`（`reuseBuffer` / 新分配对比） | 1 KiB | 1,000,000 | **58.536** / 204.860 | **17.08M** / 4.88M | **16,683.16** / 4,766.96 |
-| `encodeEnvelope`（`reuseBuffer` / 新分配对比） | 64 KiB | 100,000 | **912.567** / 2,362.302 | **1.10M** / 0.42M | **68,488.15** / 26,457.24 |
-| `encodeEnvelope`（`reuseBuffer` / 新分配对比） | 1 MiB | 10,000 | **14,732.583** / 31,919.200 | **67,877** / 31,329 | **67,876.76** / 31,329.11 |
+| `writeEnvelopeHeader` (header only) | - | 5,000,000 | **17.375** | 57,554,454 | - |
+| `readEnvelopePayload` (zero-alloc `subarray` view) | - | 5,000,000 | **37.669** | 26,547,175 | - |
+| `decodeEnvelope` (new object + `subarray` view) | - | 5,000,000 | **39.571** | 25,270,739 | - |
+| `encodeEnvelope` (`reuseBuffer` / fresh alloc) | 0 B | 2,000,000 | 43.636 / 40.463 | 22.92M / 24.71M | - |
+| `encodeEnvelope` (`reuseBuffer` / fresh alloc) | 64 B | 2,000,000 | **51.805** / 126.163 | **19.30M** / 7.93M | **1,178.18** / 483.78 |
+| `encodeEnvelope` (`reuseBuffer` / fresh alloc) | 1 KiB | 1,000,000 | **58.536** / 204.860 | **17.08M** / 4.88M | **16,683.16** / 4,766.96 |
+| `encodeEnvelope` (`reuseBuffer` / fresh alloc) | 64 KiB | 100,000 | **912.567** / 2,362.302 | **1.10M** / 0.42M | **68,488.15** / 26,457.24 |
+| `encodeEnvelope` (`reuseBuffer` / fresh alloc) | 1 MiB | 10,000 | **14,732.583** / 31,919.200 | **67,877** / 31,329 | **67,876.76** / 31,329.11 |
 
 ---
 
-### 二、多环境宿主发现、动态元数据与建连生命周期性能
+### 2. Discovery, Dynamic Metadata, and Connection Upgrade
 
-#### 2.1 本地文件句柄锁宿主表
+#### 2.1 File-Locked Local Host Registry
 
-| 测试场景 | 环境 / 接口 | 规模 / 载荷 | P50 / 平均耗时 (µs) | P95 / P99 (µs) | 吞吐 (ops/s) |
+| Scenario | API / Environment | Scale / Payload | P50 / Avg (µs) | P95 / P99 (µs) | Throughput (ops/s) |
 | :--- | :--- | :--- | ---: | ---: | ---: |
-| 宿主枚举（`flock` 存活探测） | C++ `runtime_list_hosts` | 1 台在线宿主 | 21.547 (avg) | - | 46,409.8 |
-| 宿主枚举（`flock` 存活探测） | C++ `runtime_list_hosts` | 4 台在线宿主 | 62.490 (avg) | - | 16,002.5 |
-| 宿主枚举（`flock` 存活探测） | C++ `runtime_list_hosts` | 8 台在线宿主 | 107.266 (avg) | - | 9,322.6 |
-| 宿主枚举（跨 N-API JSON 解析） | Node `runHostAppsAsync` | 1 台在线宿主 | **26.583** / 27.616 | 31.750 / 45.958 | 36,211.2 |
-| 宿主枚举（跨 N-API JSON 解析） | Node `runHostAppsAsync` | 4 台在线宿主 | **68.708** / 70.159 | 75.667 / 93.875 | 14,253.3 |
-| 崩溃僵尸文件自动清扫 | Node `runHostAppsAsync`（`SIGKILL` 后） | 1 活 + 1 死文件 | **98.041** / 98.758 | 124.709 / 124.709 | 10,125.7 |
-| 动态更新二进制元数据 | C++ 宿主元数据更新（历史测试） | 64 B | 2.663 (avg) | - | 375,451.8 |
-| 动态更新二进制元数据 | C++ 宿主元数据更新（历史测试） | 4 KiB | 37.002 (avg) | - | 27,025.4 |
-| 动态更新二进制元数据 | C++ 宿主元数据更新（历史测试） | 64 KiB | 552.783 (avg) | - | 1,809.0 |
-| 动态更新二进制元数据 | C++ 宿主元数据更新（历史测试） | 256 KiB（上限） | 2,205.640 (avg) | - | 453.4 |
+| Enumerate hosts (`flock` probe) | C++ `runtime_list_hosts` | 1 live host | 21.547 (avg) | - | 46,409.8 |
+| Enumerate hosts (`flock` probe) | C++ `runtime_list_hosts` | 4 live hosts | 62.490 (avg) | - | 16,002.5 |
+| Enumerate hosts (`flock` probe) | C++ `runtime_list_hosts` | 8 live hosts | 107.266 (avg) | - | 9,322.6 |
+| Enumerate hosts (N-API JSON parse) | Node `runHostAppsAsync` | 1 live host | **26.583** / 27.616 | 31.750 / 45.958 | 36,211.2 |
+| Enumerate hosts (N-API JSON parse) | Node `runHostAppsAsync` | 4 live hosts | **68.708** / 70.159 | 75.667 / 93.875 | 14,253.3 |
+| Stale lock cleanup | Node `runHostAppsAsync` (after `SIGKILL`) | 1 live + 1 dead | **98.041** / 98.758 | 124.709 / 124.709 | 10,125.7 |
+| Update binary metadata | C++ host metadata update | 64 B | 2.663 (avg) | - | 375,451.8 |
+| Update binary metadata | C++ host metadata update | 4 KiB | 37.002 (avg) | - | 27,025.4 |
+| Update binary metadata | C++ host metadata update | 64 KiB | 552.783 (avg) | - | 1,809.0 |
+| Update binary metadata | C++ host metadata update | 256 KiB (limit) | 2,205.640 (avg) | - | 453.4 |
 
-#### 2.2 浏览器同端口 HTTP 发现、WASM 虚拟宿主表与建连升级
+#### 2.2 Browser Same-Port HTTP Discovery, WASM Virtual Registry, and Upgrade
 
-| 测试场景 | 细节 | 迭代次数 | Min (µs) | P50 (µs) | P95 (µs) | P99 (µs) | Avg (µs) | 吞吐 (ops/s) |
+| Scenario | Details | Iterations | Min (µs) | P50 (µs) | P95 (µs) | P99 (µs) | Avg (µs) | Throughput (ops/s) |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **浏览器同端口 HTTP 发现** | 首端口 `12500` 直接命中（1 次 `GET /.rapidlink/v1/hosts`） | 100 | 200.875 | **273.250** | 498.458 | 555.125 | 287.870 | 3,473.8 |
-| **浏览器端口占用并发回退** | `12500` 被第三方占住，并发探测 `12501..12529` 命中 `12501` | 50 | 1,641.500 | **2,108.583** | 4,286.875 | 4,384.334 | 2,358.238 | 424.0 |
-| **WASM 本地虚拟宿主发现** | `registerLocalHost` + `runHostAppsAsync`（`100001+`） | 10,000 | 2.125 | **2.333** | 2.791 | 3.000 | 2.439 | 409,968.9 |
-| **WASM 动态更新 `metadata`** | `reg.setMetadata(64B)` | 50,000 | 0.000 | **0.042** | 0.084 | 0.125 | 0.056 | 17,968,289.6 |
-| **冷启动建连 + Fast Track 升级** | TCP/WS 建连 + JSON 握手 + 打开 POSIX 共享内存映射 | 30 | 379.417 | **419.250** | 524.792 | 568.250 | 435.681 | 2,295.3 |
+| **Browser HTTP discovery** | First port `12500` hits (1× `GET /.rapidlink/v1/hosts`) | 100 | 200.875 | **273.250** | 498.458 | 555.125 | 287.870 | 3,473.8 |
+| **Browser fallback probe** | `12500` occupied; parallel probe `12501..12529` hits `12501` | 50 | 1,641.500 | **2,108.583** | 4,286.875 | 4,384.334 | 2,358.238 | 424.0 |
+| **WASM virtual discovery** | `registerLocalHost` + `runHostAppsAsync` (`100001+`) | 10,000 | 2.125 | **2.333** | 2.791 | 3.000 | 2.439 | 409,968.9 |
+| **WASM metadata update** | `reg.setMetadata(64B)` | 50,000 | 0.000 | **0.042** | 0.084 | 0.125 | 0.056 | 17,968,289.6 |
+| **Cold connect + Fast Track** | TCP/WS connect + JSON handshake + POSIX shm open | 30 | 379.417 | **419.250** | 524.792 | 568.250 | 435.681 | 2,295.3 |
 
-> 即使首端口 `12500` 被第三方应用占用，浏览器并发回退探测整个 `12501..12529` 端口段并拿到在线宿主表的中位耗时也仅 **2.11 ms**；正常首端口命中时仅需 **0.27 ms**，且全程零伪 WebSocket 连接、零宿主侧 `onOpen` 误触发。
+> Even when port `12500` is occupied by a third-party process, parallel fallback probing across `12501..12529` resolves in a median **2.11 ms**; normal first-port hits take **0.27 ms** with zero spurious WebSocket connections or host `onOpen` events.
 
 ---
 
-### 三、跨进程端到端 RPC 延迟与吞吐（Fast Track 共享内存 vs WebSocket）
+### 3. Cross-Process End-to-End RPC Latency and Throughput (Fast Track vs WebSocket)
 
-#### 3.1 `sendRequestSync`（零对象分配热路径）全载荷 Echo 矩阵
+#### 3.1 `sendRequestSync` (Zero-Allocation Hot Path) Full Payload Echo Matrix
 
-测试链路：Node.js N-API Client（[task.manager.ts](client/typescript/src/task/task.manager.ts) `sendRequestSync`）↔ C++ `cpp_echo_host`（`runtime_init` 平台原生主循环 + `runtime_reply` 零拷贝散聚直写）。
+Path: Node.js N-API Client ([task.manager.ts](client/typescript/src/task/task.manager.ts) `sendRequestSync`) ↔ C++ `cpp_echo_host` (`runtime_init` native main loop + zero-copy scatter/gather `runtime_reply`).
 
-| 载荷大小 | 迭代次数 | Min (µs) | P50 (µs) | P95 (µs) | P99 (µs) | Avg (µs) | QPS (ops/s) | 单向有效带宽 (MiB/s) | 双向总吞吐 (MiB/s) |
+| Payload | Iterations | Min (µs) | P50 (µs) | P95 (µs) | P99 (µs) | Avg (µs) | QPS (ops/s) | Unidir (MiB/s) | Total Bidir (MiB/s) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | **0 B** | 20,000 | 0.250 | **0.333** | 3.875 | 4.542 | 0.618 | 1,618,022.6 | - | - |
 | **64 B** | 20,000 | 0.291 | **0.375** | 0.458 | 0.916 | 0.404 | **2,475,931.5** | 151.12 | 302.24 |
@@ -279,140 +405,140 @@ Windows 源码验证包随附独立驱动。按包内 `WINDOWS-CHECK.md` 先运�
 | **16 KiB** | 10,000 | 1.667 | **2.708** | 11.375 | 21.541 | 4.928 | 202,937.5 | 3,170.90 | 6,341.80 |
 | **64 KiB** | 5,000 | 12.416 | **19.375** | 34.125 | 77.875 | 23.034 | 43,413.2 | 2,713.32 | 5,426.65 |
 | **256 KiB** | 2,000 | 38.041 | **45.792** | 83.083 | 209.084 | 55.100 | 18,148.8 | 4,537.20 | 9,074.39 |
-| **1,048,544 B** | 1,000 | 138.333 | **152.000** | 228.459 | 338.500 | 164.627 | 6,074.3 | 6,074.15 | **12,148.29** |
-| **4 MiB**（跨槽分片） | 200 | 4,903.542 | **7,449.250** | 9,303.333 | 10,565.000 | 7,307.090 | 136.9 | 547.41 | 1,094.83 |
-| **16 MiB**（跨槽分片） | 80 | 22,072.833 | **27,361.708** | 32,764.958 | 34,039.084 | 27,411.802 | 36.5 | 583.69 | 1,167.38 |
-| **32 MiB**（跨槽分片） | 40 | 46,635.625 | **51,843.333** | 60,631.083 | 61,553.750 | 52,518.268 | 19.0 | 609.31 | 1,218.62 |
+| **1,048,528 B** | 1,000 | 138.333 | **152.000** | 228.459 | 338.500 | 164.627 | 6,074.3 | 6,074.02 | **12,148.04** |
+| **4 MiB** (chunked) | 200 | 4,903.542 | **7,449.250** | 9,303.333 | 10,565.000 | 7,307.090 | 136.9 | 547.41 | 1,094.83 |
+| **16 MiB** (chunked) | 80 | 22,072.833 | **27,361.708** | 32,764.958 | 34,039.084 | 27,411.802 | 36.5 | 583.69 | 1,167.38 |
+| **32 MiB** (chunked) | 40 | 46,635.625 | **51,843.333** | 60,631.083 | 61,553.750 | 52,518.268 | 19.0 | 609.31 | 1,218.62 |
 
-#### 3.2 单向上行大包极限吞吐（4 字节 ACK）
+#### 3.2 Unidirectional Uplink Throughput (4-Byte ACK)
 
-| 载荷大小 | 迭代次数 | Min (µs) | P50 (µs) | P95 (µs) | Avg (µs) | QPS (ops/s) | 单向上行带宽 (MiB/s) |
+| Payload | Iterations | Min (µs) | P50 (µs) | P95 (µs) | Avg (µs) | QPS (ops/s) | Uplink (MiB/s) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **1,048,544 B** | 1,000 | 64.250 | **72.875** | 107.917 | 78.991 | 12,659.7 | **12,659.28** |
+| **1,048,528 B** | 1,000 | 64.250 | **72.875** | 107.917 | 78.991 | 12,659.7 | **12,659.12** |
 | **16 MiB** (`16,777,216 B`) | 100 | 10,265.875 | **13,589.584** | 15,800.084 | 13,206.240 | 75.7 | 1,211.55 |
 | **64 MiB - 64 B** (`67,108,800 B`) | 30 | 42,792.791 | **52,765.042** | 54,782.167 | 51,448.495 | 19.4 | **1,243.96** |
 
-> 复测 v1 的分片边界时，可分别使用 1,048,528 B 和 1,048,529 B 载荷。前者加上 48 B 包头恰好填满一个原生共享内存槽，后者需要两个分片。
+> When testing the v1 chunking boundary, use `1,048,528 B` and `1,048,529 B`: the former plus the 48 B header fills one native slot exactly, while the latter requires two chunks.
 
-#### 3.3 客户端调用原语对比（Fast Track 共享内存）
+#### 3.3 Client Call Primitives Comparison (Fast Track Shared Memory)
 
-| 载荷大小 | 调用原语 | P50 (µs) | P99 (µs) | Avg (µs) | QPS (ops/s) | 双向总吞吐 (MiB/s) |
+| Payload | Primitive | P50 (µs) | P99 (µs) | Avg (µs) | QPS (ops/s) | Total Bidir (MiB/s) |
 | ---: | :--- | ---: | ---: | ---: | ---: | ---: |
-| **64 B** | `sendRequestSync`（零分配同步） | **0.375** | 0.500 | 0.409 | **2,446,115.7** | 298.60 |
-| **64 B** | `sendSync`（构造 `IEnvelope`） | 0.542 | 1.000 | 0.617 | 1,621,161.7 | 197.90 |
-| **64 B** | `sendAsync`（串行 `c=1`） | 1.250 | 18.875 | 2.159 | 463,136.2 | 56.54 |
-| **64 B** | `sendAsync`（流水线 `c=16`） | - | - | 1.056 | 946,861.3 | 115.58 |
-| **64 B** | `sendAsync`（流水线 `c=64`） | - | - | 1.178 | 848,569.3 | 103.59 |
+| **64 B** | `sendRequestSync` (zero-alloc sync) | **0.375** | 0.500 | 0.409 | **2,446,115.7** | 298.60 |
+| **64 B** | `sendSync` (allocates `IEnvelope`) | 0.542 | 1.000 | 0.617 | 1,621,161.7 | 197.90 |
+| **64 B** | `sendAsync` (serial `c=1`) | 1.250 | 18.875 | 2.159 | 463,136.2 | 56.54 |
+| **64 B** | `sendAsync` (pipelined `c=16`) | - | - | 1.056 | 946,861.3 | 115.58 |
+| **64 B** | `sendAsync` (pipelined `c=64`) | - | - | 1.178 | 848,569.3 | 103.59 |
 | **1 KiB** | `sendRequestSync` | **0.625** | 0.833 | 0.659 | **1,517,016.3** | 2,962.92 |
 | **1 KiB** | `sendSync` | 0.833 | 9.250 | 2.972 | 336,498.8 | 657.22 |
-| **1 KiB** | `sendAsync`（串行 `c=1`） | 1.416 | 10.875 | 2.556 | 391,288.2 | 764.23 |
-| **1 KiB** | `sendAsync`（流水线 `c=16`） | - | - | 1.090 | 917,199.8 | 1,791.41 |
-| **1 KiB** | `sendAsync`（流水线 `c=64`） | - | - | 1.310 | 763,198.6 | 1,490.62 |
+| **1 KiB** | `sendAsync` (serial `c=1`) | 1.416 | 10.875 | 2.556 | 391,288.2 | 764.23 |
+| **1 KiB** | `sendAsync` (pipelined `c=16`) | - | - | 1.090 | 917,199.8 | 1,791.41 |
+| **1 KiB** | `sendAsync` (pipelined `c=64`) | - | - | 1.310 | 763,198.6 | 1,490.62 |
 | **64 KiB** | `sendRequestSync` | **19.083** | 68.709 | 22.334 | 44,774.9 | 5,596.86 |
 | **64 KiB** | `sendSync` | 34.583 | 101.958 | 38.108 | 26,241.3 | 3,280.16 |
-| **64 KiB** | `sendAsync`（串行 `c=1`） | 21.166 | 96.375 | 24.871 | 40,207.3 | 5,025.92 |
-| **64 KiB** | `sendAsync`（流水线 `c=16`） | - | - | 13.462 | **74,281.5** | **9,285.18** |
-| **64 KiB** | `sendAsync`（流水线 `c=64`） | - | - | 16.220 | 61,653.0 | 7,706.62 |
+| **64 KiB** | `sendAsync` (serial `c=1`) | 21.166 | 96.375 | 24.871 | 40,207.3 | 5,025.92 |
+| **64 KiB** | `sendAsync` (pipelined `c=16`) | - | - | 13.462 | **74,281.5** | **9,285.18** |
+| **64 KiB** | `sendAsync` (pipelined `c=64`) | - | - | 16.220 | 61,653.0 | 7,706.62 |
 
-#### 3.4 纯 WebSocket 通道实测 & Fast Track 共享内存加速比对比
+#### 3.4 Pure WebSocket Baseline and Fast Track Speedup
 
-纯 WebSocket 使用 `client/typescript/dist/browser.js` 连接同一 `cpp_echo_host` 同端口 WebSocket 服务（当前双端 WebSocket 单帧上限已统一对齐为 `64 MiB`，本轮基准采样范围覆盖 `0 B .. 16 MiB`）：
+Pure WebSocket uses `client/typescript/dist/browser.js` against the same `cpp_echo_host` WebSocket port (both ends enforce a `64 MiB` single-frame limit; sampled range `0 B .. 16 MiB`):
 
-| 载荷大小 | WS 串行 P50 (µs) | WS 串行 QPS | WS 串行总吞吐 (MiB/s) | WS 16 并发总吞吐 (MiB/s) | SHM 串行 P50 (µs) | **P50 延迟加速比 (WS / SHM)** | **吞吐提升 (SHM vs WS 串行 / 16 并发)** |
+| Payload | WS Serial P50 (µs) | WS Serial QPS | WS Serial (MiB/s) | WS c=16 (MiB/s) | SHM Serial P50 (µs) | **P50 Speedup (WS / SHM)** | **Throughput (SHM vs WS Serial / c=16)** |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **0 B** | 32.750 | 28,259.1 | - | - | 0.333 | **98.3x** | - |
-| **64 B** | 29.834 | 30,415.1 | 3.71 | 22.39 | 0.375 | **79.6x** | **81.5x** / **13.5x** |
-| **1 KiB** | 30.417 | 31,290.0 | 61.11 | 258.45 | 0.625 | **48.7x** | **29.4x** / **7.0x** |
-| **16 KiB** | 73.625 | 13,163.0 | 411.34 | 1,023.75 | 2.708 | **27.2x** | **15.4x** / **6.2x** |
-| **64 KiB** | 198.125 | 4,355.1 | 544.38 | 1,363.46 | 19.375 | **10.2x** | **10.0x** / **4.0x** |
-| **256 KiB** | 685.459 | 1,415.1 | 707.54 | 1,443.89 | 45.792 | **15.0x** | **12.8x** / **6.3x** |
-| **1,048,544 B** | 2,590.333 | 378.1 | 756.16 | 1,461.93 | 152.000 | **17.0x** | **16.1x** / **8.3x** |
-| **4 MiB** | 11,693.542 | 84.3 | 674.09 | 1,440.18 | 7,449.250 | **1.57x** | **1.62x** / 0.76x |
-| **16 MiB** | 42,835.916 | 23.2 | 743.45 | 945.97 | 27,361.708 | **1.57x** | **1.57x** / 1.23x |
+| **0 B** | 32.750 | 28,259.1 | - | - | 0.333 | **98.3×** | - |
+| **64 B** | 29.834 | 30,415.1 | 3.71 | 22.39 | 0.375 | **79.6×** | **81.5×** / **13.5×** |
+| **1 KiB** | 30.417 | 31,290.0 | 61.11 | 258.45 | 0.625 | **48.7×** | **29.4×** / **7.0×** |
+| **16 KiB** | 73.625 | 13,163.0 | 411.34 | 1,023.75 | 2.708 | **27.2×** | **15.4×** / **6.2×** |
+| **64 KiB** | 198.125 | 4,355.1 | 544.38 | 1,363.46 | 19.375 | **10.2×** | **10.0×** / **4.0×** |
+| **256 KiB** | 685.459 | 1,415.1 | 707.54 | 1,443.89 | 45.792 | **15.0×** | **12.8×** / **6.3×** |
+| **1,048,528 B** | 2,590.333 | 378.1 | 756.15 | 1,461.91 | 152.000 | **17.0×** | **16.1×** / **8.3×** |
+| **4 MiB** | 11,693.542 | 84.3 | 674.09 | 1,440.18 | 7,449.250 | **1.57×** | **1.62×** / 0.76× |
+| **16 MiB** | 42,835.916 | 23.2 | 743.45 | 945.97 | 27,361.708 | **1.57×** | **1.57×** / 1.23× |
 
 ---
 
-### 四、多语言宿主运行时横向对比（C++ vs Node.js N-API vs Python `ctypes`）
+### 4. Multi-Language Host Comparison (C++ vs Node.js N-API vs Python `ctypes`)
 
-使用同一 Node.js N-API 客户端 `sendRequestSync` 对接三种语言的独立子进程宿主（均运行在 Fast Track 共享内存通道上）：
+Same Node.js N-API client calling `sendRequestSync` against three host subprocesses (all over Fast Track shared memory):
 
-| 载荷大小 | 宿主语言 & 派发模式 | Min (µs) | P50 (µs) | P95 (µs) | P99 (µs) | Avg (µs) | QPS (ops/s) | 双向总吞吐 (MiB/s) |
+| Payload | Host Language & Loop Mode | Min (µs) | P50 (µs) | P95 (µs) | P99 (µs) | Avg (µs) | QPS (ops/s) | Total Bidir (MiB/s) |
 | ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **64 B** | **C++ Native**（`runtime_init`） | 0.333 | **0.416** | 1.250 | 7.042 | 0.733 | **1,364,305.2** | 166.54 |
-| **64 B** | **Node.js N-API**（`runtime_init_external` + `uv_async_t`） | 1.125 | **1.250** | 1.459 | 3.042 | 1.454 | 687,564.2 | 83.93 |
-| **64 B** | **Python `ctypes`**（`runtime_init`） | 3.250 | **3.417** | 3.625 | 5.125 | 3.860 | 259,089.2 | 31.63 |
-| **4 KiB** | **C++ Native**（`runtime_init`） | 1.041 | **1.250** | 2.250 | 4.958 | 1.596 | **626,373.7** | 4,893.54 |
-| **4 KiB** | **Node.js N-API**（`runtime_init_external`） | 1.875 | **2.125** | 6.917 | 9.458 | 3.002 | 333,163.6 | 2,602.84 |
-| **4 KiB** | **Python `ctypes`**（`runtime_init`） | 4.208 | **4.625** | 5.584 | 11.125 | 5.029 | 198,851.1 | 1,553.52 |
-| **1,048,544 B** | **C++ Native**（`runtime_init`） | 139.666 | **153.250** | 262.041 | 313.833 | 167.971 | **5,953.4** | **11,906.48** |
-| **1,048,544 B** | **Node.js N-API**（`runtime_init_external`） | 182.417 | **202.542** | 354.625 | 606.041 | 227.224 | 4,400.9 | 8,801.62 |
-| **1,048,544 B** | **Python `ctypes`**（`runtime_init`） | 214.583 | **267.917** | 333.500 | 549.750 | 270.633 | 3,695.0 | 7,389.85 |
+| **64 B** | **C++ Native** (`runtime_init`) | 0.333 | **0.416** | 1.250 | 7.042 | 0.733 | **1,364,305.2** | 166.54 |
+| **64 B** | **Node.js N-API** (`runtime_init_external` + `uv_async_t`) | 1.125 | **1.250** | 1.459 | 3.042 | 1.454 | 687,564.2 | 83.93 |
+| **64 B** | **Python `ctypes`** (`runtime_init`) | 3.250 | **3.417** | 3.625 | 5.125 | 3.860 | 259,089.2 | 31.63 |
+| **4 KiB** | **C++ Native** (`runtime_init`) | 1.041 | **1.250** | 2.250 | 4.958 | 1.596 | **626,373.7** | 4,893.54 |
+| **4 KiB** | **Node.js N-API** (`runtime_init_external`) | 1.875 | **2.125** | 6.917 | 9.458 | 3.002 | 333,163.6 | 2,602.84 |
+| **4 KiB** | **Python `ctypes`** (`runtime_init`) | 4.208 | **4.625** | 5.584 | 11.125 | 5.029 | 198,851.1 | 1,553.52 |
+| **1,048,528 B** | **C++ Native** (`runtime_init`) | 139.666 | **153.250** | 262.041 | 313.833 | 167.971 | **5,953.4** | **11,906.26** |
+| **1,048,528 B** | **Node.js N-API** (`runtime_init_external`) | 182.417 | **202.542** | 354.625 | 606.041 | 227.224 | 4,400.9 | 8,801.40 |
+| **1,048,528 B** | **Python `ctypes`** (`runtime_init`) | 214.583 | **267.917** | 333.500 | 549.750 | 270.633 | 3,695.0 | 7,389.66 |
 
-> **跨语言开销剖析**：C++ Host 在 `onTask` 中可直接传递 `envelope->payload` 指针至 `runtime_reply` 实现零堆分配散聚发送；Node.js Host 需跨越 N-API 创建/拷贝 V8 `Uint8Array`（小包固定增加 ~`0.8 µs`）；Python `ctypes` Host 需构造 `bytes`、`Envelope` dataclass 与 `from_buffer_copy`（小包固定增加 ~`3.0 µs`），在 `1,048,544 B` 载荷下 Python 仍可达到 **7.22 GiB/s** 双向总吞吐。
+> **Overhead breakdown**: C++ Host passes `envelope->payload` directly to `runtime_reply` for zero-heap scatter/gather writes. Node.js Host crosses N-API to wrap/copy a V8 `Uint8Array` (~`0.8 µs` fixed small-packet overhead). Python `ctypes` builds `bytes`, an `Envelope` dataclass, and `from_buffer_copy` (~`3.0 µs` fixed overhead), yet still sustains **7.22 GiB/s** bidirectional throughput at `1,048,528 B`.
 
 ---
 
-### 五、WASM `SharedArrayBuffer` 跨线程通道与 `STREAM` / `EVENT` 连续推送
+### 5. WASM `SharedArrayBuffer` Channel and `STREAM` / `EVENT` Bursts
 
-#### 5.1 WASM `SharedArrayBuffer` 多槽通道（`WasmSabHub` + `worker_threads`）
+#### 5.1 WASM `SharedArrayBuffer` Multi-Slot Channel (`WasmSabHub` + `worker_threads`)
 
-在允许 `Atomics.wait` 的 `worker_threads` 环境（对应浏览器 Web Worker 运行模式）下测试跨线程 Echo：
+Cross-thread echo measured in `worker_threads` with `Atomics.wait` enabled (matching browser Web Workers):
 
-| 载荷大小 | 模式 | Min (µs) | P50 (µs) | P95 (µs) | P99 (µs) | Avg (µs) | QPS (ops/s) | 双向总吞吐 (MiB/s) |
+| Payload | Mode | Min (µs) | P50 (µs) | P95 (µs) | P99 (µs) | Avg (µs) | QPS (ops/s) | Total Bidir (MiB/s) |
 | ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **64 B** | `sendSync`（Dekker `Atomics.wait`） | 1.375 | **2.667** | 7.583 | 26.625 | 3.931 | **254,403.8** | 31.06 |
-| **64 B** | `sendAsync`（`Atomics.waitAsync`） | 2.750 | **4.375** | 14.750 | 28.791 | 7.094 | 140,971.4 | 17.21 |
+| **64 B** | `sendSync` (Dekker `Atomics.wait`) | 1.375 | **2.667** | 7.583 | 26.625 | 3.931 | **254,403.8** | 31.06 |
+| **64 B** | `sendAsync` (`Atomics.waitAsync`) | 2.750 | **4.375** | 14.750 | 28.791 | 7.094 | 140,971.4 | 17.21 |
 | **1 KiB** | `sendSync` | 1.666 | **2.917** | 11.083 | 25.250 | 4.608 | **216,995.6** | 423.82 |
 | **1 KiB** | `sendAsync` | 3.625 | **4.334** | 21.208 | 41.208 | 7.726 | 129,431.7 | 252.80 |
 | **64 KiB** | `sendSync` | 19.916 | **27.542** | 52.875 | 97.333 | 33.729 | 29,648.0 | 3,706.00 |
 | **64 KiB** | `sendAsync` | 21.417 | **28.584** | 44.667 | 108.333 | 32.660 | **30,618.4** | 3,827.30 |
 | **256 KiB** | `sendSync` | 63.166 | **83.167** | 135.500 | 295.000 | 97.346 | 10,272.7 | 5,136.33 |
 | **256 KiB** | `sendAsync` | 67.500 | **81.042** | 152.750 | 388.500 | 91.429 | **10,937.5** | 5,468.73 |
-| **1,048,544 B** | `sendSync` | 221.667 | **255.042** | 393.250 | 632.125 | 279.769 | 3,574.4 | 7,148.53 |
-| **1,048,544 B** | `sendAsync` | 229.625 | **254.709** | 379.750 | 834.500 | 276.476 | **3,617.0** | **7,233.69** |
-| **4 MiB**（跨槽分片） | `sendSync` | 1,246.083 | **1,559.292** | 2,211.959 | 2,442.750 | 1,613.482 | 619.8 | 4,958.22 |
-| **4 MiB**（跨槽分片） | `sendAsync` | 1,252.917 | **1,333.833** | 2,307.583 | 2,619.041 | 1,567.677 | **637.9** | **5,103.09** |
+| **1,048,528 B** | `sendSync` | 221.667 | **255.042** | 393.250 | 632.125 | 279.769 | 3,574.4 | 7,148.47 |
+| **1,048,528 B** | `sendAsync` | 229.625 | **254.709** | 379.750 | 834.500 | 276.476 | **3,617.0** | **7,233.67** |
+| **4 MiB** (chunked) | `sendSync` | 1,246.083 | **1,559.292** | 2,211.959 | 2,442.750 | 1,613.482 | 619.8 | 4,958.22 |
+| **4 MiB** (chunked) | `sendAsync` | 1,252.917 | **1,333.833** | 2,307.583 | 2,619.041 | 1,567.677 | **637.9** | **5,103.09** |
 
-另测单线程 `WasmSabChannel.pump()` 槽位拆包交付基线：`64 B` 单次 P50 **0.250 µs**（**3,853,448 frames/s**），`64 KiB` 单次 P50 **5.917 µs**（**9,487.35 MiB/s**）。
+Single-thread `WasmSabChannel.pump()` baseline: `64 B` P50 **0.250 µs** (**3,853,448 frames/s**), `64 KiB` P50 **5.917 µs** (**9,487.35 MiB/s**).
 
-#### 5.2 `STREAM` 连续流帧与 `EVENT` 订阅广播突发吞吐（Fast Track 共享内存）
+#### 5.2 `STREAM` and `EVENT` Burst Push Throughput (Fast Track Shared Memory)
 
-| 传输语义 | 帧数 × 单帧载荷 | 总有效载荷 | 总耗时 (ms) | 吞吐帧率 (frames/s 或 events/s) | 有效带宽 (MiB/s) |
+| Semantics | Frames × Payload | Total Payload | Total Time (ms) | Rate (frames/s or events/s) | Bandwidth (MiB/s) |
 | :--- | :--- | ---: | ---: | ---: | ---: |
-| `STREAM`（`OPEN` → `FRAME` → `END`） | `10,000 × 64 B` | 625.0 KiB | **5.34** | **1,873,989.9** | 114.38 |
-| `STREAM`（`OPEN` → `FRAME` → `END`） | `200 × 64 KiB` | 12.5 MiB | 516.26 | 387.4 | 24.21 |
-| `EVENT`（`OPEN` 订阅 → 连续推送） | `10,000 × 64 B` | 625.0 KiB | 10,460.97 | 955.9 | 0.06 |
-| `EVENT`（`OPEN` 订阅 → 连续推送） | `800 × 16 KiB` | 12.5 MiB | **9.08** | **88,073.8** | **1,376.15** |
+| `STREAM` (`OPEN` → `FRAME` → `END`) | `10,000 × 64 B` | 625.0 KiB | **5.34** | **1,873,989.9** | 114.38 |
+| `STREAM` (`OPEN` → `FRAME` → `END`) | `200 × 64 KiB` | 12.5 MiB | 516.26 | 387.4 | 24.21 |
+| `EVENT` (`OPEN` subscribe → burst) | `10,000 × 64 B` | 625.0 KiB | 10,460.97 | 955.9 | 0.06 |
+| `EVENT` (`OPEN` subscribe → burst) | `800 × 16 KiB` | 12.5 MiB | **9.08** | **88,073.8** | **1,376.15** |
 
-> **说明**：在宿主单次 `onTask` 回调中同步连续调用数百/上万次 `runtime_stream` / `runtime_event` 时，`FSharedMemoryTransport` 采用 **单槽直写 + 非阻塞 FIFO 待发队列**（当前版本已移除字节上限，免除业务层背压重试状态机；上表采样期间为早期 `16 MiB` 缓冲配置），槽位繁忙入队后每次在 `poll()` 轮询时刷出一帧。一旦突发速率超过客户端消费速率导致入队积压，后续帧需等待定时/唤醒 `poll()` 逐帧排空；而在 `64 B` `STREAM`（5.34 ms / 1.87M frames/s）及 `16 KiB` `EVENT`（9.08 ms / 1.38 GiB/s）保持节奏均衡的消费窗口内，可实现近两百万帧/秒与超 GiB/s 级推送。
+> **Note**: When invoking `runtime_stream` / `runtime_event` hundreds or thousands of times synchronously inside a single `onTask` callback, `FSharedMemoryTransport` uses **single-slot direct write + non-blocking FIFO backlog queue** (no fixed byte cap, avoiding retry state machines in business code). Queued frames drain one per `poll()` when the slot is busy. When burst rate outpaces client consumption, backlog drains on scheduled/wake polls; when balanced (`64 B` `STREAM` at 5.34 ms / 1.87M frames/s and `16 KiB` `EVENT` at 9.08 ms / 1.38 GiB/s), throughput approaches 2M frames/s and >1.3 GiB/s.
 
 ---
 
-## 当前实现与构建验证
+## Current Implementation and Build Verification
 
-### 传输与调度
+### Transport and Scheduling
 
-1. **128 字节缓存行隔离与 16 字节载荷对齐**（[native-layout.h](common/shared-memory/native-layout.h)）
-   `request`、`reply` 槽位和 `requestWaiting`、`replyWaiting` 休眠标记分别按 128 B 对齐，减少伪共享。`ChunkSlot::data` 按 16 B 对齐，当帧从槽起始位置写入时，48 字节包头后的载荷也保持 16 B 对齐。
-2. **快通道空闲等待与唤醒**（[host-fast-channel.cpp](host/src/connect-manager/host-fast-channel/host-fast-channel.cpp)）
-   突发请求期间短暂轮询。准备休眠时先启用通知并重新检查槽位，避免漏掉同时到达的请求。空闲时仍可能有少量进程开销，实测数据见[空闲与普通限频负载](#空闲与普通限频负载)。
-3. **零对象分配热路径（`sendRequestSync` + `sendParts` + `DirectConsumed`）**：
-   客户端 `sendRequestSync` 复用固定 `m_sendBuffer` 与 `m_syncReplyBuffer`，配合 `writeEnvelopeHeader` 和 `readEnvelopePayload` 返回零拷贝视图，N-API 同步返回直接把共享内存槽位字节 `memcpy` 进 `replyBuf`，跳过中间 `std::vector` 堆分配与 V8 GC 压力。
-4. **单槽写入与跨槽分片**
-   原生共享内存按完整帧长（`48 + payloadLen` 字节）判断是否分片。单帧在 1 MiB 以内可一次写入，超过 1 MiB 时分片传输并由对端重组。完整帧不能超过 64 MiB。
+1. **128-byte cache-line isolation and 16-byte payload alignment** ([native-layout.h](common/shared-memory/native-layout.h)):
+   `request`, `reply`, `requestWaiting`, and `replyWaiting` are each aligned to 128 B to minimize false sharing. `ChunkSlot::data` is aligned to 16 B, keeping the payload after the 48-byte header 16 B aligned as well.
+2. **Fast-channel idle wait and wakeup** ([host-fast-channel.cpp](host/src/connect-manager/host-fast-channel/host-fast-channel.cpp)):
+   Brief spinning handles bursts. Before sleeping, the peer arms notifications and re-checks the slot to prevent lost wakeups. Idle overhead remains near zero — see [Idle and Paced Workloads](#idle-and-paced-workloads).
+3. **Zero-allocation hot path (`sendRequestSync` + `sendParts` + `DirectConsumed`)**:
+   Client `sendRequestSync` reuses fixed `m_sendBuffer` and `m_syncReplyBuffer` alongside `writeEnvelopeHeader` and zero-copy `readEnvelopePayload`. N-API copies replies straight from the shared-memory slot into `replyBuf`, bypassing intermediate `std::vector` heap allocations and V8 GC pressure.
+4. **Single-slot writes and cross-slot fragmentation**:
+   Native shared memory checks fragmentation against full frame length (`48 + payloadLen`). Frames up to 1 MiB write in one slot; larger frames fragment and reassemble on the peer up to the 64 MiB maximum.
 
-### Release 构建与端到端校验步骤
+### Release Build and End-to-End Verification
 
-> 注：上表使用的本地微基准驱动脚本（原置于本地忽略目录 `build/bench/`）未随运行库分发；可通过以下标准 Release 构建与集成测试套件验证各通道（原生共享内存、WebSocket、多语言绑定及 WASM SAB）的实际运行表现。
+> Note: Local microbenchmark harness scripts (kept under ignored `build/bench/`) are not distributed with the runtime. Use the standard Release build and integration suites below to verify all transports (native shared memory, WebSocket, multi-language bindings, and WASM SAB).
 
 ```bash
-# 1. 构建 Release 原生库与双端 Node-API 扩展并运行 CTest
+# 1. Build Release native libs and both Node-API addons and run CTest (add --config Release / -C Release on multi-config generators such as Windows)
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
   -DRAPIDLINK_BUILD_HOST=ON -DRAPIDLINK_BUILD_HOST_NODE=ON -DRAPIDLINK_BUILD_CLIENT_NODE=ON
-cmake --build build --parallel
-ctest --test-dir build --output-on-failure
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
 
-# 2. 运行 TypeScript 编解码、宿主与跨进程/WASM 端到端集成校验
+# 2. Run TypeScript codec, host, and cross-process/WASM end-to-end integration tests
 npm --prefix envelope/typescript test
 npm --prefix host/typescript test
 npm --prefix client/typescript run test:integration

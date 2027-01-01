@@ -1,3 +1,5 @@
+English | [简体中文](./README.zh-CN.md)
+
 # RapidLink.Envelope
 
 Standalone Envelope v1 codec for .NET Standard 2.0, .NET Standard 2.1 and .NET 8. The wire format uses a fixed 48-byte little-endian header followed by an opaque payload. No native library or running Host is required.

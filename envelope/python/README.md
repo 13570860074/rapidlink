@@ -1,3 +1,5 @@
+English | [简体中文](./README.zh-CN.md)
+
 # rapidlink-envelope
 
 Standalone RapidLink Envelope v1 codec for Python 3.8 and later. It uses only the standard library.

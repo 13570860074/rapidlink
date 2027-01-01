@@ -543,12 +543,13 @@ if(BUILD_TESTING AND NOT EMSCRIPTEN AND TARGET runtime)
                 endif()
                 set(_RUNTIME_CSHARP_TEST "${CMAKE_CURRENT_BINARY_DIR}/runtime-sdk-csharp-test.exe")
                 get_filename_component(_RUNTIME_CSHARP_LOADER "${CMAKE_CURRENT_SOURCE_DIR}/csharp/RuntimeSdk.cs" ABSOLUTE)
+                file(TO_NATIVE_PATH "${RAPIDLINK_ROOT}/common/dispatch/RuntimeEndpoint.cs" _RUNTIME_CSHARP_ENDPOINT_NATIVE)
                 file(TO_NATIVE_PATH "${_RUNTIME_CSHARP_LOADER}" _RUNTIME_CSHARP_LOADER_NATIVE)
                 file(TO_NATIVE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/tests/runtime-sdk-csharp-test.cs" _RUNTIME_CSHARP_SOURCE_NATIVE)
                 file(TO_NATIVE_PATH "${_RUNTIME_CSHARP_TEST}" _RUNTIME_CSHARP_TEST_NATIVE)
                 add_custom_command(OUTPUT "${_RUNTIME_CSHARP_TEST}"
                     COMMAND "${RAPIDLINK_CSC}" /nologo /utf8output /platform:${_RUNTIME_CSHARP_PLATFORM}
-                        "/out:${_RUNTIME_CSHARP_TEST_NATIVE}" "${RAPIDLINK_ROOT}/common/dispatch/RuntimeEndpoint.cs" "${_RUNTIME_CSHARP_LOADER_NATIVE}" "${_RUNTIME_CSHARP_SOURCE_NATIVE}"
+                        "/out:${_RUNTIME_CSHARP_TEST_NATIVE}" "${_RUNTIME_CSHARP_ENDPOINT_NATIVE}" "${_RUNTIME_CSHARP_LOADER_NATIVE}" "${_RUNTIME_CSHARP_SOURCE_NATIVE}"
                     DEPENDS "${RAPIDLINK_ROOT}/common/dispatch/RuntimeEndpoint.cs" csharp/RuntimeSdk.cs tests/runtime-sdk-csharp-test.cs VERBATIM)
                 add_custom_target(runtime-sdk-csharp ALL DEPENDS "${_RUNTIME_CSHARP_TEST}")
                 add_test(NAME runtime.csharp COMMAND "${_RUNTIME_CSHARP_TEST}" "$<TARGET_FILE:runtime>")

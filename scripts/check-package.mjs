@@ -75,10 +75,8 @@ export function packAndCheck(destination) {
     assert.equal(archive.name, pkg.name);
     assert.equal(archive.version, pkg.version);
     const entrypoints = Object.values(pkg.exports).flatMap(entry => Object.values(entry));
-    const required = ["package.json", "README.md", "LICENSE", pkg.main, pkg.types, ...entrypoints];
-    if (pkg.name === "@rapidlink/envelope") {
-        required.push("README.zh-CN.md");
-    } else {
+    const required = ["package.json", "README.md", "README.zh-CN.md", "LICENSE", pkg.main, pkg.types, ...entrypoints];
+    if (pkg.name !== "@rapidlink/envelope") {
         required.push("THIRD-PARTY-NOTICES.txt");
         for (const file of files) {
             if (file.endsWith(".js")) required.push(file + ".map");

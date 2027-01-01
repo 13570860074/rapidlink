@@ -87,8 +87,20 @@ install(FILES
 # 独立编解码器以源码交付。原生运行时只链接 EnvelopeStatic，不依赖这些语言环境。
 install(FILES python/rapidlink_envelope/__init__.py python/rapidlink_envelope/py.typed
     DESTINATION python/rapidlink_envelope)
-install(FILES csharp/Envelope.cs csharp/RapidLink.Envelope.csproj csharp/README.md DESTINATION csharp)
-install(FILES README.md DESTINATION . RENAME README-envelope.md)
+install(FILES csharp/Envelope.cs csharp/RapidLink.Envelope.csproj csharp/README.md csharp/README.zh-CN.md DESTINATION csharp)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/README.zh-CN.md")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/README.md" _envelope_doc_en)
+string(REPLACE "(./README.zh-CN.md)" "(./README-envelope.zh-CN.md)" _envelope_doc_en "${_envelope_doc_en}")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/sdk/README-envelope.md" CONTENT "${_envelope_doc_en}" @ONLY)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/README.zh-CN.md" _envelope_doc_zh)
+string(REPLACE "(./README.md)" "(./README-envelope.md)" _envelope_doc_zh "${_envelope_doc_zh}")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/sdk/README-envelope.zh-CN.md" CONTENT "${_envelope_doc_zh}" @ONLY)
+install(FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/sdk/README-envelope.md"
+    "${CMAKE_CURRENT_BINARY_DIR}/sdk/README-envelope.zh-CN.md"
+    DESTINATION .)
 install(FILES typescript/LICENSE DESTINATION .)
 install(FILES typescript/README.md typescript/README.zh-CN.md DESTINATION typescript)
 install(FILES tests/fixtures/v1.txt DESTINATION tests/fixtures)

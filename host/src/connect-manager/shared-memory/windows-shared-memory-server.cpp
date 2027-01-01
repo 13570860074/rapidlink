@@ -3,6 +3,9 @@
 #ifdef _WIN32
 
 #include <cstring>
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
 #include <sddl.h>
 #include <string>
 #include <vector>
@@ -12,11 +15,37 @@ namespace rapidlink
 
     namespace
     {
-        inline LONG loadSequence(volatile LONG &sequence)
+        /**
+         * 无锁 Acquire 读取序号位或休眠门控位：
+         * - x86/x64 在 TSO 下对齐 32 位只读加载天然具备硬件 Acquire 序，配编译器屏障即可保持缓存行 Shared 态；
+         * - ARM64/ARM64EC 配合 __dmb(_ARM64_BARRIER_ISHLD) 只读加载屏障保证 Acquire 序，避免 LOCK RMW 抢占缓存行。
+         */
+        inline LONG loadSequence(const volatile LONG &sequence)
         {
-            return ::InterlockedCompareExchange(&sequence, 0, 0);
+#if defined(__clang__) || defined(__GNUC__)
+            return __atomic_load_n(&sequence, __ATOMIC_ACQUIRE);
+#elif defined(_MSC_VER)
+            const LONG value =
+                static_cast<LONG>(__iso_volatile_load32(reinterpret_cast<const volatile __int32 *>(&sequence)));
+#if defined(_M_ARM64) || defined(_M_ARM64EC) || defined(_M_HYBRID_X86_ARM64)
+            __dmb(_ARM64_BARRIER_ISHLD);
+#elif defined(_M_ARM)
+            __dmb(_ARM_BARRIER_ISH);
+#elif !defined(_M_IX86) && !defined(_M_X64)
+#error "Unsupported MSVC architecture for acquire loadSequence"
+#endif
+            _ReadWriteBarrier();
+            return value;
+#else
+            return ::InterlockedCompareExchange(const_cast<volatile LONG *>(&sequence), 0, 0);
+#endif
         }
 
+        /**
+         * 全屏障（SEQ_CST）写入序号位或休眠门控位：
+         * InterlockedExchange 自带编译器与硬件全屏障，既发布槽位长度/载荷写入，
+         * 又为紧随其后的 Futex 双态门控跨变量读取提供 StoreLoad 顺序，不可降级为普通 volatile/release 写。
+         */
         inline void storeSequence(volatile LONG &sequence, LONG value)
         {
             ::InterlockedExchange(&sequence, value);
@@ -243,7 +272,7 @@ namespace rapidlink
 
     bool FWindowsSharedMemoryServer::hasReadableData() const
     {
-        FSharedMemory *memory = this->m_memory.load(std::memory_order_acquire);
+        const FSharedMemory *memory = this->m_memory.load(std::memory_order_acquire);
         return memory != nullptr && loadSequence(memory->request.sequence) != 0;
     }
 
@@ -361,7 +390,6 @@ namespace rapidlink
         {
             std::memcpy(slot.data + headLen, body, bodyLen);
         }
-        MemoryBarrier();
         storeSequence(slot.sequence, 1);
 
         /** Futex 双态门控：仅在客户端休眠（replyWaiting != 0）时触发 SetEvent */
