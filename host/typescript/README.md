@@ -2,7 +2,7 @@ English | [简体中文](./README.zh-CN.md)
 
 # @rapidlink/host
 
-`@rapidlink/host` (`v1.0.0`) wraps the RapidLink C++ `host/` runtime as a Node-API native addon (`runtime_node`) with strictly typed TypeScript APIs, and exports a zero-Node-dependency WebAssembly Host Worker `SharedArrayBuffer` bootstrapper via `@rapidlink/host/wasm`.
+`@rapidlink/host` (`v1.0.1`) wraps the RapidLink C++ `host/` runtime as a Node-API native addon (`runtime_node`) with strictly typed TypeScript APIs, and exports a zero-Node-dependency WebAssembly Host Worker `SharedArrayBuffer` bootstrapper via `@rapidlink/host/wasm`.
 
 The host supports Envelope v1 only. The runtime reads and writes the fixed 48-byte header, and business callbacks receive messages via `IRuntimeEnvelope`.
 

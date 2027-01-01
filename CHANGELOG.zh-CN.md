@@ -4,6 +4,13 @@
 
 各包独立版本化。以下版本均使用 Envelope v1 的 48 字节包头，Host 和 Client 的 C ABI 均为 v1。
 
+## 2027-01-01 · npm（UTC）
+
+### @rapidlink/host 1.0.1 和 @rapidlink/client 1.0.1
+
+- Windows 下，Host 和 Client 使用 acquire 语义读取共享内存序号和等待标志，写入时保留全内存屏障。原生 ABI 和 Envelope 线格式均保持 v1。
+- 更新 Windows x64、x86 和 ARM64 原生扩展，两个 npm 包均包含英文和简体中文 README。
+
 ## 2026-12-31 · npm（UTC）
 
 ### @rapidlink/envelope 1.2.0

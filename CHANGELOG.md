@@ -2,6 +2,13 @@ English | [简体中文](./CHANGELOG.zh-CN.md)
 
 # RapidLink Changelog
 
+## 2027-01-01 · npm (UTC)
+
+### @rapidlink/host 1.0.1 and @rapidlink/client 1.0.1
+
+- On Windows, Host and Client now use acquire loads to read shared-memory sequence numbers and wait flags. Writes retain the full memory barrier. The native ABI and Envelope wire format remain at v1.
+- Updated the Windows x64, x86 and ARM64 addons. Both packages now include English and Simplified Chinese READMEs.
+
 ## 2026-12-31 · npm (UTC)
 
 ### @rapidlink/envelope 1.2.0

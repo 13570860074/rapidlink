@@ -1,7 +1,7 @@
 {
   "name": "@rapidlink/host",
   "private": false,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "RapidLink native and WASM Host Runtime (WebSocket + same-port HTTP server, Fast Track shared memory, local file-locked host registry, and WASM Worker host bootstrapper).",
   "keywords": [
     "rapidlink",
