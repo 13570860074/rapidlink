@@ -69,6 +69,58 @@ class TaskManager
     int32_t sendSyncFast(uint32_t clientId, const uint8_t *data, uint32_t len, uint64_t taskId, uint32_t frameVersion,
                          uint8_t *replyBuf, uint32_t replyCap, std::vector<uint8_t> &overflowOut);
 
+    struct FPayloadSyncResult
+    {
+        int32_t payloadLen = -1;
+        uint32_t replyFlag = 0U;
+        uint16_t replyCtrl = 0U;
+        uint8_t where = 0U;
+    };
+
+    /**
+     * 散聚直写 + 仅载荷回写版同步发送（热路径免除 JS 侧写 48 字节包头与 payload 二次拷贝）。
+     * where: 0=destBuf, 1=replyBuf, 2=overflowOut。
+     */
+    FPayloadSyncResult sendPayloadSync(uint32_t clientId, uint64_t taskId, uint32_t flag, uint64_t causalityId,
+                                       const uint8_t *payload, uint32_t payloadLen, uint8_t *replyBuf,
+                                       uint32_t replyCap, bool hasDest, uint8_t *destBuf, uint32_t destCap,
+                                       const uint32_t *jsEpochPtr, uint32_t jsEpochStart,
+                                       std::vector<uint8_t> &overflowOut);
+
+    /** 主线程独占的非原子存活引用计数（替代 shared_ptr<bool> 消除热路径原子 RMW） */
+    struct AliveFlag
+    {
+        bool alive = true;
+        uint32_t refs = 1U;
+    };
+    struct AliveRef
+    {
+        AliveFlag *flag = nullptr;
+        explicit AliveRef(AliveFlag *target) noexcept : flag(target)
+        {
+            if (this->flag != nullptr)
+            {
+                ++this->flag->refs;
+            }
+        }
+        AliveRef(const AliveRef &other) noexcept : flag(other.flag)
+        {
+            if (this->flag != nullptr)
+            {
+                ++this->flag->refs;
+            }
+        }
+        AliveRef &operator=(const AliveRef &) = delete;
+        ~AliveRef()
+        {
+            if (this->flag != nullptr && --this->flag->refs == 0U)
+            {
+                delete this->flag;
+            }
+        }
+        bool operator*() const noexcept { return this->flag != nullptr && this->flag->alive; }
+    };
+
   private:
     enum ETaskEventType
     {
@@ -84,6 +136,15 @@ class TaskManager
         uint32_t outCap = 0U;
         uint32_t outLen = 0U;
         std::vector<uint8_t> *rawReply = nullptr;
+        uint8_t *destBuf = nullptr;
+        uint32_t destCap = 0U;
+        const uint32_t *jsEpochPtr = nullptr;
+        uint32_t jsEpochStart = 0U;
+        uint32_t replyFlag = 0U;
+        uint16_t replyCtrl = 0U;
+        uint8_t where = 0U;
+        bool payloadOnly = false;
+        bool hasDest = false;
     };
 
     struct WireOptions
@@ -104,7 +165,7 @@ class TaskManager
   private:
     std::thread::id m_initThreadId;
     FTaskCallbacks m_callbacks;
-    std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);
+    AliveFlag *m_alive = new AliveFlag();
 
     /** 每条连接的握手结果（仅主线程读写，无锁 + 单槽内联缓存） */
     std::unordered_map<uint32_t, WireOptions> m_hosts;
@@ -128,7 +189,7 @@ class TaskManager
     static bool tryConsumeDirectMessage(void *userData, uint32_t clientId, const uint8_t *data, uint32_t len);
 
     /** 将完整回复帧交付给匹配的同步等待项（直接写入固定缓冲或溢出 vector） */
-    static void deliverSyncReply(FSyncWait *wait, const uint8_t *data, uint32_t len);
+    static void deliverSyncReply(FSyncWait *wait, const envelope_t &header, const uint8_t *data, uint32_t len);
 
     /** 直通收包与普通队列共用匹配规则，取消时 seq 为零表示整个任务。 */
     bool consumeSyncReply(uint32_t clientId, const envelope_t &header, const uint8_t *data, uint32_t len);

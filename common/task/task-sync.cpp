@@ -111,18 +111,18 @@ namespace rapidlink
             return false;
         }
 
-        const auto client = this->m_clients.find(clientId);
-        if (client == this->m_clients.end() || client->second.closing || !(envelope.ctrl & ENVELOPE_CTRL_EXPECT_REPLY))
+        uint32_t version = 0U;
+        bool syncFlag = false;
+        if (!(envelope.ctrl & ENVELOPE_CTRL_EXPECT_REPLY) || !this->lookupActiveClient(clientId, version, syncFlag))
         {
             return false;
         }
 
-        const uint32_t version = client->second.envelopeProtoVersion;
         envelope_t request = envelope;
         request.causalityId = m_dispatchCausalityId ? m_dispatchCausalityId : nextCausalityId();
         // 等待泵本身不继承调用者的上下文，反调由 dispatchBusiness 重新建立。
         FCausalityScope suspended(m_dispatchCausalityId, 0ULL);
-        if (client->second.syncFlag)
+        if (syncFlag)
         {
             request.ctrl |= ENVELOPE_CTRL_SYNC;
         }

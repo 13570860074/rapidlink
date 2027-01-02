@@ -367,6 +367,7 @@ void ConnectionBinding::onBindDispatch(void *userData)
                 uint32Value(self->m_env, item.clientId),
                 item.hasApp == false ? nullValue(self->m_env) : hostAppToJs(self->m_env, item.app),
             };
+            self->bumpJsCallbackEpoch();
             invokeJs(self->m_env, self->m_asyncContext, self->isWaitingSync(), callback, 2U, argv);
         }
     }
@@ -421,6 +422,7 @@ void ConnectionBinding::onFastChannelStateDispatch(void *userData)
                 uint32Value(self->m_env, item.clientId),
                 booleanValue(self->m_env, item.active),
             };
+            self->bumpJsCallbackEpoch();
             invokeJs(self->m_env, self->m_asyncContext, self->isWaitingSync(), callback, 2U, argv);
         }
     }
@@ -455,6 +457,7 @@ void ConnectionBinding::onHostCloseEvent(void *userData, uint32_t clientId)
     self->m_hostListeners.erase(it);
     if (closeCallback != nullptr)
     {
+        self->bumpJsCallbackEpoch();
         invokeJs(self->m_env, self->m_asyncContext, self->isWaitingSync(), closeCallback);
     }
 }
@@ -490,6 +493,7 @@ void ConnectionBinding::deliverMessage(napi_ref listener, const uint8_t *data, u
     if (scope.ok() && napi_get_reference_value(this->m_env, listener, &callback) == napi_ok && callback != nullptr)
     {
         napi_value arg = bytesToJs(this->m_env, data, len);
+        this->bumpJsCallbackEpoch();
         invokeJs(this->m_env, this->m_asyncContext, this->isWaitingSync(), callback, 1U, &arg);
     }
 }

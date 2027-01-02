@@ -34,6 +34,19 @@ export abstract class ConnectService {
     registerSyncBuffers?(reqBuf: Uint8Array | null, replyBuf: Uint8Array | null, slotId?: number): number;
     /** 可选：使用已注册缓冲区槽位执行极速同步收发 */
     sendSyncFast?(clientId: number, reqLen: number, taskId: number, frameVersion: number, slotId: number): number | undefined;
+    /** 可选：散聚直写 + 仅载荷回写版极速同步收发 */
+    sendRequestSyncFast?(
+        clientId: number,
+        slotId: number,
+        taskId: number,
+        flag: number,
+        causalityLo: number,
+        causalityHi: number,
+        payload: Uint8Array,
+        destPayload?: Uint8Array | null,
+    ): number | undefined;
+    /** 可选：返回 4 整数参数极速同步函数，供小载荷零 TypedArray 跨边界直调 */
+    getInlineSyncFastFn?(): ((clientId: number, slotId: number, flag: number, payloadLen: number) => number) | undefined;
     /** 可选：提取超出预分配缓冲区容量时暂存的完整同步回复 */
     takeSyncOverflow?(): Uint8Array | null;
     /** 查询指定连接是否处于共享内存/SAB 加速通道模式 */

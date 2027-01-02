@@ -96,6 +96,10 @@ namespace rapidlink
                 {
                     runtime_dispatch_close(work.clientId);
                 }
+                if (m_cachedClient.clientId == work.clientId)
+                {
+                    m_cachedClient.clientId = 0U;
+                }
                 m_clients.erase(work.clientId);
             }
             else if (work.wait.queued)

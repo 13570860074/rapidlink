@@ -120,8 +120,8 @@ Internal reserved control tasks (UTF-8 JSON payloads): `InitHost` (`0xFFFF0001`)
 
 Cross-process shared-memory synchronous echo between two Node.js processes using the current 48-byte Envelope v1 header on **Apple M4** (macOS ARM64) and **Intel Core i7-14700KF** (Windows x64) — see [measurement method and per-round data](BENCHMARK.md#synchronous-echo-retest):
 
-- **macOS ARM64 · Apple M4** (10-core, 16 GiB, Node.js v24.22.1): 64 B at **2.315 µs**, max single-slot payload 1,048,528 B at **295.793 µs**, two-chunk boundary 1,048,529 B at **2,257.378 µs**, 4 MiB at **8,645.127 µs**.
-- **Windows x64 · Intel Core i7-14700KF** (20C/28T, 32 GiB DDR5-6400, Node.js v22.22.3): 64 B at **2.215 µs**, 1,048,528 B at **426.905 µs**, 1,048,529 B at **2,428.510 µs**, 4 MiB at **8,846.180 µs**.
+- **macOS ARM64 · Apple M4** (10-core, 16 GiB, Node.js v24.22.1): 64 B at **1.276 µs**, max single-slot payload 1,048,528 B at **147.288 µs**, two-chunk boundary 1,048,529 B at **2,212.281 µs**, 4 MiB at **8,323.472 µs**.
+- **Windows x64 · Intel Core i7-14700KF** (20C/28T, 32 GiB DDR5-6400, Node.js v22.22.3): 64 B at **1.340 µs**, 1,048,528 B at **218.450 µs**, 1,048,529 B at **2,295.400 µs**, 4 MiB at **8,492.600 µs**.
 
 ### Windows x64 Fast-Channel Benchmarks (Intel Core i7-14700KF)
 
@@ -135,9 +135,9 @@ Measured on Intel Core i7-14700KF (20C/28T: 8 P-cores + 12 E-cores, up to 5.60 G
 | Nested sync, 100 Hz | 100 | 93.400 | 1.81% | 1.92% |
 | Nested sync, 60 Hz burst of 20 | 1,200 | 17.800 | 3.48% | 4.26% |
 | Nested sync, 60 Hz with ~1 ms callback wait | 60 | 1,188.500 | 3.86% | 2.64% |
-| Plain sync sustained | 1,946,520 | 0.480 | 99.08% | 100.42% |
-| Serial async sustained | 518,420 | 1.760 | 97.84% | 106.15% |
-| Nested sync sustained | 55,420 | 16.800 | 94.62% | 118.36% |
+| Plain sync sustained | 2,217,991 | 0.410 | 99.06% | 100.36% |
+| Serial async sustained | 564,107 | 1.610 | 97.89% | 106.06% |
+| Nested sync sustained | 62,828 | 14.800 | 94.61% | 118.21% |
 
 In 20-call bursts, the first nested chain had a P50 of 96.500 µs and the remaining 19 had 17.400 µs. Using a high-resolution waitable timer (`CreateWaitableTimerExW`), the host main-thread 16 ms timer fired 155, 156, and 155 times across three 2.5 s sustained sync rounds, with a max gap of 18.640 ms (0 gaps over 33 ms). See the [full Windows x64 report](BENCHMARK.md#2027-01-01-windows-x64-fast-channel-benchmarks) and [per-round CSV](docs/benchmarks/2027-01-01-windows-x64.csv).
 
@@ -155,9 +155,9 @@ One nested call executes three sync requests along `Client → Host → Client �
 | Nested sync, 100 Hz | 100 | 194.041 | 3.55% | 3.33% |
 | Nested sync, 60 Hz burst of 20 | 1,200 | 16.750 | 4.35% | 5.48% |
 | Nested sync, 60 Hz with ~1 ms callback wait | 60 | 1,521.875 | 5.17% | 2.73% |
-| Plain sync sustained | 2,316,604 | 0.416 | 99.82% | 99.97% |
-| Serial async sustained | 996,400 | 0.917 | 99.11% | 107.71% |
-| Nested sync sustained | 291,767 | 2.375 | 98.39% | 182.82% |
+| Plain sync sustained | 2,601,053 | 0.417 | 99.80% | 100.63% |
+| Serial async sustained | 814,060 | 1.167 | 98.95% | 109.99% |
+| Nested sync sustained | 249,549 | 3.250 | 99.05% | 195.19% |
 
 In 20-call bursts, the first nested chain had a P50 of 207.416 µs and the remaining 19 had 16.583 µs. Use single-call paced rows when estimating occasional interactions. Under sustained sync load, the Host main-thread 16 ms timer recovered from 2, 3, and 0 ticks before the fix to 156 ticks per 2.5 s window afterward. This metric reflects main-loop scheduling opportunities only; real commercial CAD input, redraw, and CPU load must be validated separately.
 

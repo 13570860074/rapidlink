@@ -147,6 +147,25 @@ export class NativeConnectService extends ConnectService {
         return this.m_nativeBinding?.sendSyncFast?.(clientId, reqLen, taskId, frameVersion, slotId);
     }
 
+    override sendRequestSyncFast(
+        clientId: number,
+        slotId: number,
+        taskId: number,
+        flag: number,
+        causalityLo: number,
+        causalityHi: number,
+        payload: Uint8Array,
+        destPayload?: Uint8Array | null,
+    ): number | undefined {
+        return this.m_nativeBinding?.sendRequestSyncFast?.(
+            clientId, slotId, taskId, flag, causalityLo, causalityHi, payload, destPayload,
+        );
+    }
+
+    override getInlineSyncFastFn(): ((clientId: number, slotId: number, flag: number, payloadLen: number) => number) | undefined {
+        return this.m_nativeBinding?.sendInlineSyncFast;
+    }
+
     takeSyncOverflow(): Uint8Array | null {
         return this.m_nativeBinding?.takeSyncOverflow?.() ?? null;
     }

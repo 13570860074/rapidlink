@@ -72,8 +72,23 @@ namespace rapidlink
 
         /** 仅主线程访问。断连时保留身份供 onClose 查询，closing 期间禁止发送。 */
         std::unordered_map<uint32_t, FClientRecord> m_clients;
+        struct FCachedClient
+        {
+            uint32_t clientId = 0U;
+            uint32_t envelopeProtoVersion = 0U;
+            bool syncFlag = false;
+        };
+        mutable FCachedClient m_cachedClient;
 
-        /** 按连接、任务和序号保存入站调用链，异步回复也须带回原标识。 */
+        /** 按连接、任务和序号保存入站调用链，常用同步请求走栈内 8 槽内联表，异步或溢出退回 map。 */
+        static const size_t kInlineInboundSlots = 8U;
+        struct FInlineInboundEntry
+        {
+            FReplyKey key;
+            uint64_t causalityId;
+        };
+        FInlineInboundEntry m_inlineInbound[kInlineInboundSlots];
+        size_t m_inlineInboundCount = 0U;
         std::map<FReplyKey, uint64_t> m_pendingInboundReplies;
 
         // 标志供轮询线程快速跳过空队列，容器本身仍在锁内读写。
@@ -217,9 +232,14 @@ namespace rapidlink
         void releaseEnvelopeWrap(FEnvelopeWrap *wrap);
 
         /** 回复或取消时消费一次入站资格。取消整条流或断连时批量移除。 */
+        void addPendingInbound(const FReplyKey &key, uint64_t causalityId);
+        bool hasPendingInboundKey(const FReplyKey &key) const;
+        bool peekPendingInbound(const FReplyKey &key, uint64_t &outCausalityId) const;
+        bool consumePendingInbound(const FReplyKey &key, uint64_t &outCausalityId);
         bool takePendingInbound(uint32_t clientId, uint64_t id, uint64_t seq, bool allSeq = false);
 
-        /** 获得约定的信封版本 */
+        /** 获得约定的信封版本与活跃连接信息（带单客户端内联缓存） */
+        bool lookupActiveClient(uint32_t clientId, uint32_t &outVersion, bool &outSyncFlag) const;
         uint32_t envelopeVersion(uint32_t clientId) const;
 
         /** 触发主线程任务处理通知（同步等待中唤醒条件变量，否则投递主线程派发器） */

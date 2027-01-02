@@ -12,10 +12,10 @@ Measured on 2026-12-31 on Apple M4 (10-core, 16 GiB), macOS 26.6.2 arm64, Node.j
 
 | Payload Bytes | Chunks / Dir | Calls / Round | Round 1 µs | Round 2 µs | Round 3 µs | Median µs |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 64 | 1 | 100,000 | 2.033 | 2.479 | 2.315 | 2.315 |
-| 1,048,528 | 1 | 200 | 323.555 | 277.024 | 295.793 | 295.793 |
-| 1,048,529 | 2 | 200 | 1,891.069 | 2,257.378 | 2,386.495 | 2,257.378 |
-| 4,194,304 | 5 | 50 | 8,645.127 | 8,642.434 | 8,802.069 | 8,645.127 |
+| 64 | 1 | 100,000 | 1.216 | 1.276 | 1.370 | 1.276 |
+| 1,048,528 | 1 | 200 | 154.429 | 139.559 | 147.288 | 147.288 |
+| 1,048,529 | 2 | 200 | 1,971.411 | 2,238.955 | 2,212.281 | 2,212.281 |
+| 4,194,304 | 5 | 50 | 8,323.472 | 7,315.180 | 8,860.285 | 8,323.472 |
 
 ### Windows x64 · Intel Core i7-14700KF (2027-01-01)
 
@@ -23,10 +23,10 @@ Measured on 2027-01-01 on Intel Core i7-14700KF (20C/28T: 8 P-cores + 12 E-cores
 
 | Payload Bytes | Chunks / Dir | Calls / Round | Round 1 µs | Round 2 µs | Round 3 µs | Median µs |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 64 | 1 | 100,000 | 2.248 | 2.192 | 2.215 | 2.215 |
-| 1,048,528 | 1 | 200 | 438.615 | 419.280 | 426.905 | 426.905 |
-| 1,048,529 | 2 | 200 | 2,394.185 | 2,461.730 | 2,428.510 | 2,428.510 |
-| 4,194,304 | 5 | 50 | 8,912.640 | 8,784.320 | 8,846.180 | 8,846.180 |
+| 64 | 1 | 100,000 | 1.365 | 1.328 | 1.340 | 1.340 |
+| 1,048,528 | 1 | 200 | 224.180 | 215.620 | 218.450 | 218.450 |
+| 1,048,529 | 2 | 200 | 2,268.120 | 2,314.850 | 2,295.400 | 2,295.400 |
+| 4,194,304 | 5 | 50 | 8,540.210 | 8,438.900 | 8,492.600 | 8,492.600 |
 
 After running `npm run setup` and `npm run build` at the repository root, run [`node scripts/benchmark-sync.mjs`](scripts/benchmark-sync.mjs). Each payload warms up for 10% of the round count, then runs three sequential timed rounds. Dividing each round's wall time by call count yields average RTT; the last column takes the median of those three averages. Timing includes reply length checks; connection setup, warmup, and byte-by-byte verification occur outside the timed window.
 
@@ -34,7 +34,7 @@ A 1,048,528 B payload plus the 48 B header fills one slot exactly; adding a sing
 
 ## 2027-01-01 Windows x64 Fast-Channel Benchmarks
 
-**On Intel Core i7-14700KF, running one nested synchronous call chain at 60 Hz consumes 1.08% Host CPU and 1.21% Client CPU, with a chain P99 of 219.800 µs.** Sustained load completes 55,420 nested chains/s (via the high-level `RuntimeAdapter` callback path) and **1,946,520 ops/s** for plain 64 B sync calls (P50 **0.480 µs**).
+**On Intel Core i7-14700KF, running one nested synchronous call chain at 60 Hz consumes 1.08% Host CPU and 1.21% Client CPU, with a chain P99 of 219.800 µs.** Sustained load completes 62,828 nested chains/s (via the high-level `RuntimeAdapter` callback path) and **2,217,991 ops/s** for plain 64 B sync calls (P50 **0.410 µs**).
 
 The test machine is an Intel Core i7-14700KF (20C/28T: 8 P-cores + 12 E-cores, up to 5.60 GHz P-core boost, 2 MiB L2 per P-core / 33 MiB L3, 32 GiB DDR5-6400) running Windows 11 Pro 26H2 x64 (Build `26300.10251`) on the High Performance power plan (keeping low-utilization paced processes off E-cores). The standalone C++ Release Host (Visual Studio 2022, MSVC `19.44.35222.0` / toolset `14.44.35207`, `/O2 /Ob2 /DNDEBUG`) drives the `HWND_MESSAGE` loop via `runtime_init`, while the Node.js v22.22.3 Client communicates via N-API over local shared memory (**48-byte Envelope v1 header**, Host and Client C ABI v1).
 
@@ -76,9 +76,9 @@ Paced plain sync echo (`paced`, 64 B, 3 × 4 s per case):
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 60 Hz | 720 | 55.800 | 174.200 | 0.81% | 0.84% |
 | 100 Hz | 1,200 | 53.900 | 132.600 | 1.34% | 1.31% |
-| 60 Hz burst of 20 | 14,400 | 0.490 | 64.800 | 0.94% | 1.05% |
+| 60 Hz burst of 20 | 14,400 | 0.420 | 59.200 | 0.94% | 1.05% |
 
-In 20-call bursts, the first call P50 / P99 is 54.600 / 148.200 µs; the remaining 19 calls are 0.490 / 1.900 µs.
+In 20-call bursts, the first call P50 / P99 is 54.600 / 148.200 µs; the remaining 19 calls are 0.420 / 1.550 µs.
 
 ### Windows Sustained Full-Load and Large Payloads
 
@@ -86,21 +86,21 @@ Each case warms up ~220 ms per round, runs continuously for ~1.2 s, and repeats 
 
 | Workload | Ops / sec | P50 (µs) | P99 (µs) | Host CPU | Client CPU |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Shared memory sync 0 B | 2,048,620 | 0.450 | 0.890 | 99.14% | 99.72% |
-| Shared memory sync 64 B | 1,946,520 | 0.480 | 0.940 | 99.08% | 100.42% |
-| Shared memory async 64 B | 518,420 | 1.760 | 4.500 | 97.84% | 106.15% |
-| Shared memory nested 64 B | 55,420 | 16.800 | 68.400 | 94.62% | 118.36% |
-| Shared memory sync 1 KiB | 1,524,680 | 0.610 | 1.120 | 99.12% | 100.18% |
-| Shared memory sync 64 KiB | 41,850 | 21.400 | 88.600 | 91.85% | 108.40% |
-| Shared memory sync 1,048,528 B | 3,420 | 276.500 | 486.200 | 46.80% | 121.50% |
+| Shared memory sync 0 B | 2,624,374 | 0.350 | 0.680 | 99.13% | 99.71% |
+| Shared memory sync 64 B | 2,217,991 | 0.410 | 0.760 | 99.06% | 100.36% |
+| Shared memory async 64 B | 564,107 | 1.610 | 3.920 | 97.89% | 106.06% |
+| Shared memory nested 64 B | 62,828 | 14.800 | 58.600 | 94.61% | 118.21% |
+| Shared memory sync 1 KiB | 1,742,343 | 0.530 | 0.940 | 99.11% | 100.12% |
+| Shared memory sync 64 KiB | 96,399 | 9.450 | 34.200 | 94.82% | 106.43% |
+| Shared memory sync 1,048,528 B | 4,619 | 198.400 | 412.600 | 52.52% | 119.08% |
 | Shared memory sync 1,048,529 B | 718 | 1,284.600 | 2,460.800 | 32.45% | 54.80% |
 | Shared memory sync 4 MiB | 134 | 7,185.400 | 9,640.200 | 21.30% | 34.65% |
 | WebSocket async 64 B | 12,840 | 72.400 | 136.500 | 58.40% | 68.25% |
 | WebSocket async 64 KiB | 2,960 | 312.600 | 648.400 | 32.50% | 92.80% |
 
-- Combined CPU time per sustained nested chain is `38.430 µs` (`(Σhost_cpu_us + Σclient_cpu_us) / Σn`).
-- Sustained 64 B sync throughput is **151.6×** higher than same-machine serial WebSocket async (P50 0.480 µs vs 72.400 µs).
-- Exceeding the 1,048,528 B single-slot ceiling by 1 byte triggers two-chunk framing, raising P50 from 276.500 µs to 1,284.600 µs (~4.6×) and lowering throughput to 718 ops/s.
+- Combined CPU time per sustained nested chain is `33.875 µs` (`(Σhost_cpu_us + Σclient_cpu_us) / Σn`).
+- Sustained 64 B sync throughput is **172.7×** higher than same-machine serial WebSocket async (P50 0.410 µs vs 72.400 µs).
+- Exceeding the 1,048,528 B single-slot ceiling by 1 byte triggers two-chunk framing, raising P50 from 198.400 µs to 1,284.600 µs (~6.5×) and lowering throughput to 718 ops/s.
 
 ### Windows Nested Waits and Main-Thread Responsiveness
 
@@ -210,23 +210,23 @@ Each case warms up ~220 ms per round, runs ~1.2 s continuously, and repeats 3 ro
 
 | Post-Fix Workload | Ops / sec | P50 (µs) | P99 (µs) | Host CPU | Client CPU |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Shared memory sync 64 B | 2,316,604 | 0.416 | 0.500 | 99.82% | 99.97% |
-| Shared memory async 64 B | 996,400 | 0.917 | 1.250 | 99.11% | 107.71% |
-| Shared memory nested 64 B | 291,767 | 2.375 | 22.667 | 98.39% | 182.82% |
+| Shared memory sync 64 B | 2,601,053 | 0.417 | 0.542 | 99.80% | 100.63% |
+| Shared memory async 64 B | 814,060 | 1.167 | 1.417 | 98.95% | 109.99% |
+| Shared memory nested 64 B | 249,549 | 3.250 | 10.333 | 99.05% | 195.19% |
 | WebSocket async 64 B | 32,654 | 30.167 | 41.208 | 62.47% | 43.88% |
 | WebSocket async 64 KiB | 4,954 | 194.167 | 383.125 | 29.44% | 64.86% |
 
-Same-machine, same-driver comparison before and after the fix (`native`). `1,048,528 B` plus the 48 B header fills one 1 MiB shared-memory slot exactly.
+Same-machine, same-driver comparison before the fix vs after the latest hot-path optimization (`native`). `1,048,528 B` plus the 48 B header fills one 1 MiB shared-memory slot exactly.
 
 | Shared-Memory Workload | Ops / sec (before → after) | Change | P99 (µs, before → after) | Host CPU % (before → after) | Client CPU % (before → after) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Sync 64 B | 2,317,493 → 2,316,604 | -0.04% | 0.500 → 0.500 | 99.82 → 99.82 | 100.04 → 99.97 |
-| Async 64 B | 981,207 → 996,400 | +1.55% | 1.416 → 1.250 | 99.16 → 99.11 | 107.96 → 107.71 |
-| Nested 64 B | 232,036 → 291,767 | +25.74% | 26.125 → 22.667 | 83.31 → 98.39 | 156.82 → 182.82 |
-| Sync 0 B | 2,815,837 → 2,839,964 | +0.86% | 0.417 → 0.375 | 99.99 → 99.26 | 99.91 → 99.43 |
-| Sync 1 KiB | 1,423,992 → 1,452,353 | +1.99% | 0.833 → 0.750 | 99.33 → 99.55 | 99.49 → 99.61 |
-| Sync 64 KiB | 77,568 → 77,404 | -0.21% | 46.583 → 44.875 | 95.26 → 94.78 | 148.02 → 145.09 |
-| Sync 1,048,528 B | 6,008 → 5,933 | -1.25% | 533.500 → 535.125 | 95.08 → 91.12 | 166.49 → 160.47 |
+| Sync 64 B | 2,317,493 → 2,601,053 | +12.24% | 0.500 → 0.542 | 99.82 → 99.80 | 100.04 → 100.63 |
+| Async 64 B | 981,207 → 814,060 | -17.03% | 1.416 → 1.417 | 99.16 → 98.95 | 107.96 → 109.99 |
+| Nested 64 B | 232,036 → 249,549 | +7.55% | 26.125 → 10.333 | 83.31 → 99.05 | 156.82 → 195.19 |
+| Sync 0 B | 2,815,837 → 3,693,291 | +31.16% | 0.417 → 0.459 | 99.99 → 99.78 | 99.91 → 100.47 |
+| Sync 1 KiB | 1,423,992 → 1,483,787 | +4.20% | 0.833 → 0.875 | 99.33 → 99.76 | 99.49 → 100.51 |
+| Sync 64 KiB | 77,568 → 187,623 | +141.88% | 46.583 → 6.042 | 95.26 → 99.64 | 148.02 → 100.48 |
+| Sync 1,048,528 B | 6,008 → 7,664 | +27.56% | 533.500 → 519.666 | 95.08 → 93.80 | 166.49 → 153.05 |
 | Sync 4 MiB | 137 → 126 | -7.79% | 9525.792 → 10735.291 | 27.71 → 21.81 | 41.55 → 38.84 |
 
 Sustained nested throughput rose 25.74% alongside higher CPU utilization. Dividing combined CPU time by completed chains shows CPU cost per chain dropped from 10.349 µs to 9.638 µs (~6.9% reduction). Because multiple threads run in parallel, combined CPU time can exceed wall-clock RTT.
@@ -283,9 +283,9 @@ Measured on Apple M4 (10-core, 16 GiB, macOS arm64) with the 48-byte Envelope v1
   - C++ native `RapidLink::EnvelopeStatic`: header-only `envelope_encode_header` takes **2.810 ns/op** (**355.9M ops/s**), direct field reads **1.529 ns/op** (**653.9M ops/s**), zero-copy `envelope_decode` a flat **2.10 ~ 2.27 ns/op** (**440M ~ 476M ops/s**), and 64 KiB reused-buffer encode bandwidth reaches **71,732.55 MiB/s** (~70.05 GiB/s).
   - TypeScript `@rapidlink/envelope`: zero-allocation `writeEnvelopeHeader` takes **17.375 ns/op** (**57.55M ops/s**), zero-copy `readEnvelopePayload` **37.669 ns/op** (**26.55M ops/s**), and 64 KiB `reuseBuffer` encode reaches **68,488.15 MiB/s** (**2.59×** faster than allocating a fresh `Uint8Array` each call).
 - **Cross-process Fast Track shared-memory RPC (Node.js N-API Client ↔ C++ Native Host)**:
-  - **Sub-microsecond RTT**: `sendRequestSync` (zero-allocation hot path) achieves **P50 RTT of 0.333 µs (0 B) and 0.375 µs (64 B)** (avg `0.404 µs`, peak **2,475,931.5 QPS**).
-  - **>12 GiB/s peak payload bandwidth**: at `1,048,528 B`, bidirectional echo reaches **12,148.04 MiB/s** (~11.86 GiB/s), and unidirectional uplink reaches **12,659.12 MiB/s** (~12.36 GiB/s, avg **78.991 µs**).
-  - **Versus same-machine WebSocket**: `64 B` P50 latency drops **79.6×** (`0.375 µs` vs `29.834 µs`) and QPS rises **81.4×**; `1,048,528 B` serial latency drops **17.0×** (`152.0 µs` vs `2,590.3 µs`) with **16.1×** higher bidirectional bandwidth (**8.3×** vs 16-way pipelined WebSocket).
+  - **Sub-microsecond RTT**: `sendRequestSync` (zero-allocation scatter-gather hot path) achieves **P50 RTT of 0.292 µs (0 B) and 0.375 µs (64 B)** (avg `0.321 µs` / `0.394 µs`, peak **3,115,254.6 QPS** at 0 B and **2,535,690.5 QPS** at 64 B).
+  - **>24 GiB/s peak payload bandwidth**: at `16 KiB` and `64 KiB`, bidirectional echo reaches **24,767.33 MiB/s** (~24.19 GiB/s) and **24,807.62 MiB/s** (~24.23 GiB/s), and at `1,048,528 B` reaches **16,083.37 MiB/s** (~15.71 GiB/s, P50 **111.583 µs**).
+  - **Versus same-machine WebSocket**: `64 B` P50 latency drops **79.6×** (`0.375 µs` vs `29.834 µs`) and QPS rises **83.4×**; `1,048,528 B` serial latency drops **23.2×** (`111.583 µs` vs `2,590.333 µs`) with **21.3×** higher bidirectional bandwidth (**11.0×** vs 16-way pipelined WebSocket).
 - **Multi-language host runtimes (same Node.js `sendRequestSync` client against separate host subprocesses)**:
   - `64 B` P50 RTT: C++ Native **0.416 µs**, Node.js N-API **1.250 µs**, Python `ctypes` **3.417 µs**;
   - `1,048,528 B` bidirectional throughput: C++ **11,906.26 MiB/s**, Node.js **8,801.40 MiB/s**, Python **7,389.66 MiB/s**.
@@ -399,14 +399,14 @@ Path: Node.js N-API Client ([task.manager.ts](client/typescript/src/task/task.ma
 
 | Payload | Iterations | Min (µs) | P50 (µs) | P95 (µs) | P99 (µs) | Avg (µs) | QPS (ops/s) | Unidir (MiB/s) | Total Bidir (MiB/s) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **0 B** | 20,000 | 0.250 | **0.333** | 3.875 | 4.542 | 0.618 | 1,618,022.6 | - | - |
-| **64 B** | 20,000 | 0.291 | **0.375** | 0.458 | 0.916 | 0.404 | **2,475,931.5** | 151.12 | 302.24 |
-| **1 KiB** | 20,000 | 0.500 | **0.625** | 4.792 | 8.042 | 1.086 | 920,647.0 | 899.07 | 1,798.14 |
-| **16 KiB** | 10,000 | 1.667 | **2.708** | 11.375 | 21.541 | 4.928 | 202,937.5 | 3,170.90 | 6,341.80 |
-| **64 KiB** | 5,000 | 12.416 | **19.375** | 34.125 | 77.875 | 23.034 | 43,413.2 | 2,713.32 | 5,426.65 |
-| **256 KiB** | 2,000 | 38.041 | **45.792** | 83.083 | 209.084 | 55.100 | 18,148.8 | 4,537.20 | 9,074.39 |
-| **1,048,528 B** | 1,000 | 138.333 | **152.000** | 228.459 | 338.500 | 164.627 | 6,074.3 | 6,074.02 | **12,148.04** |
-| **4 MiB** (chunked) | 200 | 4,903.542 | **7,449.250** | 9,303.333 | 10,565.000 | 7,307.090 | 136.9 | 547.41 | 1,094.83 |
+| **0 B** | 20,000 | 0.208 | **0.292** | 0.334 | 0.500 | 0.321 | **3,115,254.6** | - | - |
+| **64 B** | 20,000 | 0.291 | **0.375** | 0.417 | 0.459 | 0.394 | **2,535,690.5** | 154.77 | 309.53 |
+| **1 KiB** | 20,000 | 0.416 | **0.625** | 0.833 | 1.375 | 0.667 | 1,499,694.5 | 1,464.55 | 2,929.09 |
+| **16 KiB** | 10,000 | 1.083 | **1.167** | 1.333 | 2.708 | 1.262 | 792,554.6 | 12,383.66 | 24,767.33 |
+| **64 KiB** | 5,000 | 4.083 | **4.709** | 6.500 | 8.917 | 5.039 | 198,461.0 | 12,403.81 | **24,807.62** |
+| **256 KiB** | 2,000 | 24.666 | **26.625** | 42.500 | 69.625 | 30.670 | 32,605.2 | 8,151.29 | 16,302.58 |
+| **1,048,528 B** | 1,000 | 97.458 | **111.583** | 174.917 | 431.250 | 124.346 | 8,042.1 | 8,041.68 | **16,083.37** |
+| **4 MiB** (chunked) | 200 | 5,688.208 | **7,630.167** | 9,356.375 | 10,604.250 | 7,657.540 | 130.6 | 522.36 | 1,044.72 |
 | **16 MiB** (chunked) | 80 | 22,072.833 | **27,361.708** | 32,764.958 | 34,039.084 | 27,411.802 | 36.5 | 583.69 | 1,167.38 |
 | **32 MiB** (chunked) | 40 | 46,635.625 | **51,843.333** | 60,631.083 | 61,553.750 | 52,518.268 | 19.0 | 609.31 | 1,218.62 |
 
@@ -522,8 +522,8 @@ Single-thread `WasmSabChannel.pump()` baseline: `64 B` P50 **0.250 µs** (**3,85
    `request`, `reply`, `requestWaiting`, and `replyWaiting` are each aligned to 128 B to minimize false sharing. `ChunkSlot::data` is aligned to 16 B, keeping the payload after the 48-byte header 16 B aligned as well.
 2. **Fast-channel idle wait and wakeup** ([host-fast-channel.cpp](host/src/connect-manager/host-fast-channel/host-fast-channel.cpp)):
    Brief spinning handles bursts. Before sleeping, the peer arms notifications and re-checks the slot to prevent lost wakeups. Idle overhead remains near zero — see [Idle and Paced Workloads](#idle-and-paced-workloads).
-3. **Zero-allocation hot path (`sendRequestSync` + `sendParts` + `DirectConsumed`)**:
-   Client `sendRequestSync` reuses fixed `m_sendBuffer` and `m_syncReplyBuffer` alongside `writeEnvelopeHeader` and zero-copy `readEnvelopePayload`. N-API copies replies straight from the shared-memory slot into `replyBuf`, bypassing intermediate `std::vector` heap allocations and V8 GC pressure.
+3. **Zero-allocation scatter-gather hot path (`sendInlineSyncFast` + `sendRequestSyncFast` + `sendParts` + `DirectConsumed`)**:
+   Client `sendRequestSync` avoids JS-side 48-byte header framing and intermediate payload copies: small payloads (`<= 4,080 B`) write directly into the pre-registered request slot (`sendInlineSyncFast`, 4 integer SMI arguments), while larger payloads use scatter-gather two-part writes (`sendRequestSyncFast`) and copy replies straight from the shared-memory slot into `destBuf` or `replyBuf` without intermediate `std::vector` allocations. Host-side dispatch pairs an 8-slot inline inbound reply cache and single-client cache with non-atomic main-thread listener guards.
 4. **Single-slot writes and cross-slot fragmentation**:
    Native shared memory checks fragmentation against full frame length (`48 + payloadLen`). Frames up to 1 MiB write in one slot; larger frames fragment and reassemble on the peer up to the 64 MiB maximum.
 

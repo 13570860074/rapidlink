@@ -42,20 +42,34 @@ namespace rapidlink
         using Snapshot = std::shared_ptr<const ListenerList>;
         Snapshot listeners;
         uint32_t nextListenerId = 1U;
+        uint32_t m_dispatchDepth = 0U;
+        std::vector<Snapshot> m_deferredRelease;
 
         template <typename TFn>
         void dispatchListeners(TFn &&invoke)
         {
-            const auto snapshot = listeners;
-            if (snapshot == nullptr)
+            const ListenerList *list = listeners.get();
+            if (list == nullptr)
             {
                 return;
             }
-            for (const auto &entry : *snapshot)
+            struct FDispatchGuard
+            {
+                ListenerRegistry *self;
+                ~FDispatchGuard()
+                {
+                    if (--self->m_dispatchDepth == 0U && !self->m_deferredRelease.empty())
+                    {
+                        self->m_deferredRelease.clear();
+                    }
+                }
+            } guard{this};
+            ++this->m_dispatchDepth;
+            for (size_t i = 0U; i < list->size(); ++i)
             {
                 try
                 {
-                    invoke(entry->callbacks);
+                    invoke((*list)[i]->callbacks);
                 }
                 catch (...)
                 {
@@ -73,7 +87,14 @@ namespace rapidlink
         bool empty() const { return !listeners; }
 
         /** 立即停止新派发。调用方可延长旧快照的寿命，直到本轮销毁工作结束。 */
-        Snapshot detach() { return std::move(listeners); }
+        Snapshot detach()
+        {
+            if (this->m_dispatchDepth > 0U && this->listeners)
+            {
+                this->m_deferredRelease.push_back(this->listeners);
+            }
+            return std::move(listeners);
+        }
 
         void dispatchConnection(uint32_t clientId, ConnectionCallbackMember member)
         {
@@ -179,6 +200,10 @@ namespace rapidlink
                 updated->push_back(std::move(entry));
                 // 容器分配成功后才接管 userData。失败的注册不能触发 onDispose。
                 updated->back()->callbacks = normalized;
+                if (this->m_dispatchDepth > 0U && this->listeners)
+                {
+                    this->m_deferredRelease.push_back(this->listeners);
+                }
                 listeners = std::move(updated);
                 return id;
             }
@@ -212,6 +237,10 @@ namespace rapidlink
                 if (!removed)
                 {
                     return RUNTIME_SDK_FALSE;
+                }
+                if (this->m_dispatchDepth > 0U && this->listeners)
+                {
+                    this->m_deferredRelease.push_back(this->listeners);
                 }
                 listeners = updated->empty() ? nullptr : std::move(updated);
                 return RUNTIME_SDK_TRUE;

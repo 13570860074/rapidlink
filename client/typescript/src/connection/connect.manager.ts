@@ -18,14 +18,27 @@ export class ConnectManager extends Manager {
     private m_remoteService: ConnectService | null = null;
     /** 同进程 WASM 通道单独管理，可以与跨进程服务同时存在。 */
     private m_wasmService: WasmConnectService | null = null;
+    /** 单连接直达缓存，避免高频同步调用重复查询两个服务表。 */
+    private m_cachedClientId = 0;
+    private m_cachedService: ConnectService | null = null;
 
     /** 按当前实例实际持有的连接选取服务，避免共享原生绑定时操作其他 Runtime 的通道。 */
     private resolveService(clientId: number): ConnectService | null {
-        if (this.m_wasmService !== null && this.m_wasmService.hasClient(clientId)) {
-            return this.m_wasmService;
+        if (clientId !== 0 && clientId === this.m_cachedClientId) {
+            return this.m_cachedService;
         }
-        // Native Binding 在同一线程共享，所有按 ID 操作都从这里检查归属。
-        return this.m_remoteService?.hasClient(clientId) ? this.m_remoteService : null;
+        let service: ConnectService | null = null;
+        if (this.m_wasmService !== null && this.m_wasmService.hasClient(clientId)) {
+            service = this.m_wasmService;
+        } else if (this.m_remoteService?.hasClient(clientId)) {
+            // Native Binding 在同一线程共享，所有按 ID 操作都从这里检查归属。
+            service = this.m_remoteService;
+        }
+        if (service !== null) {
+            this.m_cachedClientId = clientId;
+            this.m_cachedService = service;
+        }
+        return service;
     }
 
     /** 先启用本地 WASM 服务，再选择跨进程传输。异步初始化返回后需确认实例仍然有效。 */
@@ -50,6 +63,8 @@ export class ConnectManager extends Manager {
     destroy(): void {
         const wasm = this.m_wasmService;
         const service = this.m_remoteService;
+        this.m_cachedClientId = 0;
+        this.m_cachedService = null;
         this.m_wasmService = null;
         this.m_remoteService = null;
         for (const [clientId, handlers] of this.m_closeHandlers) {
@@ -86,6 +101,27 @@ export class ConnectManager extends Manager {
     /** 使用已登记的槽位发送请求，避免每次调用跨原生边界传递两个数组。 */
     sendSyncFast(clientId: number, reqLen: number, taskId: number, frameVersion: number, slotId: number): number | undefined {
         return this.resolveService(clientId)?.sendSyncFast?.(clientId, reqLen, taskId, frameVersion, slotId);
+    }
+
+    /** 散聚直写 + 仅载荷回写版极速同步发送 */
+    sendRequestSyncFast(
+        clientId: number,
+        slotId: number,
+        taskId: number,
+        flag: number,
+        causalityLo: number,
+        causalityHi: number,
+        payload: Uint8Array,
+        destPayload?: Uint8Array | null,
+    ): number | undefined {
+        return this.resolveService(clientId)?.sendRequestSyncFast?.(
+            clientId, slotId, taskId, flag, causalityLo, causalityHi, payload, destPayload,
+        );
+    }
+
+    /** 获取 4 整数参数极速同步函数 */
+    getInlineSyncFastFn(clientId: number): ((clientId: number, slotId: number, flag: number, payloadLen: number) => number) | undefined {
+        return this.resolveService(clientId)?.getInlineSyncFastFn?.();
     }
 
     /** 当预分配缓冲区不足时，取出上一次同步调用暂存的完整回复。 */
@@ -131,6 +167,10 @@ export class ConnectManager extends Manager {
 
     /** 用监听集合的身份区分同号连接，主动关闭和底层断连同时发生也只通知一次。 */
     private notifyClosed(clientId: number, handlers: Set<() => void>): void {
+        if (this.m_cachedClientId === clientId) {
+            this.m_cachedClientId = 0;
+            this.m_cachedService = null;
+        }
         if (this.m_closeHandlers.get(clientId) !== handlers) {
             return;
         }
@@ -160,6 +200,10 @@ export class ConnectManager extends Manager {
 
     /** 主动关闭后补发尚未收到的关闭通知，底层已经通知过时由 notifyClosed 去重。 */
     closeChannel(clientId: number): void {
+        if (this.m_cachedClientId === clientId) {
+            this.m_cachedClientId = 0;
+            this.m_cachedService = null;
+        }
         const handlers = this.m_closeHandlers.get(clientId);
         try {
             this.resolveService(clientId)?.closeChannel(clientId);

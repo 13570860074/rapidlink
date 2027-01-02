@@ -47,7 +47,20 @@ export interface INativeConnectionBinding {
     registerSyncBuffers?(reqBuf: Uint8Array | null, replyBuf: Uint8Array | null, slotId?: number): number;
     /** 复用已注册的缓冲区，任务 ID 和协议版本必须与请求头一致。 */
     sendSyncFast?(clientId: number, reqLen: number, taskId: number, frameVersion: number, slotId: number): number;
-    /** 取出最近一次 sendSyncInto/sendSyncFast 溢出时暂存的完整回复帧 */
+    /** 散聚直写 + 仅载荷回写版极速同步发送，返回回复载荷字节数（< 0 表示失败） */
+    sendRequestSyncFast?(
+        clientId: number,
+        slotId: number,
+        taskId: number,
+        flag: number,
+        causalityLo: number,
+        causalityHi: number,
+        payload: Uint8Array,
+        destPayload?: Uint8Array | null,
+    ): number;
+    /** 4 整数参数极速同步发送（小载荷直接写入预注册请求区 +16 偏移） */
+    sendInlineSyncFast?(clientId: number, slotId: number, flag: number, payloadLen: number): number;
+    /** 取出最近一次 sendSyncInto/sendSyncFast/sendRequestSyncFast 溢出时暂存的完整同步回复帧或载荷 */
     takeSyncOverflow?(): Uint8Array | null;
     /** 设置指定连接的关闭回调，传入 null 解除监听。 */
     onClose(clientId: number, callback: (() => void) | null): number;

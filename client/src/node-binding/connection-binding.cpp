@@ -211,6 +211,8 @@ void ConnectionBinding::define(napi_env env, napi_value exports)
         {"sendSyncInto", nullptr, jsSendSyncInto, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"registerSyncBuffers", nullptr, jsRegisterSyncBuffers, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"sendSyncFast", nullptr, jsSendSyncFast, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"sendRequestSyncFast", nullptr, jsSendRequestSyncFast, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"sendInlineSyncFast", nullptr, jsSendInlineSyncFast, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"takeSyncOverflow", nullptr, jsTakeSyncOverflow, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"onClose", nullptr, jsOnClose, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"onMsg", nullptr, jsOnMsg, nullptr, nullptr, nullptr, napi_default, nullptr},

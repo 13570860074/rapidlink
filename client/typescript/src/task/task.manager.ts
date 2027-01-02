@@ -49,10 +49,16 @@ interface SyncState {
     dispatch: bigint;
     /** 本线程最近分配的独立调用链标识，与每个连接的任务 ID 分开计数。 */
     lastId: bigint;
+    /** 32 位高低字表示，保持纯数据属性隐藏类以防 V8 字典退化。 */
+    lastLo: number;
+    lastHi: number;
+    waitingLo: number;
+    waitingHi: number;
+    waitingDirty: boolean;
 }
 
 /** 随机选择计数起点，降低不同线程或进程独立发起调用时发生重号的概率。 */
-function initialCausalityId(): bigint {
+function initialCausalityWords(): [number, number] {
     const words = new Uint32Array(2);
     if (globalThis.crypto?.getRandomValues) {
         globalThis.crypto.getRandomValues(words);
@@ -61,24 +67,76 @@ function initialCausalityId(): bigint {
         words[0] = Math.random() * 0x100000000;
         words[1] = Math.random() * 0x100000000;
     }
-    return (BigInt(words[0]) << 32n) | BigInt(words[1]);
+    if (words[0] === 0 && words[1] === 0) {
+        words[0] = 1;
+    }
+    return [words[0] >>> 0, words[1] >>> 0];
 }
 
 const scope = globalThis as Record<symbol, SyncState>;
-const syncState = scope[syncStateKey] ??= {
-    depth: 0, dispatchDepth: 0, waiting: 0n, dispatch: 0n, lastId: initialCausalityId(),
-};
+const syncState: SyncState = scope[syncStateKey] ?? (() => {
+    const [lo, hi] = initialCausalityWords();
+    const state: SyncState = {
+        depth: 0,
+        dispatchDepth: 0,
+        waiting: 0n,
+        dispatch: 0n,
+        lastId: (BigInt(hi) << 32n) | BigInt(lo),
+        lastLo: lo,
+        lastHi: hi,
+        waitingLo: 0,
+        waitingHi: 0,
+        waitingDirty: false,
+    };
+    scope[syncStateKey] = state;
+    return state;
+})();
+
+if (syncState.lastLo === undefined) {
+    // 兼容同线程内已由旧版副本创建的 syncState 对象，保持纯数据属性，绝不使用 defineProperty getter/setter。
+    const initLast = syncState.lastId ?? 1n;
+    const initWait = syncState.waiting ?? 0n;
+    syncState.lastLo = Number(initLast & 0xffffffffn) >>> 0;
+    syncState.lastHi = Number((initLast >> 32n) & 0xffffffffn) >>> 0;
+    syncState.waitingLo = Number(initWait & 0xffffffffn) >>> 0;
+    syncState.waitingHi = Number((initWait >> 32n) & 0xffffffffn) >>> 0;
+    syncState.waitingDirty = false;
+}
+
+function currentWaitingCausalityId(): bigint {
+    if (syncState.waitingDirty) {
+        syncState.waiting = (BigInt(syncState.waitingHi >>> 0) << 32n) | BigInt(syncState.waitingLo >>> 0);
+        syncState.waitingDirty = false;
+    }
+    return syncState.waiting;
+}
+
+function nextCausalityWords(): void {
+    let lo = (syncState.lastLo + 1) >>> 0;
+    let hi = syncState.lastHi;
+    if (lo === 0) {
+        hi = (hi + 1) >>> 0;
+        if (hi === 0) lo = 1;
+    }
+    syncState.lastLo = lo;
+    syncState.lastHi = hi;
+}
 
 /** 按无符号 64 位递增，回绕时跳过表示无调用上下文的 0。 */
 function nextCausalityId(): bigint {
-    syncState.lastId = BigInt.asUintN(64, syncState.lastId + 1n) || 1n;
-    return syncState.lastId;
+    nextCausalityWords();
+    const id = (BigInt(syncState.lastHi >>> 0) << 32n) | BigInt(syncState.lastLo >>> 0);
+    syncState.lastId = id;
+    return id;
 }
 
 // 等待泵内只有入站业务处理器可以重新建立直接反调上下文。
 function enterWait(causalityId: bigint): bigint {
-    const parent = syncState.waiting;
+    const parent = currentWaitingCausalityId();
     syncState.waiting = causalityId;
+    syncState.waitingLo = Number(causalityId & 0xffffffffn) >>> 0;
+    syncState.waitingHi = Number((causalityId >> 32n) & 0xffffffffn) >>> 0;
+    syncState.waitingDirty = false;
     syncState.dispatch = 0n;
     syncState.depth++;
     return parent;
@@ -89,6 +147,9 @@ function leaveWait(parent: bigint, caller: bigint): void {
     syncState.depth--;
     syncState.dispatch = caller;
     syncState.waiting = parent;
+    syncState.waitingLo = Number(parent & 0xffffffffn) >>> 0;
+    syncState.waitingHi = Number((parent >> 32n) & 0xffffffffn) >>> 0;
+    syncState.waitingDirty = false;
 }
 
 /** 已登记等待但尚未交给通道的请求。排队期间独占编码后的字节。 */
@@ -131,11 +192,25 @@ export class TaskManager extends Manager {
 
     /** 每个连接的等待表独立，同一 ID 在不同宿主连接上可以分别匹配。 */
     private readonly m_clients = new Map<number, TaskReplies>();
+    private m_cachedClientId = 0;
+    private m_cachedReplies?: TaskReplies;
     private readonly m_event = new EngineEvent();
     /** Set 按插入顺序遍历，支持取消和同流同步调用提前取走指定项。 */
     private readonly m_work = new Set<Work>();
     /** 当前排队的唤醒函数，同时用于识别销毁前留下的旧回调。 */
     private m_scheduled?: () => void;
+
+    private repliesOf(clientId: number): TaskReplies | undefined {
+        if (clientId !== 0 && clientId === this.m_cachedClientId) {
+            return this.m_cachedReplies;
+        }
+        const replies = this.m_clients.get(clientId);
+        if (replies) {
+            this.m_cachedClientId = clientId;
+            this.m_cachedReplies = replies;
+        }
+        return replies;
+    }
 
     /** 同步栈、用户回调及已排队的前序工作都会影响当前异步请求的发送时机。 */
     private shouldDefer(): boolean {
@@ -227,16 +302,25 @@ export class TaskManager extends Manager {
     // 预注册的数组地址在整个连接期间保持不变，超过容量的帧走独立缓冲区。
     private static readonly kSyncReplyBytes = 64 * 1024;
     private readonly m_sendBuffer = new Uint8Array(4096);
+    private readonly m_sendWords = new Uint32Array(this.m_sendBuffer.buffer, 0, 4);
     private readonly m_syncReplyBuffer = new Uint8Array(TaskManager.kSyncReplyBytes);
+    private readonly m_syncReplyArrayBuffer = this.m_syncReplyBuffer.buffer;
     /** 外层同步调用借用共享缓冲区期间，嵌套调用必须使用独立存储。 */
     private m_syncInUse: boolean = false;
     /** 原生层为当前实例登记的缓冲槽，0 表示尚未登记。 */
     private m_syncSlotId: number = 0;
+    /** 小载荷 4 参数极速同步直调函数缓存（仅用于已登记的原生连接） */
+    private m_fastInlineClientId = 0;
+    private m_fastInlineFn?: (clientId: number, slotId: number, flag: number, payloadLen: number) => number;
 
     /** 停止收发，结算等待中的回调，再移除业务监听器。旧队列不能跨越下一次初始化。 */
     destroy(): void {
         // 预注册缓冲区由持有原生绑定的连接服务统一注销。
         this.m_syncSlotId = 0;
+        this.m_cachedClientId = 0;
+        this.m_cachedReplies = undefined;
+        this.m_fastInlineClientId = 0;
+        this.m_fastInlineFn = undefined;
         for (const clientId of this.m_clients.keys()) {
             this.closeClient(clientId);
         }
@@ -252,6 +336,14 @@ export class TaskManager extends Manager {
 
     /** 先撤销连接，再按顺序交付已经匹配的结果、失败通知和关闭事件。未公开的连接不触发 onClose。 */
     private closeClient(clientId: number, exposed = false): void {
+        if (clientId === this.m_cachedClientId) {
+            this.m_cachedClientId = 0;
+            this.m_cachedReplies = undefined;
+        }
+        if (clientId === this.m_fastInlineClientId) {
+            this.m_fastInlineClientId = 0;
+            this.m_fastInlineFn = undefined;
+        }
         const replies = this.m_clients.get(clientId);
         if (!replies) return;
         this.m_clients.delete(clientId);
@@ -280,6 +372,14 @@ export class TaskManager extends Manager {
 
     /** 先准备收发状态，允许 onBeforeExpose 发起初始化请求。 */
     prepareClient(clientId: number, envelopeVersion?: number, syncFlag = false, binding?: AdapterBinding): void {
+        if (clientId === this.m_cachedClientId) {
+            this.m_cachedClientId = 0;
+            this.m_cachedReplies = undefined;
+        }
+        if (clientId === this.m_fastInlineClientId) {
+            this.m_fastInlineClientId = 0;
+            this.m_fastInlineFn = undefined;
+        }
         this.m_clients.set(clientId, new TaskReplies(envelopeVersion ?? envelopeProtoVersion(), syncFlag, binding));
     }
 
@@ -496,6 +596,86 @@ export class TaskManager extends Manager {
      * 下一次同线程同步调用可能覆盖此视图，跨调用保留时需要先复制。
      */
     sendRequestSync(clientId: number, flag: number, payload: Uint8Array): Uint8Array | null {
+        if (!this.m_syncInUse && payload?.constructor === Uint8Array && payload.byteLength <= 4080) {
+            const replies = clientId === this.m_cachedClientId ? this.m_cachedReplies : this.repliesOf(clientId);
+            if (replies !== undefined && replies.version === 1 && syncState.depth < TaskManager.kMaxSyncDepth) {
+                const connectManager = this.m_application.connectManager();
+                let fn = clientId === this.m_fastInlineClientId ? this.m_fastInlineFn : undefined;
+                if (fn === undefined) {
+                    fn = connectManager.getInlineSyncFastFn(clientId);
+                    if (fn !== undefined) {
+                        this.m_fastInlineClientId = clientId;
+                        this.m_fastInlineFn = fn;
+                    }
+                }
+                if (fn !== undefined) {
+                    if (this.m_syncSlotId === 0) {
+                        this.m_syncSlotId = connectManager.registerSyncBuffers(this.m_sendBuffer, this.m_syncReplyBuffer);
+                    }
+                    if (this.m_syncSlotId > 0) {
+                        const id = this.nextId();
+                        if (!replies.acquireSyncFast(id)) {
+                            return null;
+                        }
+                        const caller = syncState.dispatch;
+                        let cLo: number;
+                        let cHi: number;
+                        if (caller !== 0n) {
+                            cLo = Number(caller & 0xffffffffn) >>> 0;
+                            cHi = Number((caller >> 32n) & 0xffffffffn) >>> 0;
+                        } else {
+                            nextCausalityWords();
+                            cLo = syncState.lastLo;
+                            cHi = syncState.lastHi;
+                        }
+                        const words = this.m_sendWords;
+                        words[0] = id >>> 0;
+                        words[1] = id >= 0x100000000 ? (id / 0x100000000) >>> 0 : 0;
+                        words[2] = cLo;
+                        words[3] = cHi;
+                        const payloadLen = payload.byteLength;
+                        if (payloadLen > 0) {
+                            this.m_sendBuffer.set(payload, 16);
+                        }
+                        const prevWaitLo = syncState.waitingLo;
+                        const prevWaitHi = syncState.waitingHi;
+                        const prevWaitDirty = syncState.waitingDirty;
+                        syncState.waitingLo = cLo;
+                        syncState.waitingHi = cHi;
+                        syncState.waitingDirty = true;
+                        syncState.dispatch = 0n;
+                        syncState.depth++;
+                        this.m_syncInUse = true;
+                        try {
+                            const fastLen = fn(clientId, this.m_syncSlotId, flag >>> 0, payloadLen);
+                            if (fastLen < 0) {
+                                return null;
+                            }
+                            const ctrl = this.m_sendBuffer[0] | (this.m_sendBuffer[1] << 8);
+                            const where = this.m_sendBuffer[2];
+                            const view = where === 1
+                                ? new Uint8Array(this.m_syncReplyArrayBuffer, 0, fastLen)
+                                : (connectManager.takeSyncOverflow(clientId) ?? TaskManager.kEmptyPayload);
+                            if ((ctrl & EnvelopeCtrl.Error) !== 0) {
+                                const message = view.byteLength > 0
+                                    ? TaskManager.kTextDecoder.decode(view)
+                                    : `Remote request failed (flag=${flag})`;
+                                throw new Error(message);
+                            }
+                            return view;
+                        } finally {
+                            syncState.depth--;
+                            syncState.dispatch = caller;
+                            syncState.waitingLo = prevWaitLo;
+                            syncState.waitingHi = prevWaitHi;
+                            syncState.waitingDirty = prevWaitDirty;
+                            replies.releaseSyncFast(id);
+                            this.m_syncInUse = false;
+                        }
+                    }
+                }
+            }
+        }
         return this.requestSync(clientId, flag, payload);
     }
 
@@ -512,56 +692,111 @@ export class TaskManager extends Manager {
     private requestSync(clientId: number, flag: number, payload: Uint8Array): Uint8Array | null;
     private requestSync(clientId: number, flag: number, payload: Uint8Array, destination: Uint8Array | null): IRuntimeEnvelope | null;
     private requestSync(clientId: number, flag: number, payload: Uint8Array, destination?: Uint8Array | null): Uint8Array | IRuntimeEnvelope | null {
-        const replies = this.m_clients.get(clientId);
+        const replies = this.repliesOf(clientId);
         if (!replies || syncState.depth >= TaskManager.kMaxSyncDepth) {
             return null;
         }
-        const payloadLen = payload.byteLength;
+        const payloadLen = payload?.byteLength;
+        if (typeof payloadLen !== "number") {
+            return null;
+        }
         const version = replies.version;
-        const headerSize = envelopeHeaderSize(version);
+        const headerSize = version === 1 ? 48 : envelopeHeaderSize(version);
         const totalLen = headerSize + payloadLen;
         if (headerSize === 0 || totalLen > MAX_WIRE_FRAME_BYTES) {
             return null;
         }
         const id = this.nextId();
-        if (!replies.acquireSync(id)) {
+        if (!replies.acquireSyncFast(id)) {
             return null;
         }
 
         // 反调可能在外层收包前再次请求。只有最外层可以使用预注册的收发槽。
         const acquiredShared = !this.m_syncInUse;
-        const useFastBuffer = acquiredShared && totalLen <= this.m_sendBuffer.byteLength;
-        let reqBuf: Uint8Array;
-        let replyBuf: Uint8Array;
+        const caller = syncState.dispatch;
+        let cLo: number;
+        let cHi: number;
+        if (caller !== 0n) {
+            cLo = Number(caller & 0xffffffffn) >>> 0;
+            cHi = Number((caller >> 32n) & 0xffffffffn) >>> 0;
+        } else {
+            nextCausalityWords();
+            cLo = syncState.lastLo;
+            cHi = syncState.lastHi;
+        }
+        const prevWaitLo = syncState.waitingLo;
+        const prevWaitHi = syncState.waitingHi;
+        const prevWaitDirty = syncState.waitingDirty;
+        syncState.waitingLo = cLo;
+        syncState.waitingHi = cHi;
+        syncState.waitingDirty = true;
+        syncState.dispatch = 0n;
+        syncState.depth++;
         if (acquiredShared) {
             this.m_syncInUse = true;
-            reqBuf = useFastBuffer ? this.m_sendBuffer : new Uint8Array(totalLen);
-            replyBuf = this.m_syncReplyBuffer;
-        } else {
-            reqBuf = new Uint8Array(totalLen);
-            replyBuf = new Uint8Array(TaskManager.kSyncReplyBytes);
         }
 
-        const caller = syncState.dispatch;
-        const parent = enterWait(caller || nextCausalityId());
         try {
-            if (!writeEnvelopeHeader(reqBuf, EnvelopeType.Request, replies.syncCtrl, id, 0, flag, payloadLen, version, syncState.waiting)) {
+            const connectManager = this.m_application.connectManager();
+            if (acquiredShared) {
+                if (this.m_syncSlotId === 0) {
+                    this.m_syncSlotId = connectManager.registerSyncBuffers(this.m_sendBuffer, this.m_syncReplyBuffer);
+                }
+                if (this.m_syncSlotId > 0) {
+                    const fastLen = connectManager.sendRequestSyncFast(
+                        clientId, this.m_syncSlotId, id, flag >>> 0, cLo, cHi, payload, destination,
+                    );
+                    if (fastLen !== undefined) {
+                        if (fastLen < 0) {
+                            return null;
+                        }
+                        const ctrl = this.m_sendBuffer[0] | (this.m_sendBuffer[1] << 8);
+                        const where = this.m_sendBuffer[2];
+                        if (destination === undefined) {
+                            const view = where === 1
+                                ? new Uint8Array(this.m_syncReplyArrayBuffer, 0, fastLen)
+                                : (connectManager.takeSyncOverflow(clientId) ?? TaskManager.kEmptyPayload);
+                            if ((ctrl & EnvelopeCtrl.Error) !== 0) {
+                                const message = view.byteLength > 0
+                                    ? TaskManager.kTextDecoder.decode(view)
+                                    : `Remote request failed (flag=${flag})`;
+                                throw new Error(message);
+                            }
+                            return view;
+                        }
+                        const replyFlag = (this.m_sendBuffer[4] |
+                            (this.m_sendBuffer[5] << 8) |
+                            (this.m_sendBuffer[6] << 16) |
+                            (this.m_sendBuffer[7] << 24)) >>> 0;
+                        let outPayload: Uint8Array;
+                        if (where === 0) {
+                            outPayload = fastLen === destination!.byteLength
+                                ? destination!
+                                : destination!.subarray(0, fastLen);
+                        } else if (where === 1) {
+                            outPayload = this.m_syncReplyBuffer.slice(0, fastLen);
+                        } else {
+                            outPayload = connectManager.takeSyncOverflow(clientId) ?? new Uint8Array(0);
+                        }
+                        return { type: EnvelopeType.Response, ctrl: ctrl & 0x0017, id, seq: 0, flag: replyFlag, payload: outPayload };
+                    }
+                }
+            }
+
+            const useFastBuffer = acquiredShared && totalLen <= this.m_sendBuffer.byteLength;
+            const reqBuf = useFastBuffer ? this.m_sendBuffer : new Uint8Array(totalLen);
+            const replyBuf = acquiredShared ? this.m_syncReplyBuffer : new Uint8Array(TaskManager.kSyncReplyBytes);
+            if (!writeEnvelopeHeader(reqBuf, EnvelopeType.Request, replies.syncCtrl, id, 0, flag, payloadLen, version, currentWaitingCausalityId())) {
                 return null;
             }
             if (payloadLen > 0) {
                 reqBuf.set(payload, headerSize);
             }
-            const connectManager = this.m_application.connectManager();
             // 只有 undefined 表示当前入口不可用且尚未发送。0 表示失败，负值表示已收到溢出回复。
             // 后两种情况都不能换入口重发，业务操作可能已经执行。
             let written: number | undefined;
-            if (useFastBuffer) {
-                if (this.m_syncSlotId === 0) {
-                    this.m_syncSlotId = connectManager.registerSyncBuffers(this.m_sendBuffer, this.m_syncReplyBuffer);
-                }
-                if (this.m_syncSlotId > 0) {
-                    written = connectManager.sendSyncFast(clientId, totalLen, id, version, this.m_syncSlotId);
-                }
+            if (useFastBuffer && this.m_syncSlotId > 0) {
+                written = connectManager.sendSyncFast(clientId, totalLen, id, version, this.m_syncSlotId);
             }
             if (written === undefined) {
                 written = connectManager.sendSyncInto(clientId, reqBuf, totalLen, replyBuf);
@@ -583,8 +818,12 @@ export class TaskManager extends Manager {
             }
             return null;
         } finally {
-            leaveWait(parent, caller);
-            replies.releaseSync(id);
+            syncState.depth--;
+            syncState.dispatch = caller;
+            syncState.waitingLo = prevWaitLo;
+            syncState.waitingHi = prevWaitHi;
+            syncState.waitingDirty = prevWaitDirty;
+            replies.releaseSyncFast(id);
             if (acquiredShared) {
                 this.m_syncInUse = false;
             }
@@ -594,7 +833,7 @@ export class TaskManager extends Manager {
     /** 同步等待时，异步请求延期，其他调用链的同步请求在进入业务前回错。 */
     private routeInbound(eventType: ETaskEventType, clientId: number, replies: TaskReplies, envelope: Required<IWireEnvelope>): void {
         const sync = (envelope.ctrl & EnvelopeCtrl.Sync) !== 0;
-        if (sync && this.isWaitingSync() && envelope.causalityId !== syncState.waiting) {
+        if (sync && this.isWaitingSync() && envelope.causalityId !== currentWaitingCausalityId()) {
             // 不占用入站回复表，也不触发该任务的监听器。
             const busy = encodeEnvelope({
                 version: envelope.version, type: EnvelopeType.Response, ctrl: EnvelopeCtrl.Error,

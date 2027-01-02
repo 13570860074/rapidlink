@@ -76,8 +76,7 @@ namespace client_node
     {
         dataOut = nullptr;
         lenOut = 0U;
-        bool isTypedArray = false;
-        if (value == nullptr || napi_is_typedarray(env, value, &isTypedArray) != napi_ok || isTypedArray == false)
+        if (value == nullptr)
         {
             return false;
         }
@@ -100,6 +99,41 @@ namespace client_node
     {
         uint8_t *mutableData = nullptr;
         if (!getMutableBytes(env, value, mutableData, lenOut))
+        {
+            dataOut = nullptr;
+            return false;
+        }
+        dataOut = mutableData;
+        return true;
+    }
+
+    inline bool getUint8ArrayMutableBytes(napi_env env, napi_value value, uint8_t *&dataOut, uint32_t &lenOut)
+    {
+        dataOut = nullptr;
+        lenOut = 0U;
+        if (value == nullptr)
+        {
+            return false;
+        }
+        napi_typedarray_type type = napi_uint8_array;
+        napi_value arrayBuffer = nullptr;
+        size_t length = 0U;
+        size_t offset = 0U;
+        void *data = nullptr;
+        if (napi_get_typedarray_info(env, value, &type, &length, &data, &arrayBuffer, &offset) != napi_ok ||
+            (type != napi_uint8_array && type != napi_uint8_clamped_array) || length > 0xffffffffU)
+        {
+            return false;
+        }
+        dataOut = length > 0U ? static_cast<uint8_t *>(data) : nullptr;
+        lenOut = static_cast<uint32_t>(length);
+        return true;
+    }
+
+    inline bool getUint8ArrayBytes(napi_env env, napi_value value, const uint8_t *&dataOut, uint32_t &lenOut)
+    {
+        uint8_t *mutableData = nullptr;
+        if (!getUint8ArrayMutableBytes(env, value, mutableData, lenOut))
         {
             dataOut = nullptr;
             return false;

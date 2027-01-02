@@ -68,7 +68,7 @@ class ConnectionBinding
     {
         napi_ref reqRef = nullptr;
         napi_ref replyRef = nullptr;
-        const uint8_t *reqData = nullptr;
+        uint8_t *reqData = nullptr;
         uint32_t reqCap = 0U;
         uint8_t *replyData = nullptr;
         uint32_t replyCap = 0U;
@@ -85,6 +85,8 @@ class ConnectionBinding
     static napi_value jsSendSyncInto(napi_env env, napi_callback_info info);
     static napi_value jsRegisterSyncBuffers(napi_env env, napi_callback_info info);
     static napi_value jsSendSyncFast(napi_env env, napi_callback_info info);
+    static napi_value jsSendRequestSyncFast(napi_env env, napi_callback_info info);
+    static napi_value jsSendInlineSyncFast(napi_env env, napi_callback_info info);
     static napi_value jsTakeSyncOverflow(napi_env env, napi_callback_info info);
     static napi_value jsOnClose(napi_env env, napi_callback_info info);
     static napi_value jsOnMsg(napi_env env, napi_callback_info info);
@@ -117,6 +119,9 @@ class ConnectionBinding
     static void onHostMessageEvent(void *userData, uint32_t clientId, const uint8_t *data, uint32_t len);
     static void onPendingMessageDispatch(void *userData);
     void deliverMessage(napi_ref listener, const uint8_t *data, uint32_t len);
+
+    /** 递增 JS 回调重入代次，供散聚同步快路径在同步返回后检测缓冲或异常状态 */
+    void bumpJsCallbackEpoch() noexcept { ++this->m_jsCallbackEpoch; }
 
     /** 查询当前任务层是否处于同步等待栈中 */
     bool isWaitingSync() const;
@@ -151,6 +156,8 @@ class ConnectionBinding
     std::vector<uint8_t> m_syncOverflow;
     /** 按实例注册的复用同步收发缓冲区槽位表（slotId = index + 1） */
     std::vector<SyncBufferSlot> m_syncSlots;
+    /** 每次进入 JS 回调时递增，用于免除无重入热路径上的 napi_is_exception_pending 调用 */
+    uint32_t m_jsCallbackEpoch = 0U;
 };
 
 /** 初始化底层 Application 并在 exports 上注册 connection 命名空间 */

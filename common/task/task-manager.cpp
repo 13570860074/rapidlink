@@ -52,7 +52,9 @@ namespace rapidlink
         }
         this->m_asyncWork.clear();
         this->m_asyncReplies.cancel();
+        this->m_inlineInboundCount = 0U;
         this->m_pendingInboundReplies.clear();
+        this->m_cachedClient.clientId = 0U;
     }
 
     bool FTaskManager::clientInfo(uint32_t clientId, FClientRecord &outRecord) const
@@ -82,24 +84,137 @@ namespace rapidlink
         return result;
     }
 
+    void FTaskManager::addPendingInbound(const FReplyKey &key, uint64_t causalityId)
+    {
+        for (size_t i = this->m_inlineInboundCount; i > 0U; --i)
+        {
+            const FReplyKey &existing = this->m_inlineInbound[i - 1U].key;
+            if (existing.clientId == key.clientId && existing.id == key.id && existing.seq == key.seq)
+            {
+                return;
+            }
+        }
+        if (!this->m_pendingInboundReplies.empty() && this->m_pendingInboundReplies.count(key) != 0U)
+        {
+            return;
+        }
+        if (this->m_inlineInboundCount < kInlineInboundSlots)
+        {
+            this->m_inlineInbound[this->m_inlineInboundCount++] = FInlineInboundEntry{key, causalityId};
+            return;
+        }
+        this->m_pendingInboundReplies.emplace(key, causalityId);
+    }
+
+    bool FTaskManager::hasPendingInboundKey(const FReplyKey &key) const
+    {
+        for (size_t i = this->m_inlineInboundCount; i > 0U; --i)
+        {
+            const FReplyKey &existing = this->m_inlineInbound[i - 1U].key;
+            if (existing.clientId == key.clientId && existing.id == key.id && existing.seq == key.seq)
+            {
+                return true;
+            }
+        }
+        return !this->m_pendingInboundReplies.empty() && this->m_pendingInboundReplies.count(key) != 0U;
+    }
+
+    bool FTaskManager::peekPendingInbound(const FReplyKey &key, uint64_t &outCausalityId) const
+    {
+        for (size_t i = this->m_inlineInboundCount; i > 0U; --i)
+        {
+            const FInlineInboundEntry &entry = this->m_inlineInbound[i - 1U];
+            if (entry.key.clientId == key.clientId && entry.key.id == key.id && entry.key.seq == key.seq)
+            {
+                outCausalityId = entry.causalityId;
+                return true;
+            }
+        }
+        if (!this->m_pendingInboundReplies.empty())
+        {
+            const auto it = this->m_pendingInboundReplies.find(key);
+            if (it != this->m_pendingInboundReplies.end())
+            {
+                outCausalityId = it->second;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool FTaskManager::consumePendingInbound(const FReplyKey &key, uint64_t &outCausalityId)
+    {
+        for (size_t i = this->m_inlineInboundCount; i > 0U; --i)
+        {
+            const size_t idx = i - 1U;
+            const FInlineInboundEntry &entry = this->m_inlineInbound[idx];
+            if (entry.key.clientId == key.clientId && entry.key.id == key.id && entry.key.seq == key.seq)
+            {
+                outCausalityId = entry.causalityId;
+                if (idx + 1U < this->m_inlineInboundCount)
+                {
+                    this->m_inlineInbound[idx] = this->m_inlineInbound[this->m_inlineInboundCount - 1U];
+                }
+                --this->m_inlineInboundCount;
+                return true;
+            }
+        }
+        if (!this->m_pendingInboundReplies.empty())
+        {
+            const auto it = this->m_pendingInboundReplies.find(key);
+            if (it != this->m_pendingInboundReplies.end())
+            {
+                outCausalityId = it->second;
+                this->m_pendingInboundReplies.erase(it);
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** 单帧按完整键移除，整流取消和断连利用键的排序一次清除连续区间。 */
     bool FTaskManager::takePendingInbound(uint32_t clientId, uint64_t id, uint64_t seq, bool allSeq)
     {
         const FReplyKey key{clientId, id, seq};
-        auto &pending = this->m_pendingInboundReplies;
         if (!allSeq)
         {
-            return pending.erase(key) != 0U;
+            uint64_t ignored = 0ULL;
+            return this->consumePendingInbound(key, ignored);
         }
-        auto first = pending.lower_bound(key);
-        auto last = first;
-        while (last != pending.end() && last->first.clientId == clientId && (!id || last->first.id == id))
+        bool inlineTaken = false;
+        size_t writeIdx = 0U;
+        for (size_t i = 0U; i < this->m_inlineInboundCount; ++i)
         {
-            ++last;
+            const FReplyKey &existing = this->m_inlineInbound[i].key;
+            if (existing.clientId == clientId && (!id || existing.id == id))
+            {
+                inlineTaken = true;
+            }
+            else
+            {
+                if (writeIdx != i)
+                {
+                    this->m_inlineInbound[writeIdx] = this->m_inlineInbound[i];
+                }
+                ++writeIdx;
+            }
         }
-        const bool taken = first != last;
-        pending.erase(first, last);
-        return taken;
+        this->m_inlineInboundCount = writeIdx;
+
+        bool mapTaken = false;
+        if (!this->m_pendingInboundReplies.empty())
+        {
+            auto &pending = this->m_pendingInboundReplies;
+            auto first = pending.lower_bound(key);
+            auto last = first;
+            while (last != pending.end() && last->first.clientId == clientId && (!id || last->first.id == id))
+            {
+                ++last;
+            }
+            mapTaken = first != last;
+            pending.erase(first, last);
+        }
+        return inlineTaken || mapTaken;
     }
 
     /** 回复可能由异步续体发出，始终从原请求的登记项恢复调用链。 */
@@ -115,14 +230,15 @@ namespace rapidlink
             return false;
         }
         /** 先校验帧大小，超限时仍允许改发较小的错误回复。 */
-        const auto pending = m_pendingInboundReplies.find({clientId, envelope.id, envelope.seq});
-        if (pending == m_pendingInboundReplies.end())
+        const FReplyKey key{clientId, envelope.id, envelope.seq};
+        uint64_t causalityId = 0ULL;
+        if (!this->peekPendingInbound(key, causalityId))
         {
             return false;
         }
         envelope_t frame = envelope;
         frame.version = version;
-        frame.causalityId = pending->second;
+        frame.causalityId = causalityId;
         frame.reserved = 0ULL;
         uint8_t header[ENVELOPE_HEADER_SIZE_VERSION1];
         const uint32_t headerSize = envelope_encode_header(&frame, header, static_cast<uint32_t>(sizeof(header)));
@@ -132,7 +248,7 @@ namespace rapidlink
         }
 
         // 编码成功后才消耗回复资格，在发送可能引起重入前移除，避免重复回复。
-        m_pendingInboundReplies.erase(pending);
+        (void)this->consumePendingInbound(key, causalityId);
         return task_platform::sendParts(clientId, header, headerSize, frame.payload, frame.payloadLen);
     }
 
@@ -380,6 +496,7 @@ namespace rapidlink
             hadActivity = true;
             const uint32_t clientId = item.clientId;
             this->m_clients[clientId] = std::move(item);
+            this->m_cachedClient.clientId = 0U;
             runtime_dispatch_open(clientId);
             if (this->m_stopping || this->m_syncCalls.done())
             {
@@ -405,6 +522,10 @@ namespace rapidlink
                     continue;
                 }
                 it->second.closing = true;
+                if (this->m_cachedClient.clientId == closedClientId)
+                {
+                    this->m_cachedClient.clientId = 0U;
+                }
                 if (this->m_hasDeferred)
                 {
                     this->discardQueuedFrames(closedClientId);
@@ -492,13 +613,12 @@ namespace rapidlink
     bool FTaskManager::tryDispatch(uint32_t clientId, const envelope_t *envelope, uint64_t generation, uint64_t order)
     {
         /** 握手完成后，业务与控制消息都使用该连接选定的版本。 */
-        const auto client = this->m_clients.find(clientId);
-        if (client == this->m_clients.end() || client->second.closing ||
-            envelope->version != client->second.envelopeProtoVersion)
+        uint32_t clientVersion = 0U;
+        bool syncFlag = false;
+        if (!this->lookupActiveClient(clientId, clientVersion, syncFlag) || envelope->version != clientVersion)
         {
             return true;
         }
-        const bool syncFlag = client->second.syncFlag;
         if (envelope->type == ENVELOPE_MESSAGE_REQUEST && task_platform::control(clientId, envelope))
         {
             return true;
@@ -623,8 +743,7 @@ namespace rapidlink
         const bool expectReply = (envelope->ctrl & ENVELOPE_CTRL_EXPECT_REPLY) != 0U && envelope->id != 0ULL;
         if (expectReply)
         {
-            this->m_pendingInboundReplies.emplace(FReplyKey{clientId, envelope->id, envelope->seq},
-                                                  envelope->causalityId);
+            this->addPendingInbound(FReplyKey{clientId, envelope->id, envelope->seq}, envelope->causalityId);
         }
         if (envelope->type == ENVELOPE_MESSAGE_REQUEST)
         {
@@ -640,7 +759,7 @@ namespace rapidlink
         }
         /** 等待中的反向调用不能靠延期回调回包，否则双方将互等。正常派发仍可延迟回复。 */
         if (expectReply && this->m_syncCalls.active() && !this->m_stopping &&
-            this->m_pendingInboundReplies.count({clientId, envelope->id, envelope->seq}))
+            this->hasPendingInboundKey({clientId, envelope->id, envelope->seq}))
         {
             static const char message[] =
                 "Deferred reply is not supported during synchronous reentrant wait; reply synchronously";
@@ -655,11 +774,37 @@ namespace rapidlink
         }
     }
 
+    bool FTaskManager::lookupActiveClient(uint32_t clientId, uint32_t &outVersion, bool &outSyncFlag) const
+    {
+        if (clientId == 0U)
+        {
+            return false;
+        }
+        if (this->m_cachedClient.clientId == clientId)
+        {
+            outVersion = this->m_cachedClient.envelopeProtoVersion;
+            outSyncFlag = this->m_cachedClient.syncFlag;
+            return true;
+        }
+        const auto it = this->m_clients.find(clientId);
+        if (it == this->m_clients.end() || it->second.closing)
+        {
+            return false;
+        }
+        this->m_cachedClient.clientId = clientId;
+        this->m_cachedClient.envelopeProtoVersion = it->second.envelopeProtoVersion;
+        this->m_cachedClient.syncFlag = it->second.syncFlag;
+        outVersion = this->m_cachedClient.envelopeProtoVersion;
+        outSyncFlag = this->m_cachedClient.syncFlag;
+        return true;
+    }
+
     /** 连接层在握手时已协商版本，断连中的记录仅供身份查询。 */
     uint32_t FTaskManager::envelopeVersion(uint32_t clientId) const
     {
-        const auto it = this->m_clients.find(clientId);
-        return it == this->m_clients.end() || it->second.closing ? 0U : it->second.envelopeProtoVersion;
+        uint32_t version = 0U;
+        bool syncFlag = false;
+        return this->lookupActiveClient(clientId, version, syncFlag) ? version : 0U;
     }
 
     /** 在栈上编码包头。包头和载荷分开交给传输层，避免在调度器中拼接整帧。 */

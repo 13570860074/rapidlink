@@ -26,6 +26,11 @@ English | [简体中文](./CHANGELOG.zh-CN.md)
 
 ## Unreleased
 
+### @rapidlink/host and @rapidlink/client (Hot-Path Optimization)
+
+- Host & Common C++: Added a 16-slot fixed array fast path in `FEvent` for small event IDs, deferred listener snapshot release in `ListenerRegistry` to avoid atomic `shared_ptr` refcount traffic during dispatch, an 8-slot inline inbound reply table and single-client lookup cache in `FTaskManager`, and single-pass header assignment in `envelope_decode`.
+- Client C++ & TypeScript: Added 4-integer-arg `sendInlineSyncFast` for small payloads (`<= 4,080 B`), scatter-gather zero-intermediate-copy `sendRequestSyncFast` (`sendPayloadSync`) with direct `destBuf`/`replyBuf` payload delivery, non-atomic main-thread `AliveFlag`/`AliveRef` liveness guards, single-client service/reply caches, fast `acquireSyncFast`/`releaseSyncFast`, and 32-bit word causality IDs preserving plain V8 object shape (with graceful fallback for older native prebuilds).
+
 ### RapidLink.Envelope 1.0.0 (NuGet)
 
 - Provides assemblies for .NET Standard 2.0, .NET Standard 2.1, and .NET 8. Only .NET Standard 2.0 depends on `System.Memory` for consumers such as .NET Framework 4.8.

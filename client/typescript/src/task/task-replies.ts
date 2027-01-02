@@ -64,6 +64,15 @@ export class TaskReplies {
         return true;
     }
 
+    /** 热路径无序号同步等待独占单槽（跳过 keyOf 与 Map 检查） */
+    acquireSyncFast(id: number): boolean {
+        if (this.m_syncId === 0 && this.m_async.size === 0 && this.m_sync === undefined) {
+            this.m_syncId = id;
+            return true;
+        }
+        return this.acquireSync(id, 0);
+    }
+
     /** 在同步调用的 finally 中释放匹配键，包括失败和取消路径。 */
     releaseSync(id: number, seq = 0): void {
         if (seq === 0 && this.m_syncId === id) {
@@ -74,6 +83,14 @@ export class TaskReplies {
         if (this.m_sync?.size === 0) {
             this.m_sync = undefined;
         }
+    }
+
+    releaseSyncFast(id: number): void {
+        if (this.m_syncId === id) {
+            this.m_syncId = 0;
+            return;
+        }
+        this.releaseSync(id, 0);
     }
 
     /** 没有独立 callback 的 ExpectReply 也要占用键，回复交给 onReply。 */

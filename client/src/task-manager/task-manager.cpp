@@ -3,6 +3,7 @@
 #include "connect-manager/connect-manager.h"
 #include "event-manager/event-manager.h"
 #include "nanotime.h"
+#include "protocol/wire-limits.h"
 #include "sync-limits.h"
 #include "task/spin-pause.h"
 #include "system-manager/system-manager.h"
@@ -33,8 +34,8 @@ namespace
     struct SyncWaitGateGuard
     {
         ConnectManager *connectManager = nullptr;
-        const std::shared_ptr<bool> alive;
-        SyncWaitGateGuard(bool active, const std::shared_ptr<bool> &lifetime) : alive(lifetime)
+        TaskManager::AliveRef alive;
+        SyncWaitGateGuard(bool active, TaskManager::AliveFlag *lifetime) : alive(lifetime)
         {
             if (active)
             {
@@ -62,11 +63,19 @@ namespace
 /** 先标记对象已销毁，再终止仍在栈上的等待。回调返回后各层通过共享存活标志判断能否继续访问管理器。 */
 TaskManager::~TaskManager()
 {
-    *this->m_alive = false;
     for (auto *wait = m_syncCalls.top(); wait; wait = wait->parent)
     {
         wait->ok = false;
         wait->done = true;
+    }
+    if (this->m_alive != nullptr)
+    {
+        this->m_alive->alive = false;
+        if (--this->m_alive->refs == 0U)
+        {
+            delete this->m_alive;
+        }
+        this->m_alive = nullptr;
     }
 }
 
@@ -107,8 +116,47 @@ void TaskManager::onHostCloseEvent(void *userData, uint32_t clientId)
 }
 
 /** 优先复制到调用方的预分配区，容量不足时将完整帧存入备用容器。 */
-void TaskManager::deliverSyncReply(FSyncWait *wait, const uint8_t *data, uint32_t len)
+void TaskManager::deliverSyncReply(FSyncWait *wait, const envelope_t &header, const uint8_t *data, uint32_t len)
 {
+    if (wait->payloadOnly)
+    {
+        const uint32_t pLen = header.payloadLen;
+        wait->replyCtrl = header.ctrl;
+        wait->replyFlag = header.flag;
+        wait->outLen = pLen;
+        const bool sameEpoch = (wait->jsEpochPtr == nullptr || *wait->jsEpochPtr == wait->jsEpochStart);
+        if (wait->hasDest && sameEpoch && pLen <= wait->destCap)
+        {
+            if (pLen > 0U && header.payload != nullptr)
+            {
+                std::memcpy(wait->destBuf, header.payload, pLen);
+            }
+            wait->where = 0U;
+        }
+        else if (wait->outBuf != nullptr && pLen <= wait->outCap)
+        {
+            if (pLen > 0U && header.payload != nullptr)
+            {
+                std::memcpy(wait->outBuf, header.payload, pLen);
+            }
+            wait->where = 1U;
+        }
+        else if (wait->rawReply != nullptr)
+        {
+            if (pLen > 0U && header.payload != nullptr)
+            {
+                wait->rawReply->assign(header.payload, header.payload + pLen);
+            }
+            else
+            {
+                wait->rawReply->clear();
+            }
+            wait->where = 2U;
+        }
+        wait->ok = true;
+        wait->done = true;
+        return;
+    }
     if (wait->outBuf != nullptr && len <= wait->outCap)
     {
         if (len > 0U)
@@ -152,7 +200,7 @@ bool TaskManager::consumeSyncReply(uint32_t clientId, const envelope_t &header, 
     {
         return false;
     }
-    deliverSyncReply(wait, data, len);
+    deliverSyncReply(wait, header, data, len);
     return true;
 }
 
@@ -234,7 +282,7 @@ TaskManager::WireOptions TaskManager::wireOptions(uint32_t clientId) const
 /** 在主线程逐项交付后台事件，进入业务代码前就释放队列锁。 */
 void TaskManager::implement()
 {
-    const std::shared_ptr<bool> alive = this->m_alive;
+    const AliveRef alive(this->m_alive);
     while (*alive && this->m_hasPending.load(std::memory_order_acquire))
     {
         /** 回调可再次 sendSync。只取当前事件，确保内层能看到所有已到达的帧。 */
@@ -309,7 +357,7 @@ void TaskManager::handleMessage(uint32_t clientId, const uint8_t *data, uint32_t
 /** 等待期间继续处理连接事件和快通道回复。任何回调都有可能销毁客户端。 */
 bool TaskManager::sync(FSyncWait &wait)
 {
-    const std::shared_ptr<bool> alive = this->m_alive;
+    const AliveRef alive(this->m_alive);
     this->m_waitDepth.fetch_add(1U);
     /** 此时已发出请求，重入发送可安全复用请求缓冲区。 */
     if (this->m_callbacks.onSyncEnter != nullptr)
@@ -482,7 +530,7 @@ int32_t TaskManager::sendAndWait(uint32_t clientId, const uint8_t *data, uint32_
     wait.outBuf = replyBuf;
     wait.outCap = replyCap;
     wait.rawReply = &overflowOut;
-    const auto alive = m_alive;
+    const AliveRef alive(m_alive);
     m_syncCalls.push(wait, clientId, header, 0);
     const bool ok = sendFrame(clientId, header, data, len, true) && *alive && sync(wait);
     if (*alive)
@@ -498,4 +546,72 @@ int32_t TaskManager::sendAndWait(uint32_t clientId, const uint8_t *data, uint32_
         return static_cast<int32_t>(wait.outLen);
     }
     return -static_cast<int32_t>(wait.outLen);
+}
+
+TaskManager::FPayloadSyncResult TaskManager::sendPayloadSync(uint32_t clientId, uint64_t taskId, uint32_t flag,
+                                                             uint64_t causalityId, const uint8_t *payload,
+                                                             uint32_t payloadLen, uint8_t *replyBuf, uint32_t replyCap,
+                                                             bool hasDest, uint8_t *destBuf, uint32_t destCap,
+                                                             const uint32_t *jsEpochPtr, uint32_t jsEpochStart,
+                                                             std::vector<uint8_t> &overflowOut)
+{
+    overflowOut.clear();
+    if (taskId == 0ULL || !this->isMainThread() ||
+        this->m_waitDepth.load(std::memory_order_relaxed) >= rapidlink::kMaxSyncDepth)
+    {
+        return {};
+    }
+    const auto wire = this->wireOptions(clientId);
+    if (wire.version != ENVELOPE_PROTO_VERSION_V1 ||
+        payloadLen > rapidlink::kMaxWireFrameBytes - ENVELOPE_HEADER_SIZE_VERSION1)
+    {
+        return {};
+    }
+
+    envelope_t header = {};
+    header.version = wire.version;
+    header.type = ENVELOPE_MESSAGE_REQUEST;
+    header.ctrl = static_cast<envelope_ctrl_t>(wire.syncFlag ? (ENVELOPE_CTRL_EXPECT_REPLY | ENVELOPE_CTRL_SYNC)
+                                                             : ENVELOPE_CTRL_EXPECT_REPLY);
+    header.id = taskId;
+    header.seq = 0ULL;
+    header.causalityId = causalityId;
+    header.reserved = 0ULL;
+    header.flag = flag;
+    header.payloadLen = payloadLen;
+    header.payload = payloadLen > 0U ? payload : nullptr;
+
+    uint8_t headerBytes[ENVELOPE_HEADER_SIZE_VERSION1];
+    if (envelope_encode_header(&header, headerBytes, static_cast<uint32_t>(sizeof(headerBytes))) == 0U)
+    {
+        return {};
+    }
+
+    SyncWaitGateGuard syncGate(!this->isWaitingSync(), this->m_alive);
+    FSyncWait wait = {};
+    wait.outBuf = replyBuf;
+    wait.outCap = replyCap;
+    wait.rawReply = &overflowOut;
+    wait.destBuf = destBuf;
+    wait.destCap = destCap;
+    wait.jsEpochPtr = jsEpochPtr;
+    wait.jsEpochStart = jsEpochStart;
+    wait.payloadOnly = true;
+    wait.hasDest = hasDest;
+
+    const AliveRef alive(this->m_alive);
+    this->m_syncCalls.push(wait, clientId, header, 0);
+    auto *connect = Application::instance()->connectManager();
+    const bool sent = connect->sendBinary(clientId, headerBytes, ENVELOPE_HEADER_SIZE_VERSION1,
+                                          payloadLen > 0U ? payload : nullptr, payloadLen);
+    const bool ok = sent && *alive && this->sync(wait);
+    if (*alive)
+    {
+        this->m_syncCalls.pop();
+    }
+    if (!ok || !*alive)
+    {
+        return {};
+    }
+    return {static_cast<int32_t>(wait.outLen), wait.replyFlag, wait.replyCtrl, wait.where};
 }

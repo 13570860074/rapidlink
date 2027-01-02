@@ -271,15 +271,22 @@ extern "C" ENVELOPE_EXPORT envelope_bool_t ENVELOPE_CALL envelope_decode(const u
     {
         return ENVELOPE_FALSE;
     }
-    *envelope = envelope_t{};
-    if (data == NULL || len < 4U)
+    if (data == NULL || len < ENVELOPE_HEADER_SIZE_VERSION1)
     {
+        *envelope = envelope_t{};
         return ENVELOPE_FALSE;
     }
 
     const uint32_t version = read_u32(data);
-    if (version == ENVELOPE_PROTO_VERSION_V1 && len >= ENVELOPE_HEADER_SIZE_VERSION1)
+    if (version == ENVELOPE_PROTO_VERSION_V1)
     {
+        const uint32_t payloadLen = read_u32(data + 44);
+        // 输入必须恰好包含一帧。多帧拼接由传输层先按长度拆分。
+        if (payloadLen != len - ENVELOPE_HEADER_SIZE_VERSION1)
+        {
+            *envelope = envelope_t{};
+            return ENVELOPE_FALSE;
+        }
         envelope->version = version;
         envelope->type = read_u16(data + 4);
         envelope->ctrl = read_u16(data + 6);
@@ -288,18 +295,9 @@ extern "C" ENVELOPE_EXPORT envelope_bool_t ENVELOPE_CALL envelope_decode(const u
         envelope->causalityId = read_u64(data + 24);
         envelope->reserved = read_u64(data + 32);
         envelope->flag = read_u32(data + 40);
-        envelope->payloadLen = read_u32(data + 44);
-        // 输入必须恰好包含一帧。多帧拼接由传输层先按长度拆分。
-        if (envelope->payloadLen != len - ENVELOPE_HEADER_SIZE_VERSION1)
-        {
-            *envelope = envelope_t{};
-            return ENVELOPE_FALSE;
-        }
-        if (envelope->payloadLen != 0U)
-        {
-            // 载荷借用输入内存，调用者若要延期派发，需保留原缓冲区或复制载荷。
-            envelope->payload = data + ENVELOPE_HEADER_SIZE_VERSION1;
-        }
+        envelope->payloadLen = payloadLen;
+        // 载荷借用输入内存，调用者若要延期派发，需保留原缓冲区或复制载荷。
+        envelope->payload = (payloadLen != 0U) ? (data + ENVELOPE_HEADER_SIZE_VERSION1) : NULL;
         if (!envelope_valid(envelope))
         {
             *envelope = envelope_t{};
@@ -307,6 +305,7 @@ extern "C" ENVELOPE_EXPORT envelope_bool_t ENVELOPE_CALL envelope_decode(const u
         }
         return ENVELOPE_TRUE;
     }
+    *envelope = envelope_t{};
     return ENVELOPE_FALSE;
 }
 
