@@ -4,6 +4,13 @@
 
 各包独立版本化。以下版本均使用 Envelope v1 的 48 字节包头，Host 和 Client 的 C ABI 均为 v1。
 
+## 2027-01-02 · npm（UTC）
+
+### @rapidlink/host 1.0.2 和 @rapidlink/client 1.0.2
+
+- Host 与公共 C++ 核心：`FEvent` 新增 16 槽小事件 ID 直达数组；`ListenerRegistry` 改为派发期延迟释放，消除热路径 `shared_ptr` 原子引用计数开销；`FTaskManager` 新增 8 槽内联入站回复表与单客户端内联缓存；`envelope_decode` 消除重复清零。
+- Client C++ 与 TypeScript：针对小载荷（`<= 4,080 B`）新增 4 整数参数 `sendInlineSyncFast`；针对大载荷新增散聚直写与仅载荷回写的 `sendRequestSyncFast`（`sendPayloadSync`），配合非原子主线程 `AliveFlag`/`AliveRef` 存活守卫、单连接直达缓存、`acquireSyncFast`/`releaseSyncFast` 及保持 V8 纯数据属性隐藏类的 32 位词因果链 ID（同时完整保留对旧版原生扩展的回退兼容）。
+
 ## 2027-01-01 · npm（UTC）
 
 ### @rapidlink/host 1.0.1 和 @rapidlink/client 1.0.1
@@ -27,11 +34,6 @@
 - 两个 npm 包均在根目录提供许可证和第三方声明，并附带未压缩的 JavaScript 与源映射。
 
 ## 未发布
-
-### @rapidlink/host 与 @rapidlink/client（热路径优化）
-
-- Host 与公共 C++ 核心：`FEvent` 新增 16 槽小事件 ID 直达数组；`ListenerRegistry` 改为派发期延迟释放，消除热路径 `shared_ptr` 原子引用计数开销；`FTaskManager` 新增 8 槽内联入站回复表与单客户端内联缓存；`envelope_decode` 消除重复清零。
-- Client C++ 与 TypeScript：针对小载荷（`<= 4,080 B`）新增 4 整数参数 `sendInlineSyncFast`；针对大载荷新增散聚直写与仅载荷回写的 `sendRequestSyncFast`（`sendPayloadSync`），配合非原子主线程 `AliveFlag`/`AliveRef` 存活守卫、单连接直达缓存、`acquireSyncFast`/`releaseSyncFast` 及保持 V8 纯数据属性隐藏类的 32 位词因果链 ID（同时完整保留对旧版原生扩展的回退兼容）。
 
 ### RapidLink.Envelope 1.0.0 （NuGet）
 

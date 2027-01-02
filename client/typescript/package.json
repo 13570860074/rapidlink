@@ -1,7 +1,7 @@
 {
   "name": "@rapidlink/client",
   "private": false,
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "RapidLink pure-envelope cross-platform client runtime (local file-locked host discovery, same-port HTTP discovery, Fast Track shared memory, WebSocket, and WASM SharedArrayBuffer).",
   "keywords": ["rapidlink", "client", "ipc", "rpc", "shared-memory", "websocket", "wasm"],
   "author": "RapidLink",
